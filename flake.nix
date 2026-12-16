@@ -1,0 +1,143 @@
+{
+  description = "logos-qt-host: the Qt host's pieces for Logos views: the view-stub emitter and the before-load check";
+
+  inputs = {
+    # v0.1.12: its nixpkgs, its vendored BLAKE3, its logos_types.h, and its name rules (the name test).
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common/0f4605ad1d5441dc4fafc3f3b1ad0ccb17b66483";
+    # [G1142] Qt and everything in the Qt host's process come from this nixpkgs (nix/host-pkgs.nix).
+    # Plan §6 option (c): drop this `follows` and pin a nixpkgs of this repository's own.
+    nixpkgs.follows = "logos-sdk-common/nixpkgs";
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      logos-sdk-common,
+    }:
+    let
+      inherit (nixpkgs) lib;
+      inherit (logos-sdk-common.lib) systems;
+      forAllSystems = lib.genAttrs systems;
+      version = lib.fileContents ./VERSION;
+      hostPkgsFor = import ./nix/host-pkgs.nix { inherit nixpkgs; };
+
+      # What the builds see: the C sources, the tests and the tools, without the flake files and
+      # the documents, so editing those rebuilds nothing.
+      src = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [
+          ./VERSION
+          ./.clang-format
+          ./CMakeLists.txt
+          ./include
+          ./stub
+          ./tests
+          ./tools
+        ];
+      };
+
+      perSystem =
+        system:
+        let
+          hostPkgs = hostPkgsFor system;
+          p = import ./nix/packages.nix {
+            inherit hostPkgs src version;
+            commonSrc = logos-sdk-common;
+          };
+          namesRef = import ./nix/names-ref.nix {
+            common = logos-sdk-common;
+            inherit system src;
+          };
+          checks = import ./nix/checks.nix {
+            inherit hostPkgs src namesRef;
+            inherit (p) native aarch64Tests cetTests;
+          };
+        in
+        {
+          inherit hostPkgs p checks;
+        };
+      bySystem = forAllSystems perSystem;
+    in
+    {
+      # [G1142] The Qt host's nixpkgs, for Basecamp and the port: they take Qt only from here.
+      lib.hostPkgsFor = hostPkgsFor;
+      legacyPackages = forAllSystems (system: {
+        inherit (bySystem.${system}) hostPkgs;
+      });
+
+      packages = forAllSystems (
+        system:
+        let
+          s = bySystem.${system};
+        in
+        {
+          default = s.p.native;
+          lcn-qt-host = s.p.native;
+        }
+        // lib.optionalAttrs (s.p.windowsBundle != null) { w1-windows = s.p.windowsBundle; }
+        // lib.optionalAttrs (s.p.aarch64Tests != null) { aarch64-tests = s.p.aarch64Tests; }
+      );
+
+      checks = forAllSystems (system: bySystem.${system}.checks);
+
+      apps = forAllSystems (
+        system:
+        let
+          s = bySystem.${system};
+          pkgs = s.hostPkgs;
+        in
+        {
+          # tools/regen-vectors with this flake's emitter, run in the checkout.
+          regen-vectors = {
+            type = "app";
+            program = lib.getExe (
+              pkgs.writeShellScriptBin "regen-vectors" ''
+                exec sh ./tools/regen-vectors "$@" ${s.p.native}/bin/lcn-viewstub
+              ''
+            );
+          };
+          # The core revision this build names (RELEASING.md), read from flake.lock.
+          release-info = {
+            type = "app";
+            program = lib.getExe (
+              pkgs.writeShellScriptBin "release-info" ''
+                exec sh ./tools/release-info ${lib.getExe pkgs.jq}
+              ''
+            );
+          };
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+          # tests/darwin/apple-checks.sh: the darwin-arm64 stubs read by Apple's own tools, and a
+          # hardened host; outside Nix's builds, which have no codesign or dyld_info.
+          apple-checks = {
+            type = "app";
+            program = lib.getExe (
+              pkgs.writeShellScriptBin "apple-checks" ''
+                exec sh ${src}/tests/darwin/apple-checks.sh ${s.p.native}
+              ''
+            );
+          };
+        }
+      );
+
+      devShells = forAllSystems (
+        system:
+        let
+          pkgs = bySystem.${system}.hostPkgs;
+        in
+        {
+          default = pkgs.mkShell {
+            packages = [
+              pkgs.cmake
+              pkgs.b3sum
+              pkgs.clang-tools
+              pkgs.jq
+            ];
+            BLAKE3_DIR = "${logos-sdk-common}/logos_sdk_common/crypto/blake3";
+            LCN_TYPES_DIR = "${logos-sdk-common}/logos_sdk_common/testing/generated";
+          };
+        }
+      );
+    };
+}

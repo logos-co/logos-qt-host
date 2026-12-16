@@ -1,0 +1,192 @@
+# Decisions
+
+This repository's rows of the decisions ledger. Planning copies them into core's `docs/DECISIONS.md`, as for
+every repository. Labels:
+- `[SPEC X l.n]`: the spec mandates the choice (logos-lips `6cac8335`, cited by line);
+- `[Gn]`: a recorded decision;
+- `IMPL`: this repository's default.
+
+The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
+
+### G1140: The repository, local and cheap to rename
+- **Kind:** IMPL · **Specs:** none.
+- **Decision:**
+  - A new repository for the Qt pieces between Logos Core and Basecamp, because core, the SDKs and logosd hold
+    no Qt code (D32).
+  - It is local only until the owner answers Q-D (its name and home).
+  - The libraries and commands are named `lcn_*`, not after the repository. The repository's name appears only
+    in `flake.nix`'s description, `README.md`, `RELEASING.md`, the CMake project name and the CI file.
+    RELEASING.md lists those places, so a rename is one commit.
+  - CMake, driven by Nix. The C libraries need nothing but a C11 compiler.
+- **Status:** built.
+
+### G1141: Releases name their core revision; released vectors only grow
+- **Kind:** IMPL · **Specs:** none.
+- **Decision:**
+  - The first release is v0.1.0. Tags are `vX.Y.Z`, signed, and made only with the owner's yes.
+  - Each release names the core revision it was built with. `tools/release-info` prints it from `flake.lock`
+    (read from data, never typed), and RELEASING.md requires it in the tag message and the CHANGELOG entry.
+  - At a release, `tools/regen-vectors --release` adds the vectors to `tests/vectors/released/format1.txt`, a
+    file that is only ever added to. A check holds the emitter to every line in it.
+- **Status:** built; no release yet.
+
+### G1142: `hostPkgs`, one nixpkgs for the Qt host's process
+- **Kind:** IMPL (plan §6) · **Specs:** none.
+- **Decision:**
+  - `nix/host-pkgs.nix` gives one nixpkgs per system, with its Windows cross set (`pkgsCross.mingwW64`).
+  - Everything that goes into the Qt host's process takes its packages from there: the check library now; the
+    adapter, the host program and the guard library later.
+  - The flake exports it (`lib.hostPkgsFor`, `legacyPackages.<system>.hostPkgs`). Basecamp's shell library and
+    the port take Qt only from there.
+  - Today `nixpkgs` follows logos-sdk-common's, which gives Qt 6.10.2. Plan §6's option (c) is one change: drop
+    the `follows` and pin a nixpkgs of this repository's own.
+- **Status:** built; Qt is not used yet.
+
+### G1143: One emitter, in C, with a C interface
+- **Kind:** IMPL (Fable agrees) · **Specs:** none.
+- **Decision:**
+  - `liblcn_viewstub` is the only stub emitter. The Qt host's before-load check, the view kit (through the
+    `lcn-viewstub` command) and Basecamp's installer all use it.
+  - It is C11 because every consumer is C or C++: no runtime, allocator or exception crosses the boundary, it
+    builds with the host's own compiler, and the BLAKE3 the Loader uses is the same C code (logos-sdk-common's
+    vendored copy, portable files only).
+  - The cost is a second copy of the name rules (RUNTIME l.284-285, INTERFACE l.252) and of the module
+    projection (INTERFACE l.666-670). An exhaustive test holds the copy to common's (G1157).
+  - It moves here from the spike's Nim (`viewstub.nim` on core's `spike/qt-host-group`), not into core.
+- **Status:** built.
+
+### G1144: Format 1, common to every platform
+- **Kind:** `[SPEC INTERFACE l.1516-1520, l.1614-1636]`, `[SPEC RUNTIME l.284-285]`, `[SPEC INTERFACE l.252]`,
+  IMPL for the rest · **Specs:** INTERFACE §4.5, RUNTIME §1.3.
+- **Decision:** `docs/STUB-FORMAT.md` §1:
+  - The input is a valid runtime module name that is not `logos_…`.
+  - The stub exports exactly the three identity and lifecycle symbols, and no `_MODULE_apply_configuration`.
+  - `init` and `destroy` forward to the adapter, with the name in the next argument register.
+  - The adapter is imported by name and bound eagerly.
+  - The import slots are read-only after the load.
+  - The bytes depend only on the name, the format and the platform.
+  - The digest is BLAKE3-256 of the whole file.
+- **Status:** built; checked on every platform (STUB-FORMAT.md §7).
+
+### G1145: Format 1, darwin-arm64
+- **Kind:** IMPL ([G1108], the spike's layout) · **Specs:** none.
+- **Decision:** the spike's Mach-O layout, byte for byte (STUB-FORMAT.md §2). The C port gives the spike's four
+  recorded digests for the names still valid (`spike_shell`, `spike_view`, `spike_block`, `a__b_`). The fifth
+  was for a 128-character name, which is now refused.
+- **Status:** built; `codesign --verify --strict` holds; loaded by a host with no `LC_RPATH`, plain and hardened.
+
+### G1146: The adapter's two entry points are part of format 1
+- **Kind:** IMPL (Fable) · **Specs:** INTERFACE l.1616-1634.
+- **Decision:**
+  - The two entry points are `lcn_qml_adapter_init(input, out_context, module)` and
+    `lcn_qml_adapter_destroy(context, module)`, declared in `include/lcn/qml_adapter.h`.
+  - Their library names are `liblcn_qml_adapter.dylib` (`@rpath/`), `liblcn_qml_adapter.so` and
+    `lcn_qml_adapter.dll`.
+  - They are kept for as long as any host accepts format 1.
+- **Status:** declared; the real adapter is Q2's.
+
+### G1147: Format 1, linux-x86_64
+- **Kind:** IMPL · **Specs:** none.
+- **Decision:** an ELF64 `ET_DYN` with 4 KiB alignment (STUB-FORMAT.md §3):
+  - Program headers: an RX and an RW `PT_LOAD`, `PT_DYNAMIC`, `PT_NOTE` with `PT_GNU_PROPERTY`, a non-executable
+    `PT_GNU_STACK`, and a `PT_GNU_RELRO` that ends on a page boundary inside the RW segment's memory.
+  - Dynamic entries: `DT_HASH`, two `GLOB_DAT` relocations, `BIND_NOW` and `NOW`, no run path.
+  - Section headers are kept for the tools.
+- **Status:** built; `eu-elflint --gnu-ld` clean; glibc's loader.
+
+### G1148: Format 1, linux-aarch64
+- **Kind:** IMPL (Fable: 64 KiB) · **Specs:** none.
+- **Decision:** as G1147, with these differences:
+  - **`p_align` 64 KiB**, and RELRO ending on a 64 KiB boundary, so code and data never share a page on 16 or
+    64 KiB kernels.
+  - `R_AARCH64_GLOB_DAT` relocations.
+  - Entries start with `bti c`; the jumps go through `x16`.
+- **Status:** built; glibc's loader natively (an aarch64 Linux kernel with 4 KiB pages) and under qemu with BTI
+  enforced. Not run: 64 KiB pages, since qemu-user gives the guest 4 KiB pages; `readelf` shows the alignment.
+
+### G1149: Format 1, windows-x86_64
+- **Kind:** IMPL (Fable: `RELOCS_STRIPPED` clear) · **Specs:** none.
+- **Decision:** a PE32+ DLL (STUB-FORMAT.md §4):
+  - No DOS program, no entry point, image base 0x180000000.
+  - `EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE | DLL` with `RELOCS_STRIPPED` clear; `DYNAMIC_BASE`,
+    `HIGH_ENTROPY_VA`, `NX_COMPAT`.
+  - `.text` and a read-only `.rdata` holding the IAT, the imports, the sorted exports and a CETCOMPAT debug entry.
+  - Zero timestamps and checksum.
+  - No base relocations: no byte needs a fix-up.
+- **Status:** built. W1: on Windows 11, 50 stubs sharing one preferred base loaded into one process at once, and
+  the IAT is read-only after the load (G1155). `llvm-readobj` reads it.
+
+### G1150: Marks: IBT/SHSTK, BTI/GCS, CETCOMPAT; no CFG
+- **Kind:** IMPL (Fable: include them) · **Specs:** none.
+- **Decision:** STUB-FORMAT.md §5. The marks are in format 1 because adding them later would make a new format.
+  - Control Flow Guard is left out on purpose: it needs a load-configuration table, and only a host in CFG's
+    strict mode would refuse a stub without one.
+  - Mach-O carries no mark.
+- **Status:** built.
+  - BTI is enforced under `qemu-aarch64 -cpu max`: a call past `bti c` traps.
+  - x86-64 ran with a shadow stack on, under a host built with `-fcf-protection=full` and glibc's tunables.
+  - No Windows host with CET's strict mode was run.
+
+### G1151: darwin-x86_64 is not in v0.1.0
+- **Kind:** IMPL (Fable; the design session to confirm) · **Specs:** none.
+- **Decision:** format 1 has no Mach-O x86-64 stub:
+  - nixpkgs 26.11 (Qt 6.12) no longer supports Intel Macs, and no repository in the stack builds for them.
+  - This Mac cannot run x86-64 code.
+  - Adding the platform later (platform value 5) changes no other platform's bytes, so it would not be a new
+    format.
+- **Status:** waiting for the design session's word.
+
+### G1155: W1, what Windows 11 does with stubs
+- **Kind:** evidence · **Specs:** none.
+- **Decision:** the run on Windows 11 Education 26H2 (10.0.26300). Defender was at its defaults: real-time,
+  behaviour and cloud protection on, automatic sample submission on. Smart App Control was off.
+  - The stubs, written on Windows by `lcn-viewstub.exe`, load and run. No Defender detection, no Code Integrity
+    event, and both on-demand scans are clean.
+  - On the first run, Defender uploaded 21 of 50 copies that carried a Mark of the Web for analysis, and blocked
+    none. Copies without the mark were not uploaded.
+  - Loading stubs leaves the process's and the window's AppUserModelID unset, before and after.
+  - Smart App Control: not run, waiting for the owner. Each app's stub is a new unsigned file, which SAC is
+    expected to block where it is on.
+- **Status:** recorded; the SAC part is open with the owner.
+
+### G1156: The loader tests
+- **Kind:** IMPL · **Specs:** none.
+- **Decision:**
+  - A test adapter records what it receives. A test host (`tests/loader/stubhost.c`) loads it by full path, then
+    50 and more stubs at once, on each platform's own loader. It checks the three exports under the projected
+    name, the arguments and the 32-byte result passed through unchanged, and the import slots read-only after
+    the load. It finds the slots by their bound values and asks the system for the page's protection.
+  - A stub must be refused at load when no adapter is in the process.
+  - The macOS test host refuses to run with an `LC_RPATH` (Fable: with one, dyld can load the adapter itself),
+    and a hardened, ad-hoc-signed copy with `disable-library-validation` runs the same cases.
+- **Status:** built; green on macOS arm64, Linux x86-64, Linux aarch64 (natively and under qemu) and Windows 11.
+
+### G1157: The name test is exhaustive and against common
+- **Kind:** IMPL (Fable) · **Specs:** RUNTIME l.284-285, INTERFACE l.252, l.666-670.
+- **Decision:**
+  - The emitter's copy of the name rules and projection is compared with logos-sdk-common's `checkModuleName`
+    and `projectModule`, compiled from the common input's own sources.
+  - The candidates are every string of 1 to 6 characters over `a`, `0`, `_` and `A` (5,460), plus the edges:
+    lengths 62 to 66, `_call_`, `_publish_`, `logos_`, and non-ASCII and control bytes. That is 5,510 in all.
+  - Both answers are compared: plain, and as a system name.
+- **Status:** built; all agree.
+
+---
+
+| Row | Title | Kind | Section |
+|---|---|---|---|
+| G1140 | the repository, local and cheap to rename | IMPL | repo |
+| G1141 | releases name their core revision; released vectors only grow | IMPL | repo |
+| G1142 | `hostPkgs`, one nixpkgs for the Qt host's process | IMPL | repo |
+| G1143 | one emitter, in C, with a C interface | IMPL | stub |
+| G1144 | format 1, common to every platform | SPEC + IMPL | stub |
+| G1145 | format 1, darwin-arm64 | IMPL | stub |
+| G1146 | the adapter's two entry points are part of format 1 | IMPL | stub |
+| G1147 | format 1, linux-x86_64 | IMPL | stub |
+| G1148 | format 1, linux-aarch64 | IMPL | stub |
+| G1149 | format 1, windows-x86_64 | IMPL | stub |
+| G1150 | marks: IBT/SHSTK, BTI/GCS, CETCOMPAT; no CFG | IMPL | stub |
+| G1151 | darwin-x86_64 is not in v0.1.0 | IMPL | stub |
+| G1155 | W1, what Windows 11 does with stubs | evidence | stub |
+| G1156 | the loader tests | IMPL | tests |
+| G1157 | the name test is exhaustive and against common | IMPL | tests |

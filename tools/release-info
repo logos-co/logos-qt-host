@@ -1,0 +1,7 @@
+#!/bin/sh
+# tools/release-info JQ: the core revision this checkout builds with, from flake.lock's
+# `logos-core-nim` node, for the tag message and the CHANGELOG entry (RELEASING.md). "none" while
+# core is not an input.
+set -eu
+jq=${1:-jq}
+"$jq" -r '.nodes["logos-core-nim"].locked.rev // "none"' flake.lock

@@ -1,0 +1,7 @@
+# Changelog
+
+## Unreleased
+
+- The view-stub emitter, format 1, for darwin-arm64, linux-x86_64, linux-aarch64 and windows-x86_64
+  (`liblcn_viewstub`, `lcn-viewstub`, docs/STUB-FORMAT.md).
+- `hostPkgs`: the nixpkgs for the Qt host's process, exported for Basecamp and the port.

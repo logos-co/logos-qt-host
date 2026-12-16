@@ -5,7 +5,33 @@ the before-load stub check, the trusted-native list, and later the Qt host progr
 sandbox and window guard, and the view kit. Logos Core, the SDKs and logosd hold no Qt code; this repository
 holds all of it, and nothing Basecamp-named.
 
-The repository's name is provisional.
+The repository's name is provisional (RELEASING.md lists where it appears).
+
+## What is here
+
+| Piece | What | Docs |
+|---|---|---|
+| `stub/` | `liblcn_viewstub` and `lcn-viewstub`: the view-stub emitter, the only one (the Qt host's check, the view kit and Basecamp's installer all use it) | `docs/STUB-FORMAT.md` |
+| `include/lcn/qml_adapter.h` | the QML adapter's two entry points, part of stub format 1 | `docs/STUB-FORMAT.md` §1 |
+| `nix/host-pkgs.nix` | `hostPkgs`: the one nixpkgs for everything in the Qt host's process, Windows cross set included | `docs/DECISIONS.md` G1142 |
+| `tests/` | units, the name test against logos-sdk-common, the vectors, loader tests on every platform, W1 for Windows | `docs/STUB-FORMAT.md` §7 |
+
+## Building
+
+Everything builds through the flake:
+
+```sh
+nix build .#lcn-qt-host        # the emitter, its command and the test programs
+nix flake check                # every check for this system
+nix build .#w1-windows         # (Linux) the Windows bundle; run run-w1.ps1 on Windows 11
+nix run .#apple-checks         # (macOS) the stubs read by Apple's own tools
+nix run .#regen-vectors        # rewrite tests/vectors/format1.txt from the emitter
+```
+
+**Qt and the libraries of the Qt host's process** come only from `hostPkgs`:
+`legacyPackages.<system>.hostPkgs`, or `lib.hostPkgsFor system`. A consumer that links into that process, such
+as Basecamp's shell library or the port, takes its Qt from there too. Today `hostPkgs` is logos-sdk-common's
+nixpkgs (Qt 6.10.2).
 
 ## Licence
 

@@ -1,0 +1,66 @@
+# logos-qt-host CI. Not run until the repository has a home (the owner's Q-D); the Logos Nix cache is
+# left out until then, since its keys are per repository.
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nix:
+    name: nix (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # linux x86-64: units, names, hashes, vectors, ELF and PE structure, the loader, linux-aarch64 under
+        # qemu (BTI enforced), the shadow stack where the runner has one, and the Windows bundle.
+        # linux aarch64: the same on a native aarch64 loader. macOS arm64: the Mach-O loader and Apple's tools.
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+
+      - name: Flake checks
+        run: nix flake check -L --keep-going
+
+      - name: The Windows bundle
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          nix build -L .#w1-windows -o w1
+          cp -rL w1 w1-bundle
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: w1-windows
+          path: w1-bundle
+
+      - name: Apple's tools and the hardened host
+        if: matrix.os == 'macos-latest'
+        run: nix run .#apple-checks
+
+  windows:
+    # The bundle on Windows' own loader: the vectors written on Windows, the units, the loader cases.
+    # Defender, Code Integrity and the taskbar are W1's, on a machine with default security settings.
+    needs: nix
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: w1-windows
+          path: w1
+
+      - name: Run the bundle
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File w1/run-w1.ps1 -CiOnly
