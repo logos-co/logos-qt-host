@@ -48,7 +48,7 @@ public:
         const QString cut = scheme.size() > kSchemeShown
                                 ? QStringLiteral(" (the scheme cut, %1 bytes more)").arg(scheme.size() - kSchemeShown)
                                 : QString();
-        qCWarning(lcLcnSandbox).noquote()
+        qCWarning(sandbox::lcLcnSandbox).noquote()
             << "Blocked Qt.openUrlExternally of a" << (scheme.left(kSchemeShown) + QLatin1Char(':'))
             << QStringLiteral("URL: no QML in Logos Basecamp opens a link through Qt%1").arg(cut);
         return false;

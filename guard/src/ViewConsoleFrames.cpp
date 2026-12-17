@@ -92,7 +92,8 @@ QV4::ReturnedValue callWithAFrame(std::size_t which, const QV4::FunctionObject* 
     // Called by Qt, with no frame: through the frame.
     QV4::ScopedFunctionObject frame(scope, frames->frame.value());
     if (!frame) return QV4::Encode::undefined();
-    QV4::Value* args = scope.alloc(3);
+    // Qt 6.12 keeps Scope::alloc private; constructUndefined allocates the same three slots, set below.
+    QV4::Value* args = scope.constructUndefined(3);
     args[0] = qts;
     args[1] = thisObject ? thisObject->asReturnedValue() : QV4::Encode::undefined();
     args[2] = v4->newArrayObject(argv, argc);
