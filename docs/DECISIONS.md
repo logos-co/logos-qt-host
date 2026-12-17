@@ -320,7 +320,8 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     the trusted-dialog guard, the image limits, the view log and the opener's provider are one per process.
   - Basecamp's switch to the library is a branch of the port (`q1/qt-guard-lib`), unmerged until the repository's
     name (Q-D) is settled (planning, P2).
-- **Status:** built and tested on the Mac, offscreen and on cocoa.
+- **Status:** built and tested on the Mac, offscreen and on cocoa; on Linux (x86-64) offscreen, with ASan and UBSan,
+  clang-tidy and the format check (`nix flake check`'s guard checks).
 
 ### G1160: The list of QML modules comes from logos-view-module-runtime, a source-only input (temporary)
 - **Kind:** IMPL, temporary (planning's P1 yes) · **Specs:** none.
@@ -374,7 +375,7 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     counted one byte short against its 1 MiB, its line feed (the port counted it through `sizeof`).
   - The guard's rows (`tst_view_windows`, `tst_trusted_dialog`) are installed with the tests package, and run once
     more on the platform's own windows in a logged-in session.
-- **Status:** on the Mac, every test offscreen; the guard's rows also on cocoa.
+- **Status:** on the Mac and on Linux, every test offscreen; the guard's rows also on cocoa.
 
 ### G1165: Qt 6.12.1: what changed for a view, and the rows that hold it
 - **Kind:** evidence and IMPL (q1 item 5 plan §3; Fable's plan review F5) · **Specs:** none.
@@ -406,7 +407,7 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     an expected failure on Linux, that row in a child process (`aTypeNamedByTheViewEndsTheProcessAtExit`). The enum calls that corrupted memory at 6.10.2 pass, three rows in a child process.
   - **QML debugging stays off:** a process that links the library ignores `-qmljsdebugger=…,block` and says so; the
     embedder's programs must be checked the same way (`guard/README.md`).
-- **Status:** built; the rows pass on the Mac.
+- **Status:** built; the rows pass on the Mac and on Linux.
 
 ### G1166: The trusted-dialog helper, and no view takes a key or the focus while one is open
 - **Kind:** IMPL (planning's item 5 go: the O15/Q2 rule; Fable's plan review §3.1, §3.2, mechanism (c); the design
@@ -434,7 +435,7 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
   - Not covered: the mouse; `Qt.inputMethod`'s `commit()`, `reset()`, `hide()` and `show()`, which act on the
     dialog's input method (a view learns nothing from them). Not checked by hand yet: an input method's candidate
     window and an input method in use.
-- **Status:** built; each mechanism with its control, offscreen and on cocoa.
+- **Status:** built; each mechanism with its control, offscreen (Mac and Linux) and on cocoa.
 
 ### G1167: Qt's own text-editing menu in a view
 - **Kind:** IMPL (q1 item 5 plan §9.5; Fable §6 and its addendum, 3) · **Specs:** none.
