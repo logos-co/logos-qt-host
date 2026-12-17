@@ -270,7 +270,10 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
      so no shortcut in the process takes the key, with one exception on each platform:
      - **macOS:** an event with no text and Cmd or Ctrl held is left alone. That is how Qt's menu bar asks
        (`qcocoansmenu.mm` l.248), while a key press with Cmd or Ctrl carries text, so Cmd+Q and Cmd+M still reach
-       the menu and a view's chord still does not.
+       the menu and a view's chord still does not. Qt asks about shortcuts with the key's full text, before it strips
+       the text of arrows and function keys (`qnsview_keys.mm` l.82-85, l.136-137, l.319), so Cmd+Left and the like
+       are claimed too. Not tested: a dead key with Cmd or Ctrl held may carry no text (l.305-309) and would then
+       pass as the menu's question.
      - **Elsewhere:** an Alt combination that is exactly the shortcut of one of the dialog's own visible, enabled
        buttons (its mnemonic) is left alone. Nothing else needs to pass: a window-modal dialog already stops its
        main window's menu keys, which is Qt's own rule for widgets.
@@ -280,8 +283,9 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        shortcut, so they take a dialog's Return and letters whatever matcher is installed. Accepting every
        `ShortcutOverride` with no exception, the earliest rule, costs the menu keys and the mnemonics.
   4. **Every Qt host also installs the combined shortcut matcher before it loads a view.** Rules 2 and 3 protect a
-     trusted dialog with or without it; the matcher keeps a view's QML `Shortcut`s to the view's own window for the
-     rest of the embedder's interface. A QML `Shortcut`, of either context, matches only if Qt Quick's own context
+     trusted dialog with or without it. In form B a view's window is the embedder's main window
+     (`qquickshortcutcontext.cpp` l.99), so the matcher only keeps a view's QML `Shortcut`s out of the embedder's
+     other windows, and never its `Action`s. A QML `Shortcut`, of either context, matches only if Qt Quick's own context
      matcher and QtQuick.Templates' matcher both match it as a window shortcut, whatever context it declares:
      `quick(o, Qt::WindowShortcut) && templates(o, Qt::WindowShortcut)`. A view's `Qt.ApplicationShortcut` then
      works like an ordinary one: only while the view's window has the focus.
@@ -303,27 +307,33 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
      rules 2 and 3, so every embedder gets them. While a helper dialog is open the host refuses the activation of a
      view's window: the helper tells the host's guard. Why: a view with a real window of its own (a `QQuickView`) can
      call `requestActivate()` while the dialog is open, and the letters typed next go to its `Action`s and
-     `Shortcut`s; in a `QQuickWidget` the call does nothing. Q2 picks the mechanism with Fable and tests it on real
-     macOS windows. How each form meets the rule:
+     `Shortcut`s; in a `QQuickWidget` the call does nothing. How each form meets the rule:
      - **Form B:** every view is a `QQuickWidget` in the embedder's window (§5), and the guard destroys any other
-       window a view opens (§7.1), so no view has a window to activate.
+       window a view opens (§7.1). A `QQuickWidget`'s hidden window never gets a native window: Qt overrides its
+       `setVisible` and never calls `create()` (`qquickwidget.cpp` l.64-76, l.192, Qt 6.12.1), and `requestActivate()`
+       does nothing without one (`qwindow.cpp` l.1302, 6.10.2). So form B holds by construction, on real windows too,
+       and Q2's row is a regression test. A mechanism is needed only if a host ever shows a view in a real window of
+       its own; Q2 would pick it with Fable and test it on real macOS windows.
      - **Form A:** the view's window is in another process, where no shortcut of the dialog's process runs, and its
        keyboard focus is the compositor's to give: the compositor offers no activation protocol (§4), gives a view's
-       surface the keyboard only on the person's action in the embedder, and gives it none while a trusted dialog is
-       open [IMPL; not tested].
+       surface the keyboard only on the person's action in the embedder, takes the keyboard away from a view's
+       surface when a trusted dialog opens, and gives it none while one is open [IMPL; not tested].
   6. **A test in the shared form (form B)** opens a window-modal trusted dialog over a view in a `QQuickWidget` and
      types into it. Every event carries the text a real key press has, since rule 3 depends on it.
      - **The view's rows:** `Shortcut`s of both contexts, `Qt.ApplicationShortcut` and the default
        `Qt.WindowShortcut`, for Return, Esc, a key typed with a modifier and a plain letter; an `Action` for Return;
        an `Action` with a two-key sequence whose first key was pressed in the view just before the dialog opened;
        an `Action` for a chord or Up followed by a letter, the chord typed in the dialog (`Ctrl+J, S`, `Up, S`); off
-       macOS, a `Button` with an `&` letter. Each row is typed with the focus in the dialog's field, and the letter
-       rows again with the focus on a dialog button.
+       macOS, a `Button` with an `&` letter; an `Action` for a plain letter, typed with the focus on a dialog button
+       (the one row that shows the claim covers letters: the matcher already stops a `Shortcut` letter, and in the
+       field the line edit claims the letter itself). Each row is typed with the focus in the dialog's field, and the
+       letter rows again with the focus on a dialog button.
      - **With the dialog open,** none of them reaches the view, and every character typed reaches the field. The
        dialog's own mnemonic works; off macOS, a view's `Action` on the same letter is the limit in §9.
      - **With no dialog open,** the view's shortcuts of both contexts work while the view's window has the focus.
-     - **The controls** show that each row can fail: without rule 2 the two-key rows, without rule 3's claim the
-       `Action` rows.
+     - **The controls** show that each row can fail: without rule 2 the row whose first key was pressed in the view
+       (`W, S`); without rule 3's claim the `Action` rows and the sequences typed in the dialog (`Ctrl+J, S`,
+       `Up, S`).
      - **The embedder's menu keys** behave as with no view at all: on macOS a no-text Cmd or Ctrl question passes
        the dialog; elsewhere a menu key of the main window does nothing while a window-modal dialog of it is open.
        Cmd+Q and Cmd+M in the native macOS menu, AltGr on Windows and an input method are not yet tested: they need
