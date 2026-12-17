@@ -55,10 +55,10 @@ QStringList untrustedRoots(const QString& installDir, const QString& qmlViewPath
 // [G1163]. `exemptBackend`: the backend library the app declares, relative to the install folder (not
 // refused as native code). `qmlSourceIsDevelopers`: the QML file's folder is a developer's source tree
 // (a new engine per save), where a link is skipped with one log line instead of refusing; it never
-// applies to the install folder. A `.qml`, `.js` or `.mjs` file whose name Qt 6.12.1 cannot unregister a
-// type by (a space next to a sign or another space, or a line break) is refused too: the process would
-// end when the view is opened again [G1165]. Returns the refusal, logged with `pluginLabel` (the host then
-// loads no view), or an empty string when the folders pass.
+// applies to the install folder. A `.qml`, `.js` or `.mjs` file whose name Qt 6.12.1 cannot unregister
+// its types by (a space next to a sign or another space, a line break, a comma before a C++ word) is
+// refused: it would end the process when the view is opened again [G1165]. Returns the refusal, logged
+// with `pluginLabel` (the host then loads no view), or an empty string when the folders pass.
 QString refuseViewFolders(const QString& installDir, const QString& qmlViewPath,
     const QString& exemptBackend = QString(), bool qmlSourceIsDevelopers = false,
     const QString& pluginLabel = QString());

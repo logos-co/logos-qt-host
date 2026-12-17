@@ -411,15 +411,18 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     `createObject`, uses an object index of the old document: it crashes, or makes the wrong object (Fable's code
     review §4: `clear()` keeps the component's `m_start`). The crash is pinned as an expected failure, both calls
     (`setData` 3 of 3, in Qt's own `qml` too, 6.10.2 as well).
-  - **A file's name can end the process, new in 6.12.1** (Fable's second code review §1): Qt names a document's type
-    after its file, registers it under the normalized form of that name and unregisters it by the name as made
-    (`qmetatype.cpp` l.144, l.180), reading past a lookup's end when the two differ. It unregisters a URL's type
-    when the URL gets a second one, so a view closed and opened again ends the process (a second engine opens the
-    file); 6.10.2 searched by the type itself. The names: a `.qml`, `.js` or `.mjs` file that starts with a capital
-    and has a space next to anything but an ASCII letter, digit or `_` (`Main - Copy.qml`, `Main (1).qml`), two
-    spaces in a row or a line break. `refuseViewFolders()` refuses such a file with a line that names it, by Qt's
-    own test (`QMetaObject::normalizedType`); `tst_view_resources` holds the names and controls, and
-    `tst_qml_sandbox` pins the crash in a child that opens such a view twice, an expected failure on every platform.
+  - **A file's name can end the process, new in 6.12.1** (Fable's second code review §1 and its addendum 2): Qt
+    names two types after a document's file, a pointer and a list (`qqmlmetatype.cpp` l.163-164), registers each
+    under the normalized form of its name and unregisters it by the name as made (`qmetatype.cpp` l.144, l.180),
+    reading past a lookup's end when the two differ. It unregisters a URL's types when the URL gets new ones, so a
+    view closed and opened again ends the process (a second engine opens the file); 6.10.2 searched by the type
+    itself. The names: a `.qml`, `.js` or `.mjs` file that starts with a capital and has a space next to anything
+    but an ASCII letter, digit or `_` (`Main - Copy.qml`, `Main (1).qml`), two spaces in a row or a line break,
+    and for the list's name only, a comma before a C++ word (`Shapes,class-a.qml`). `refuseViewFolders()` refuses
+    such a file with a line that names it, by Qt's own test (`QMetaObject::normalizedType`) on both names;
+    `tst_view_resources` holds the names and controls, and
+    `tst_qml_sandbox` pins the crash in a child that opens such a view twice, an expected failure on every platform;
+    its XPASS says the refusal can go.
     A view can still do it on purpose (two `Qt.createQmlObject` calls on one URL, each with an inline component,
     or a URL whose name holds a line break, at the process's exit), a known limit like `setData`. The line-break
     row of `tst_view_windows` runs in a child of its own, which is checked for its rows only. A report to Qt waits

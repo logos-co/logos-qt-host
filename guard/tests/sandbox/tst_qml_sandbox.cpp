@@ -1947,8 +1947,10 @@ private slots:
         QTest::addColumn<bool>("knownCrash");
         QTest::newRow("Main - Copy.qml") << QStringLiteral("Main - Copy.qml") << true;
         QTest::newRow("Main (1).qml") << QStringLiteral("Main (1).qml") << true;
+        QTest::newRow("Shapes,class-a.qml, the list type's name") << QStringLiteral("Shapes,class-a.qml") << true;
         QTest::newRow("control: Main.qml") << QStringLiteral("Main.qml") << false;
         QTest::newRow("control: My View.qml") << QStringLiteral("My View.qml") << false;
+        QTest::newRow("control: Shapes,round.qml") << QStringLiteral("Shapes,round.qml") << false;
     }
     void aViewFileQtNamesBadlyEndsTheProcessWhenOpenedAgain()
     {
@@ -1973,8 +1975,12 @@ private slots:
         if (knownCrash)
             QEXPECT_FAIL("", "known issue: Qt 6.12.1 ends the process when a view named so is opened again "
                              "(refuseViewFolders refuses such a file)", Abort);
-        QVERIFY2(end == QLatin1String("exit 0") && out.contains(QStringLiteral("OPENED 2")),
-                 qPrintable(QStringLiteral("the second opening ended the process: ") + end + QLatin1Char('\n') + out));
+        const bool opensTwice = end == QLatin1String("exit 0") && out.contains(QStringLiteral("OPENED 2"));
+        // What an XPASS says [Fable's addendum 2, 2]: refuseViewFolders names the running Qt in its line.
+        QVERIFY2(opensTwice, opensTwice ? "this Qt opens such a view twice: Qt is fixed, and refuseViewFolders' "
+                                          "file-name refusal (qtEndsTheProcessOnTheTypeOf) can go"
+                                        : qPrintable(QStringLiteral("the second opening ended the process: ") + end
+                                                     + QLatin1Char('\n') + out));
     }
 
     // QML debugging stays off in a process that links the library (q1 item 5 plan, hot reload; Fable's

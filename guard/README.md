@@ -63,9 +63,9 @@ For each trusted dialog (a password prompt, a confirmation), `lcn::qt::trustDial
 - **A view can end the process it runs in.** For one, `Component.setData` or `loadUrl` on a declared `Component`, then
   `createObject`, uses an object index of the old document: it crashes, or makes the wrong object, on Qt 6.12.1
   (`setData` on 6.10.2 as well; `tst_qml_sandbox` pins both crashes). Another, new in Qt 6.12.1: Qt unregisters
-  the type it named after a file by a name it was not registered by, when the file's name (starting with a
-  capital) has a space next to a sign or another space, or a line break, which ends the process when the file
-  is opened a second time. `refuseViewFolders()` refuses such a file, so a package named so gets a line instead
+  the types it named after a file by names they were not registered by, when the file's name (starting with a
+  capital) has a space next to a sign or another space, a line break, or a comma before a C++ word, which ends
+  the process when the file is opened a second time. `refuseViewFolders()` refuses such a file, so a package named so gets a line instead
   of a crash; a view can still do it on purpose, with two `Qt.createQmlObject` calls on one URL that each have
   an inline component (`tst_qml_sandbox` pins the file's case) [G1165]. On Linux the process is the view's own
   host; on macOS and Windows it is the embedder's. Only one process per view changes that.

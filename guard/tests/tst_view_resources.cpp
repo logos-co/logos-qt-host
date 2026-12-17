@@ -292,6 +292,8 @@ private slots:
         QTest::newRow("Café Menu.qml") << QString::fromUtf8("qml/Caf\xc3\xa9 Menu.qml") << true;
         QTest::newRow("two spaces") << "qml/Two  Spaces.qml" << true;
         QTest::newRow("a line break") << "qml/Own\nline.qml" << true;
+        // Only the list type's name changes (QQmlListProperty<…>): Fable's addendum 2.
+        QTest::newRow("a comma before a C++ word, Shapes,class-a.qml") << "qml/Shapes,class-a.qml" << true;
         QTest::newRow("a script, Lib - Copy one.js") << "qml/Lib - Copy one.js" << true;
         QTest::newRow("a module, Mod (2).mjs") << "qml/Mod (2).mjs" << true;
         QTest::newRow("in a folder of its own") << "qml/pages/Page (2).qml" << true;
@@ -300,6 +302,7 @@ private slots:
         QTest::newRow("control: Main-old.qml") << "qml/Main-old.qml" << false;
         QTest::newRow("control: a small letter first") << "qml/main - copy.qml" << false;
         QTest::newRow("control: not a document") << "qml/Main - Copy.txt" << false;
+        QTest::newRow("control: a comma before a word, Shapes,round.qml") << "qml/Shapes,round.qml" << false;
     }
     void aNameQtCannotUnregisterATypeByIsRefused()
     {

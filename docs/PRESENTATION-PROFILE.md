@@ -474,8 +474,8 @@ bound and nothing after the end are the embedder's to enforce, not the view's to
   a JavaScript frame (`Qt.callLater(console.count, "x")`) crash 6.12.1 as well, as does `Component.setData` or
   `loadUrl` on a declared `Component` followed by `createObject`, which uses an object index of the old document (a
   crash or the wrong object; `setData` on 6.10.2 too). New in 6.12.1, a view closed and opened again ends the
-  process when Qt cannot unregister the type it named after one of the view's files: a name starting with a capital
-  with a space next to a sign or another space, or a line break (`Main - Copy.qml`). The library refuses such a
+  process when Qt cannot unregister the types it named after one of the view's files: a name starting with a capital
+  with a space next to a sign or another space, a line break, or a comma before a C++ word (`Main - Copy.qml`). The library refuses such a
   package before it loads; a view can still do it on purpose, with two `Qt.createQmlObject` calls on one URL that
   each have an inline component (G1165). In form B every member ends with it, and a corruption reaches the other
   members; in form A only that view's host.

@@ -34,8 +34,9 @@ namespace {
 // Every Qt QML module under Qt's import roots that is not on the allowed list, by its import name: the
 // refused ones first, in their order, then the rest sorted (Fable's code review §3: the refused six are
 // too few, any off-list module the process has loaded would import past the sandbox). Read once per
-// process. The embedder's own modules are not under Qt's roots, so they are not here: a view can import
-// those, the embedder's choice (README).
+// process. Every import root outside the program's own folders counts as Qt's: the embedder's own
+// modules there (QML_IMPORT_PATH) are here too, and then no view loads; in the program's folder,
+// configure()'s appLibDir or qrc: they are not, and a view can import them (README).
 const QStringList& offListQtModules(const QStringList& qtRoots)
 {
     static const QStringList v = [&qtRoots] {
@@ -64,14 +65,16 @@ const QStringList& offListQtModules(const QStringList& qtRoots)
     return v;
 }
 
-// [Fable's second code review §1] Qt 6.12.1 names a document's type after its file, when the file's
-// name less its last four characters starts with a capital (qqmlpropertycachecreator.cpp,
-// processUrlForClassName; four for a .js file too), registers the type under the normalized form of
-// that name and unregisters it by the name as made (qmetatype.cpp l.144, l.180), reading past the
-// lookup's end when the two differ. Qt unregisters a URL's type when the URL gets a new one: the
-// second engine that opens such a file (a view closed and opened again) ends the process. Qt 6.10.2
-// searched by the type itself. The names that differ: a space next to anything but an ASCII letter,
-// digit or `_` (`Main - Copy.qml`, `Main (1).qml`), two spaces in a row, a line break.
+// [Fable's second code review §1 and its addendum 2] Qt 6.12.1 names a document's type after its file,
+// when the file's name less its last four characters starts with a capital (qqmlpropertycachecreator.cpp,
+// processUrlForClassName; four for a .js file too), and registers two types by that name, a pointer
+// and a list (qqmlmetatype.cpp l.163-164). It stores each under the normalized form of its name and
+// unregisters it by the name as made (qmetatype.cpp l.144, l.180), reading past the lookup's end when
+// the two differ. Qt unregisters a URL's types when the URL gets new ones: the second engine that
+// opens such a file (a view closed and opened again) ends the process. Qt 6.10.2 searched by the type
+// itself. The names that differ: a space next to anything but an ASCII letter, digit or `_`
+// (`Main - Copy.qml`, `Main (1).qml`), two spaces in a row, a line break, and in the list's name
+// only, a comma before a C++ word (`Shapes,class-a.qml`). Qt's own normalizedType decides.
 bool qtEndsTheProcessOnTheTypeOf(const QString& fileName)
 {
     static const QStringList kDocumentSuffixes
@@ -82,8 +85,11 @@ bool qtEndsTheProcessOnTheTypeOf(const QString& fileName)
         return false;
     const QString base = fileName.chopped(4);
     if (!base.at(0).isUpper()) return false;
-    const QByteArray name = base.toUtf8() + QByteArrayLiteral("_QMLTYPE_0*");
-    return QMetaObject::normalizedType(name.constData()) != name;
+    const QByteArray name = base.toUtf8() + QByteArrayLiteral("_QMLTYPE_0");
+    const QByteArray pointer = name + '*';
+    const QByteArray list = QByteArrayLiteral("QQmlListProperty<") + name + '>';
+    return QMetaObject::normalizedType(pointer.constData()) != pointer
+        || QMetaObject::normalizedType(list.constData()) != list;
 }
 
 } // namespace
@@ -232,8 +238,9 @@ QString refuseViewFolders(const QString& installDir, const QString& qmlViewPath,
             if (!qtEndsTheProcessOnTheTypeOf(names.fileName())) continue;
             const QString line
                 = QStringLiteral("Refused the view%1: %2 has a name Qt %3 cannot unregister a type by (a space "
-                                 "next to a sign or another space, or a line break), and the process would end "
-                                 "when the view is opened again, so the view is not loaded")
+                                 "next to a sign or another space, a line break, or a comma before a C++ word), "
+                                 "and the process would end when the view is opened again, so the view is not "
+                                 "loaded")
                       .arg(who, quoted(path), QString::fromLatin1(qVersion()));
             qCWarning(lcLcnSandbox).noquote() << line;
             return line;
