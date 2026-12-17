@@ -30,7 +30,11 @@ namespace lcn::qt::sandbox {
 class RefusedModulesInterceptor final : public QQmlAbstractUrlInterceptor {
 public:
     // `refusedDirs`: canonical folder -> the module's URI.
-    explicit RefusedModulesInterceptor(QHash<QString, QString> refusedDirs) : m_refusedDirs(std::move(refusedDirs)) {}
+    // `embedder`: the program's name in the log line (Embedder.h's displayName; this header is used
+    // without the library's code, so it is passed here).
+    explicit RefusedModulesInterceptor(QHash<QString, QString> refusedDirs,
+                                       QString embedder = QStringLiteral("this program"))
+        : m_refusedDirs(std::move(refusedDirs)), m_embedder(std::move(embedder)) {}
 
     QUrl intercept(const QUrl& url, DataType) override {
         if (m_refusedDirs.isEmpty() || !url.isLocalFile()) return url;
@@ -39,9 +43,9 @@ public:
         if (path.isEmpty()) path = QDir::cleanPath(local);
         for (auto it = m_refusedDirs.cbegin(); it != m_refusedDirs.cend(); ++it) {
             if (path == it.key() || path.startsWith(it.key() + QLatin1Char('/'))) {
-                qWarning().noquote() << QStringLiteral("Blocked \"%1\" on Logos Basecamp's own engine: %2 is refused in "
+                qWarning().noquote() << QStringLiteral("Blocked \"%1\" on %3's own engine: %2 is refused in "
                                                        "this process (it hands a view file paths)")
-                                            .arg(local, it.value());
+                                            .arg(local, it.value(), m_embedder);
                 return QUrl();
             }
         }
@@ -70,6 +74,7 @@ public:
 
 private:
     QHash<QString, QString> m_refusedDirs;
+    QString m_embedder;
 };
 
 namespace detail {
@@ -84,12 +89,14 @@ public:
 
 // Puts the refusal on `engine`. Call it before the engine loads anything. Returns the interceptor
 // (owned by the engine's lifetime), or nullptr for no engine.
-inline RefusedModulesInterceptor* refuseHandingModules(QQmlEngine* engine) {
+inline RefusedModulesInterceptor* refuseHandingModules(QQmlEngine* engine,
+                                                       const QString& embedder = QStringLiteral("this program")) {
     if (!engine) return nullptr;
-    auto* interceptor = new RefusedModulesInterceptor(RefusedModulesInterceptor::refusedDirsUnder(engine->importPathList()));
+    auto* interceptor = new RefusedModulesInterceptor(
+        RefusedModulesInterceptor::refusedDirsUnder(engine->importPathList()), embedder);
     new detail::RefusedModulesHolder(engine, interceptor);
     engine->addUrlInterceptor(interceptor);
     return interceptor;
 }
 
-}  // namespace QmlSandbox
+}  // namespace lcn::qt::sandbox

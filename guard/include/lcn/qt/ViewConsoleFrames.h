@@ -38,4 +38,4 @@ void giveConsoleCallsAFrame(QQmlEngine* engine);
 // Whether `engine`'s console members are the shell's (tests).
 bool consoleCallsHaveAFrame(QQmlEngine* engine);
 
-}  // namespace QmlSandbox
+}  // namespace lcn::qt::sandbox

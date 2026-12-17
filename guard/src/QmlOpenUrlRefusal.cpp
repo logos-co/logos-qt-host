@@ -1,5 +1,6 @@
 #include <lcn/qt/QmlOpenUrlRefusal.h>
 
+#include <lcn/qt/Embedder.h>
 #include <lcn/qt/SandboxLogging.h>
 
 #include <QStringList>
@@ -50,7 +51,7 @@ public:
                                 : QString();
         qCWarning(sandbox::lcLcnSandbox).noquote()
             << "Blocked Qt.openUrlExternally of a" << (scheme.left(kSchemeShown) + QLatin1Char(':'))
-            << QStringLiteral("URL: no QML in Logos Basecamp opens a link through Qt%1").arg(cut);
+            << QStringLiteral("URL: no QML in %2 opens a link through Qt%1").arg(cut, embedderNames().displayName);
         return false;
     }
     QString pluginName() const override { return inner ? inner->pluginName() : QQmlGuiProvider::pluginName(); }

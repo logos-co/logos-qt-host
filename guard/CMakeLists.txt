@@ -36,16 +36,20 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 
 add_library(lcn_qt_guard STATIC
+  # The headers with a Q_OBJECT class, for AUTOMOC (it looks for a source's header only beside it).
+  include/lcn/qt/SandboxImages.h
   src/DenyAllNAMFactory.cpp
   src/DenyAllNetworkAccessManager.cpp
   src/DenyAllReply.cpp
+  src/Embedder.cpp
   src/QmlOpenUrlRefusal.cpp
   src/QmlSandbox.cpp
   src/RestrictedUrlInterceptor.cpp
   src/SandboxImages.cpp
   src/SandboxLogging.cpp
   src/ViewConsoleFrames.cpp
-  src/ViewLog.cpp)
+  src/ViewLog.cpp
+  src/ViewResources.cpp)
 add_library(LcnQt::guard ALIAS lcn_qt_guard)
 target_include_directories(lcn_qt_guard PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -59,9 +63,25 @@ endif()
 target_compile_options(lcn_qt_guard PRIVATE ${LCN_CXX_WARNINGS})
 set_target_properties(lcn_qt_guard PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# Header-only [G1162]: RefusedModulesInterceptor.h (with AllowedQtModules.h and the one list) for code
+# that refuses the six modules on its own engines without linking the library, as a plugin loaded into
+# a program that links it (one image per process, README). No code, no Qt private API.
+add_library(lcn_qt_guard_headers INTERFACE)
+add_library(LcnQt::guard_headers ALIAS lcn_qt_guard_headers)
+target_include_directories(lcn_qt_guard_headers INTERFACE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<BUILD_INTERFACE:${LCN_QML_IMPORTS_DIR}>
+  $<INSTALL_INTERFACE:include>)
+target_link_libraries(lcn_qt_guard_headers INTERFACE Qt6::Core Qt6::Qml)
+
+if(LCN_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
+
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
-install(TARGETS lcn_qt_guard EXPORT LcnQtGuardTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(TARGETS lcn_qt_guard lcn_qt_guard_headers EXPORT LcnQtGuardTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/lcn DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 # The one list travels with the headers that read it, so a consumer needs no second include path.
 install(FILES "${LCN_QML_IMPORTS_DIR}/logos/qt/view/qml_imports.hpp"

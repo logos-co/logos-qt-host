@@ -71,4 +71,4 @@ QString oneLogLine(QStringView text, qsizetype maxBytes);
 // Tests: code at `address` is no longer the shell's.
 void removeEmbedderModuleForTesting(const void* address);
 
-}  // namespace QmlSandbox
+}  // namespace lcn::qt::sandbox

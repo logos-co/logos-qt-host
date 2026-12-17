@@ -192,4 +192,4 @@ inline void allowWindow(QWindow* window)
     if (WindowGuard* g = refuseViewWindows()) g->allow(window);
 }
 
-}  // namespace QmlSandbox
+}  // namespace lcn::qt::sandbox

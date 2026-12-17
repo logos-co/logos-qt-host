@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QElapsedTimer>
 #include <QQmlComponent>
@@ -9,13 +10,16 @@
 #include <QQmlEngine>
 #include <QQuickImageProvider>
 
+#include <algorithm>
 #include <memory>
 
 #include <lcn/qt/AllowedQtModules.h>
 #include <lcn/qt/DenyAllNAMFactory.h>
+#include <lcn/qt/Embedder.h>
 #include <lcn/qt/RestrictedUrlInterceptor.h>
 #include <lcn/qt/SandboxImages.h>
 #include <lcn/qt/SandboxLogging.h>
+#include <lcn/qt/ViewResources.h>
 #include <lcn/qt/ViewConsoleFrames.h>
 #include <lcn/qt/ViewLog.h>
 #include <lcn/qt/ViewDrops.h>
@@ -66,16 +70,9 @@ QStringList configure(QQmlEngine* engine,
     // allowedRoots gate ALL local file/qmldir resolution. untrustedRoots is the
     // subset (the module's own dirs) where a qmldir may not declare a native
     // plugin — Qt would otherwise dlopen it without consulting this interceptor.
-    QStringList allowedRoots;
-    QStringList untrustedRoots;
-    allowedRoots << installDir;
-    untrustedRoots << installDir;
-    if (!qmlEntryDir.isEmpty() && qmlEntryDir != installDir) {
-        if (!allowedRoots.contains(qmlEntryDir))
-            allowedRoots << qmlEntryDir;
-        if (!untrustedRoots.contains(qmlEntryDir))
-            untrustedRoots << qmlEntryDir;
-    }
+    // One computation for this and the folder check (refuseViewFolders).
+    const QStringList untrusted = untrustedRoots(installDir, qmlViewPath);
+    const QStringList allowedRoots = untrusted;
     // Of Qt's own modules, only the listed ones (AllowedQtModules.h, the view runtime's list). The
     // app's own dirs are on the import path too, but hold no Qt modules.
     const QStringList appRoots = {
@@ -111,7 +108,7 @@ QStringList configure(QQmlEngine* engine,
     giveConsoleCallsAFrame(engine);
 
     auto* interceptor =
-        new RestrictedUrlInterceptor(allowedRoots, untrustedRoots, pluginLabel, qtRoots, refusedDirs, exactDirs);
+        new RestrictedUrlInterceptor(allowedRoots, untrusted, pluginLabel, qtRoots, refusedDirs, exactDirs);
     interceptor->setRefusalBudget(refusals);
     engine->addUrlInterceptor(interceptor);
 
@@ -128,10 +125,60 @@ QStringList configure(QQmlEngine* engine,
                     installDir,
                     qmlEntryDir,
                     appLibDir.isEmpty() ? QStringLiteral("(none)") : appLibDir,
-                    QString::number(untrustedRoots.size()));
+                    QString::number(untrusted.size()));
     // Last, outside script: what the view logs is named, one line each, bounded (ViewLog.h).
     logViewEngine(engine, pluginLabel.isEmpty() ? QFileInfo(installDir).fileName() : pluginLabel);
-    return untrustedRoots;
+    return untrusted;
+}
+
+QStringList untrustedRoots(const QString& installDir, const QString& qmlViewPath)
+{
+    QStringList roots{installDir};
+    const QString qmlEntryDir = QFileInfo(qmlViewPath).absolutePath();
+    if (!qmlEntryDir.isEmpty() && qmlEntryDir != installDir) roots << qmlEntryDir;
+    return roots;
+}
+
+QString refuseViewFolders(const QString& installDir,
+                          const QString& qmlViewPath,
+                          const QString& exemptBackend,
+                          bool qmlSourceIsDevelopers,
+                          const QString& pluginLabel)
+{
+    const QString who = pluginLabel.isEmpty() ? QString() : QStringLiteral(" of ") + quoted(pluginLabel);
+    const QStringList roots = untrustedRoots(installDir, qmlViewPath);
+    QStringList checked;
+    for (const QString& root : roots) {
+        const bool install = root == installDir;
+        resources::FolderRules rules;
+        if (install) rules.exemptBackend = exemptBackend.toStdString();
+        rules.developerFolder = !install && qmlSourceIsDevelopers;
+        // A folder inside one already checked the same way is checked already.
+        const QString inside = QDir::cleanPath(root);
+        if (!rules.developerFolder
+            && std::any_of(checked.cbegin(), checked.cend(), [&inside](const QString& done) {
+                   return inside.startsWith(done + QLatin1Char('/'));
+               }))
+            continue;
+        const resources::FolderVerdict verdict = resources::checkFolder(QFile::encodeName(root).toStdString(), rules);
+        auto inRoot = [&root](const std::string& rel) {
+            return rel.empty() ? root : root + QLatin1Char('/') + QFile::decodeName(QByteArray::fromStdString(rel));
+        };
+        for (const std::string& link : verdict.skippedLinks)
+            qCInfo(lcLcnSandbox).noquote()
+                << QStringLiteral("Skipped the link %1 in the QML source folder%2: a developer's folder, links "
+                                  "are not followed")
+                       .arg(quoted(inRoot(link)), who);
+        if (verdict.refused()) {
+            const QString path = inRoot(*verdict.refusedPath);
+            const QString line = QStringLiteral("Refused the view%1: %2 %3, so the view is not loaded")
+                                     .arg(who, quoted(path), QString::fromStdString(verdict.reason));
+            qCWarning(lcLcnSandbox).noquote() << line;
+            return line;
+        }
+        if (!rules.developerFolder) checked << inside;
+    }
+    return QString();
 }
 
 QStringList refusedModulesInProcess(QQmlEngine* engine)
@@ -153,7 +200,7 @@ QStringList refusedModulesInProcess(QQmlEngine* engine)
     for (const RefusedQtModule& refused : kRefusedQtModules()) {
         QQmlComponent probe(engine);
         probe.setData(QStringLiteral("import QtQml\nimport %1\nQtObject {}\n").arg(refused.uri).toUtf8(),
-                      QUrl(QStringLiteral("qrc:/logos-basecamp-sandbox-check/%1.qml").arg(++serial)));
+                      QUrl(QStringLiteral("qrc:/lcn-sandbox-check/%1.qml").arg(++serial)));
         QElapsedTimer waited;
         waited.start();
         while (probe.isLoading() && waited.elapsed() < 2000) QCoreApplication::processEvents();
@@ -163,9 +210,9 @@ QStringList refusedModulesInProcess(QQmlEngine* engine)
     interceptor->setQuiet(false);
     if (!reachable.isEmpty())
         qCWarning(lcLcnSandbox).noquote()
-            << QStringLiteral("Basecamp's process has loaded %1, which no view may use: a view would "
+            << QStringLiteral("%2's process has loaded %1, which no view may use: a view would "
                               "import it past the sandbox, so none is loaded.")
-                   .arg(reachable.join(QStringLiteral(", ")));
+                   .arg(reachable.join(QStringLiteral(", ")), embedderNames().displayName);
     return reachable;
 }
 

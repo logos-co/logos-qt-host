@@ -6,6 +6,7 @@
 #include <QRegularExpression>
 
 #include <lcn/qt/AllowedQtModules.h>
+#include <lcn/qt/Embedder.h>
 #include <lcn/qt/SandboxLogging.h>
 #include <lcn/qt/SharedLogosModules.h>
 
@@ -237,9 +238,9 @@ QUrl RestrictedUrlInterceptor::intercept(const QUrl& url, DataType type)
             if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
                 << QStringLiteral("Blocked %1 import %2%3: no view may use %4: it hands a view file "
                                   "paths or writes files outside the view's folder. A view picks a file "
-                                  "through the shell.")
+                                  "through %5.")
                        .arg(QString::fromLatin1(dataTypeName(type)), lcn::qt::sandbox::quoted(url.toLocalFile()),
-                            labelSuffix(), it.value());
+                            labelSuffix(), it.value(), embedderNames().displayName);
             return QUrl();
         }
         // A listed Qt module is its exact folder: a file in it, never one in a folder under it.
@@ -254,7 +255,7 @@ QUrl RestrictedUrlInterceptor::intercept(const QUrl& url, DataType type)
                 return QUrl();
             }
             if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
-                << QStringLiteral("Blocked %1 import %2%3: path is outside the basecamp plugin sandbox. "
+                << QStringLiteral("Blocked %1 import %2%3: path is outside the view sandbox. "
                                   "Allowed roots: %4")
                        .arg(QString::fromLatin1(dataTypeName(type)),
                             lcn::qt::sandbox::quoted(url.toLocalFile()),
@@ -283,8 +284,8 @@ QUrl RestrictedUrlInterceptor::intercept(const QUrl& url, DataType type)
     }
 
     if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
-        << QStringLiteral("Blocked %1 import %2%3: scheme %4 is not allowed in the basecamp "
-                          "plugin sandbox (only qrc: and local files inside allowed roots are permitted).")
+        << QStringLiteral("Blocked %1 import %2%3: scheme %4 is not allowed in the view "
+                          "sandbox (only qrc: and local files inside allowed roots are permitted).")
                .arg(QString::fromLatin1(dataTypeName(type)),
                     lcn::qt::sandbox::quoted(url.toString()),
                     labelSuffix(),

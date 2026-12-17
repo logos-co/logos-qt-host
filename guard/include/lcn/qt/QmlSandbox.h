@@ -48,4 +48,20 @@ QStringList configure(QQmlEngine* engine,
 // it. Empty when none. The surfaces load no view while this is not empty.
 QStringList refusedModulesInProcess(QQmlEngine* engine);
 
+// The folders configure() treats as untrusted for the same arguments, in its order: the install
+// folder, then the QML file's folder when it is another one [G1163].
+QStringList untrustedRoots(const QString& installDir, const QString& qmlViewPath);
+
+// The QML resource checks (ViewResources.h) on exactly those folders, before the view's engine exists
+// [G1163]. `exemptBackend`: the backend library the app declares, relative to the install folder (not
+// refused as native code). `qmlSourceIsDevelopers`: the QML file's folder is a developer's source tree
+// (a new engine per save), where a link is skipped with one log line instead of refusing; it never
+// applies to the install folder. Returns the refusal, logged with `pluginLabel`, or an empty string
+// when the folders pass: the host then loads no view.
+QString refuseViewFolders(const QString& installDir,
+                          const QString& qmlViewPath,
+                          const QString& exemptBackend = QString(),
+                          bool qmlSourceIsDevelopers = false,
+                          const QString& pluginLabel = QString());
+
 } // namespace lcn::qt::sandbox

@@ -103,4 +103,4 @@ inline void refuseDrops(QObject* target)
     if (detail::DropRefuser* r = detail::dropRefuser()) r->addTarget(target);
 }
 
-}  // namespace QmlSandbox
+}  // namespace lcn::qt::sandbox

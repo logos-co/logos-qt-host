@@ -1,5 +1,6 @@
 #include <lcn/qt/ViewLog.h>
 
+#include <lcn/qt/Embedder.h>
 #include <lcn/qt/SandboxLogging.h>
 
 #include <QList>
@@ -33,7 +34,6 @@ constexpr qsizetype kViewTextBytes = 1500;        // under the Linux forwarder's
 constexpr qsizetype kOtherTextBytes = 16 * 1024;
 constexpr qsizetype kCategoryBytes = 64;
 constexpr qint64 kViewBytesPerEngine = 1024 * 1024;
-constexpr char kViewCategory[] = "basecamp.view";
 constexpr char kOtherCategory[] = "other";
 
 struct ViewEngine {
@@ -164,7 +164,8 @@ void passViewLine(const ViewEngines& views, QtMsgType type, const QString& text,
                     .arg(oneLogLine(QString::fromUtf8(chosen), kCategoryBytes)
                              .replace(QLatin1Char('"'), QStringLiteral("\\\"")));
     // The whole line as the log holds it: the category, its ": ", the text and the line feed.
-    const qint64 bytes = qint64(sizeof(kViewCategory)) + 2 + utf8Size(line);
+    const QByteArray& viewCategory = embedderNames().viewCategory;
+    const qint64 bytes = qint64(viewCategory.size()) + 2 + utf8Size(line);
 
     QString justDropped;  // the engines this line takes past their limit, by name
     bool room = false;
@@ -185,7 +186,7 @@ void passViewLine(const ViewEngines& views, QtMsgType type, const QString& text,
                 if (!view->dropped) view->logged += bytes;
     }
     // No file or function: they are the view's to choose.
-    const QMessageLogContext viewContext(nullptr, 0, nullptr, kViewCategory);
+    const QMessageLogContext viewContext(nullptr, 0, nullptr, viewCategory.constData());
     if (!justDropped.isEmpty())
         pass(QtWarningMsg, viewContext, justDropped + QStringLiteral(": more output dropped"));
     if (room) pass(type, viewContext, line);
@@ -313,4 +314,4 @@ void logViewEngine(QQmlEngine* engine, const QString& label)
     });
 }
 
-}  // namespace QmlSandbox
+}  // namespace lcn::qt::sandbox

@@ -59,4 +59,4 @@ private:
     std::atomic<int> m_taken{0};
 };
 
-}  // namespace QmlSandbox
+}  // namespace lcn::qt::sandbox

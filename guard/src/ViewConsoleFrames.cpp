@@ -35,7 +35,7 @@ constexpr std::array<const char*, 13> kMembers = {"debug", "log",   "info",    "
 // The frame. Reflect.apply is Qt's, locked with the rest of the global object: a view cannot change
 // what this calls.
 constexpr char kFrame[] = "(function (f, t, a) { return Reflect.apply(f, t, a) })";
-constexpr char kFrameName[] = "basecamp-console-frame";
+constexpr char kFrameName[] = "lcn-console-frame";
 
 struct Frames {
     QV4::PersistentValue frame;
@@ -152,4 +152,4 @@ bool consoleCallsHaveAFrame(QQmlEngine* engine)
     return engine && framesOf(engine);
 }
 
-}  // namespace QmlSandbox
+}  // namespace lcn::qt::sandbox
