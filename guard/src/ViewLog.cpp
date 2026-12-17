@@ -1,6 +1,6 @@
-#include "restricted/ViewLog.h"
+#include <lcn/qt/ViewLog.h>
 
-#include "restricted/SandboxLogging.h"
+#include <lcn/qt/SandboxLogging.h>
 
 #include <QList>
 #include <QMutex>
@@ -25,7 +25,7 @@
 #include <QtQml/private/qv4engine_p.h>
 #include <QtQml/private/qv4stackframe_p.h>
 
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 
 namespace {
 
@@ -55,7 +55,7 @@ using ViewEngines = QList<std::shared_ptr<ViewEngine>>;
 
 QMutex g_lock;
 std::vector<std::shared_ptr<ViewEngine>> g_engines;
-QList<const void*> g_shellModules;
+QList<const void*> g_embedderModules;
 QtMessageHandler g_previous = nullptr;
 std::atomic<bool> g_installed{false};
 
@@ -76,12 +76,12 @@ const void* moduleOf(const void* address)
 #endif
 }
 
-bool isTheShells(const char* category)
+bool isTheEmbedders(const char* category)
 {
     const void* module = moduleOf(category);
     if (!module) return false;
     QMutexLocker locked(&g_lock);
-    return g_shellModules.contains(module);
+    return g_embedderModules.contains(module);
 }
 
 qsizetype utf8Size(char32_t c)
@@ -193,7 +193,7 @@ void passViewLine(const ViewEngines& views, QtMsgType type, const QString& text,
 
 void viewLogHandler(QtMsgType type, const QMessageLogContext& context, const QString& message)
 {
-    if (isTheShells(context.category)) {
+    if (isTheEmbedders(context.category)) {
         pass(type, context, oneLogLine(message, kOtherTextBytes));
         return;
     }
@@ -255,7 +255,7 @@ void installViewLog()
 {
     if (g_installed.exchange(true)) return;
     static const char here = 0;
-    addShellModule(&here);
+    addEmbedderModule(&here);
     g_previous = qInstallMessageHandler(viewLogHandler);
 }
 
@@ -264,19 +264,19 @@ bool viewLogInstalled()
     return g_installed;
 }
 
-void addShellModule(const void* address)
+void addEmbedderModule(const void* address)
 {
     const void* module = moduleOf(address);
     if (!module) return;
     QMutexLocker locked(&g_lock);
-    if (!g_shellModules.contains(module)) g_shellModules << module;
+    if (!g_embedderModules.contains(module)) g_embedderModules << module;
 }
 
-void removeShellModuleForTesting(const void* address)
+void removeEmbedderModuleForTesting(const void* address)
 {
     const void* module = moduleOf(address);
     QMutexLocker locked(&g_lock);
-    g_shellModules.removeAll(module);
+    g_embedderModules.removeAll(module);
 }
 
 void logViewEngine(QQmlEngine* engine, const QString& label)

@@ -24,7 +24,7 @@
 // no header (Templates declares them the same way). Checked on Qt 6.10.2 by view_windows_test, and on
 // 6.12.1 by Fable; check again at each Qt move.
 
-#include "RefusedModulesInterceptor.h"
+#include <lcn/qt/RefusedModulesInterceptor.h>
 
 #include <QQmlComponent>
 #include <QQmlEngine>
@@ -36,7 +36,7 @@ using ShortcutContextMatcher = bool (*)(QObject*, Qt::ShortcutContext);
 ShortcutContextMatcher qt_quick_shortcut_context_matcher();
 void qt_quick_set_shortcut_context_matcher(ShortcutContextMatcher matcher);
 
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 
 namespace detail {
 inline ShortcutContextMatcher g_quickShortcutMatcher = nullptr;
@@ -54,7 +54,7 @@ inline bool bothShortcutMatchersAgree(QObject* object, Qt::ShortcutContext conte
 // Templates' matcher, and puts the pair in place. Templates puts its matcher in place once per process,
 // so no later `import QtQuick.Controls`, the shell's or a view's, replaces this one. Returns false and
 // changes nothing if Templates had loaded already (Qt Quick's own is gone then) or doesn't load.
-inline bool keepViewShortcutsOffShellDialogs()
+inline bool installCombinedShortcutMatcher()
 {
     const ShortcutContextMatcher before = qt_quick_shortcut_context_matcher();
     if (before == &detail::bothShortcutMatchersAgree) return true;

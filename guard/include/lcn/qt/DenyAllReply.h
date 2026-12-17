@@ -7,9 +7,11 @@
 
 #include <memory>
 
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 class RefusalBudget;
 }
+
+namespace lcn::qt::sandbox {
 
 // Network reply that immediately fails to prevent any QML network usage.
 // `pluginLabel` is threaded through so blocked attempts can be logged with the
@@ -21,7 +23,7 @@ public:
                  QNetworkAccessManager::Operation op,
                  QObject* parent,
                  const QString& pluginLabel = QString(),
-                 const std::shared_ptr<QmlSandbox::RefusalBudget>& budget = {});
+                 const std::shared_ptr<lcn::qt::sandbox::RefusalBudget>& budget = {});
 
     void abort() override;
     bool isSequential() const override;
@@ -31,3 +33,5 @@ protected:
     qint64 readData(char* data, qint64 maxSize) override;
     qint64 writeData(const char* data, qint64 maxSize) override;
 };
+
+} // namespace lcn::qt::sandbox

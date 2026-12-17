@@ -1,3 +1,7 @@
-#include "restricted/SandboxLogging.h"
+#include <lcn/qt/SandboxLogging.h>
 
-Q_LOGGING_CATEGORY(lcBasecampSandbox, "logos.basecamp.sandbox")
+namespace lcn::qt::sandbox {
+
+Q_LOGGING_CATEGORY(lcLcnSandbox, "logos.basecamp.sandbox")
+
+} // namespace lcn::qt::sandbox

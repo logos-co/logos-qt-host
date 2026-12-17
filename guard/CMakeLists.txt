@@ -1,0 +1,83 @@
+cmake_minimum_required(VERSION 3.21)
+# The guard library [G1159]: the QML sandbox, the window guard, the trusted-dialog helper and the QML
+# resource checks, for every Qt host and embedder that shows Logos views. Its own project, apart from
+# the C pieces (the stub emitter and the before-load check), which build without Qt.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" LCN_QT_HOST_VERSION LIMIT_COUNT 1)
+project(lcn-qt-guard VERSION ${LCN_QT_HOST_VERSION} LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_AUTOMOC ON)
+
+# The library uses Qt's private API (the V4 frames, the qmldir parser, the shortcut map), which holds
+# for one Qt version only: hostPkgs' (nix/host-pkgs.nix), passed in by the flake, never typed here.
+set(LCN_QT_VERSION "" CACHE STRING "The one Qt version this library builds against (hostPkgs')")
+# logos-view-module-runtime's qt-sdk/include: the one list of QML modules a view may load
+# (logos/qt/view/qml_imports.hpp), which logos-qml-check reads too [G1160].
+set(LCN_QML_IMPORTS_DIR "" CACHE PATH "logos-view-module-runtime's qt-sdk/include folder")
+option(LCN_BUILD_TESTS "Build the guard's tests" ON)
+
+if(LCN_QT_VERSION STREQUAL "")
+  message(FATAL_ERROR "LCN_QT_VERSION must name hostPkgs' Qt version")
+endif()
+if(NOT EXISTS "${LCN_QML_IMPORTS_DIR}/logos/qt/view/qml_imports.hpp")
+  message(FATAL_ERROR "LCN_QML_IMPORTS_DIR must name logos-view-module-runtime's qt-sdk/include folder")
+endif()
+
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network Qml Quick GuiPrivate QmlPrivate)
+if(NOT Qt6_VERSION VERSION_EQUAL LCN_QT_VERSION)
+  message(FATAL_ERROR "lcn_qt_guard uses Qt's private API and builds only against Qt ${LCN_QT_VERSION}, "
+                      "not ${Qt6_VERSION}")
+endif()
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  set(LCN_CXX_WARNINGS -Wall -Wextra -Werror)
+endif()
+
+add_library(lcn_qt_guard STATIC
+  src/DenyAllNAMFactory.cpp
+  src/DenyAllNetworkAccessManager.cpp
+  src/DenyAllReply.cpp
+  src/QmlOpenUrlRefusal.cpp
+  src/QmlSandbox.cpp
+  src/RestrictedUrlInterceptor.cpp
+  src/SandboxImages.cpp
+  src/SandboxLogging.cpp
+  src/ViewConsoleFrames.cpp
+  src/ViewLog.cpp)
+add_library(LcnQt::guard ALIAS lcn_qt_guard)
+target_include_directories(lcn_qt_guard PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<BUILD_INTERFACE:${LCN_QML_IMPORTS_DIR}>
+  $<INSTALL_INTERFACE:include>)
+target_link_libraries(lcn_qt_guard
+  PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Qml Qt6::Quick Qt6::GuiPrivate Qt6::QmlPrivate)
+if(NOT WIN32)
+  target_link_libraries(lcn_qt_guard PRIVATE ${CMAKE_DL_LIBS})
+endif()
+target_compile_options(lcn_qt_guard PRIVATE ${LCN_CXX_WARNINGS})
+set_target_properties(lcn_qt_guard PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+install(TARGETS lcn_qt_guard EXPORT LcnQtGuardTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(DIRECTORY include/lcn DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+# The one list travels with the headers that read it, so a consumer needs no second include path.
+install(FILES "${LCN_QML_IMPORTS_DIR}/logos/qt/view/qml_imports.hpp"
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/logos/qt/view)
+install(EXPORT LcnQtGuardTargets NAMESPACE LcnQt:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/LcnQtGuard)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/LcnQtGuardConfig.cmake.in" [=[
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+find_dependency(Qt6 @LCN_QT_VERSION@ EXACT COMPONENTS Core Gui Widgets Network Qml Quick GuiPrivate QmlPrivate)
+include("${CMAKE_CURRENT_LIST_DIR}/LcnQtGuardTargets.cmake")
+]=])
+configure_package_config_file("${CMAKE_CURRENT_BINARY_DIR}/LcnQtGuardConfig.cmake.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/LcnQtGuardConfig.cmake"
+  INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/LcnQtGuard)
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/LcnQtGuardConfigVersion.cmake"
+  COMPATIBILITY ExactVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/LcnQtGuardConfig.cmake"
+  "${CMAKE_CURRENT_BINARY_DIR}/LcnQtGuardConfigVersion.cmake"
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/LcnQtGuard)

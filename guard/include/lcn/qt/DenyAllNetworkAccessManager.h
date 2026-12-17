@@ -6,17 +6,19 @@
 
 #include <memory>
 
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 class RefusalBudget;
 }
 
 class QIODevice;
 
+namespace lcn::qt::sandbox {
+
 class DenyAllNetworkAccessManager : public QNetworkAccessManager {
 public:
     explicit DenyAllNetworkAccessManager(QObject* parent = nullptr,
                                          const QString& pluginLabel = QString(),
-                                         std::shared_ptr<QmlSandbox::RefusalBudget> budget = {});
+                                         std::shared_ptr<lcn::qt::sandbox::RefusalBudget> budget = {});
 
 protected:
     QNetworkReply* createRequest(Operation op,
@@ -25,5 +27,7 @@ protected:
 
 private:
     QString m_pluginLabel;
-    std::shared_ptr<QmlSandbox::RefusalBudget> m_budget;
+    std::shared_ptr<lcn::qt::sandbox::RefusalBudget> m_budget;
 };
+
+} // namespace lcn::qt::sandbox

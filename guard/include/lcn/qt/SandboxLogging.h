@@ -11,9 +11,9 @@
 // (which lives in a translation unit that used to have no logging at all) can
 // share the same category as RestrictedUrlInterceptor without duplicating the
 // Q_LOGGING_CATEGORY definition.
-Q_DECLARE_LOGGING_CATEGORY(lcBasecampSandbox)
+namespace lcn::qt::sandbox {
 
-namespace QmlSandbox {
+Q_DECLARE_LOGGING_CATEGORY(lcLcnSandbox)
 
 // `s` in quotes, with its quotes, backslashes, line breaks and other control characters escaped
 // (QDebug's quoting): a path, URL or title a view chose, inside one of the shell's own lines, cannot end
@@ -44,7 +44,7 @@ public:
         if (m_taken.load(std::memory_order_relaxed) > kLogged) return false;
         const int n = ++m_taken;
         if (n == kLogged + 1)
-            qCWarning(lcBasecampSandbox).noquote()
+            qCWarning(lcLcnSandbox).noquote()
                 << QStringLiteral("More %1 are not logged: the first %2 were")
                        .arg(!m_what.isEmpty()   ? m_what
                             : m_label.isEmpty() ? QStringLiteral("refusals")

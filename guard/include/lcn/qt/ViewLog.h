@@ -51,14 +51,14 @@
 
 class QQmlEngine;
 
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 
 // Installs the handler over the current one. Once per process; later calls do nothing.
 void installViewLog();
 bool viewLogInstalled();
 
 // Code at `address` is the shell's too: main_ui's plugin (window.cpp names it by its meta-object).
-void addShellModule(const void* address);
+void addEmbedderModule(const void* address);
 
 // configure(): `engine` is a view's, `label` in the log (its app's name, else its folder). Measures the
 // engine's stack at rest, so call it outside script, last in configure(). Turns the engine's own
@@ -69,6 +69,6 @@ void logViewEngine(QQmlEngine* engine, const QString& label);
 QString oneLogLine(QStringView text, qsizetype maxBytes);
 
 // Tests: code at `address` is no longer the shell's.
-void removeShellModuleForTesting(const void* address);
+void removeEmbedderModuleForTesting(const void* address);
 
 }  // namespace QmlSandbox

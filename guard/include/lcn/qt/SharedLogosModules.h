@@ -5,6 +5,8 @@
 #include <QString>
 #include <QStringList>
 
+namespace lcn::qt::sandbox {
+
 // The shared Logos.* QML modules, from the one list (the view runtime's logos/qt/view/qml_imports.hpp,
 // F10). The design system's are the program's own resources (linked in: qrc:/qt/qml/Logos/<X>), never
 // a folder. RestrictedUrlInterceptor keeps `import Logos.<X>` from resolving in a plugin tree, even
@@ -34,3 +36,5 @@ inline const QStringList& kReservedLogosModules()
     }();
     return v;
 }
+
+} // namespace lcn::qt::sandbox

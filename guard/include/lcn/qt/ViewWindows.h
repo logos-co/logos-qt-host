@@ -1,6 +1,6 @@
 #pragma once
 
-#include "SandboxLogging.h"
+#include <lcn/qt/SandboxLogging.h>
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -42,7 +42,7 @@
 // Native menus are off as well (refuseNativeMenus below): a view's `Menu` with `popupType: Popup.Native`,
 // or one in a view's `MenuBar`, would be an AppKit menu on macOS, not a Qt window, so the guard would not
 // see it.
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 
 // No native menus in a process that shows views (the macOS Qt-host spike §7, finding 4). A view's `Menu`
 // with `popupType: Popup.Native` is otherwise an AppKit menu: no Qt window, so the guard above never sees
@@ -63,11 +63,11 @@ inline void refuseNativeMenus()
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeMenuBar);
 }
 
-// What the host names a view's engine by, for the guard's log line: QmlSandbox::configure() sets both
+// What the host names a view's engine by, for the guard's log line: lcn::qt::sandbox::configure() sets both
 // on every view's engine (nameViewEngine below). A view's QML cannot reach its engine's properties, so
 // it cannot choose them; a context's URL it can (the last argument of Qt.createQmlObject).
-inline constexpr char kViewFolderProperty[] = "basecampViewFolder";
-inline constexpr char kViewLabelProperty[] = "basecampViewLabel";
+inline constexpr char kViewFolderProperty[] = "lcnViewFolder";
+inline constexpr char kViewLabelProperty[] = "lcnViewLabel";
 
 inline void nameViewEngine(QQmlEngine* engine, const QString& folder, const QString& label)
 {
@@ -127,7 +127,7 @@ private:
         m_logged.insert(key);
         if (engine)
             connect(engine, &QObject::destroyed, this, [this, key] { m_logged.remove(key); });
-        qCWarning(lcBasecampSandbox).noquote()
+        qCWarning(lcLcnSandbox).noquote()
             << QStringLiteral("Refused a window a view opened: %1 showed a %2 titled %3; a view shows no window of "
                               "its own")
                    .arg(whoIs(engine, context), quoted(QString::fromUtf8(window->metaObject()->className())),

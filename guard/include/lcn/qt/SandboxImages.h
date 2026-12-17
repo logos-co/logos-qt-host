@@ -5,6 +5,8 @@
 #include <QString>
 
 class QQuickAsyncImageProvider;
+
+namespace lcn::qt::sandbox {
 struct SandboxImageStore;
 
 // Per-QML-engine image capability. Sandboxed modules can hand the host an
@@ -59,3 +61,5 @@ public:
 private:
     QSharedPointer<SandboxImageStore> m_store;
 };
+
+} // namespace lcn::qt::sandbox

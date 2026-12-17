@@ -10,9 +10,11 @@
 #include <atomic>
 #include <memory>
 
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 class RefusalBudget;
 }
+
+namespace lcn::qt::sandbox {
 
 // Gates every URL the QML engine resolves for a sandboxed ui_qml module.
 //
@@ -62,10 +64,10 @@ public:
                                       const QStringList& exactDirs = {});
     QUrl intercept(const QUrl& url, DataType type) override;
 
-    // While quiet, blocks are not logged (QmlSandbox::refusedModulesInProcess's own imports).
+    // While quiet, blocks are not logged (lcn::qt::sandbox::refusedModulesInProcess's own imports).
     void setQuiet(bool quiet) { m_quiet = quiet; }
     // The engine's refusals logged at most so many times (SandboxLogging.h); none set: every one.
-    void setRefusalBudget(std::shared_ptr<QmlSandbox::RefusalBudget> budget) { m_budget = std::move(budget); }
+    void setRefusalBudget(std::shared_ptr<lcn::qt::sandbox::RefusalBudget> budget) { m_budget = std::move(budget); }
 
 private:
     bool isUnder(const QString& canonicalPath, const QStringList& roots) const;
@@ -84,5 +86,7 @@ private:
     QHash<QString, QString> m_refusedDirs;
     QString m_pluginLabel;
     std::atomic<bool> m_quiet{false};
-    std::shared_ptr<QmlSandbox::RefusalBudget> m_budget;
+    std::shared_ptr<lcn::qt::sandbox::RefusalBudget> m_budget;
 };
+
+} // namespace lcn::qt::sandbox

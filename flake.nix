@@ -9,6 +9,14 @@
     # (nix/host-pkgs.nix): this repository's own, the stable release-26.11 (Qt 6.12.1), its revision in
     # flake.lock. logos-sdk-common keeps its own nixpkgs for what it builds (the name test's reference).
     nixpkgs.url = "github:NixOS/nixpkgs/release-26.11";
+    # [G1160] TEMPORARY: the one list of QML modules a view may load,
+    # qt-sdk/include/logos/qt/view/qml_imports.hpp, which logos-qml-check reads too. Source only. A
+    # consumer that has its own logos-view-module-runtime input makes this one follow it, so the guard
+    # and logos-qml-check read one revision. Ends when the view kit moves into this repository.
+    logos-view-module-runtime = {
+      url = "github:logos-co/logos-view-module-runtime/4db03cdabb584faa8730282c826909ba38f0fb30";
+      flake = false;
+    };
   };
 
   outputs =
@@ -16,6 +24,7 @@
       self,
       nixpkgs,
       logos-sdk-common,
+      logos-view-module-runtime,
     }:
     let
       inherit (nixpkgs) lib;
@@ -42,6 +51,7 @@
           ./stub
           ./tests
           ./tools
+          ./guard
         ];
       };
 
@@ -53,6 +63,10 @@
             inherit hostPkgs src version revision;
             commonSrc = logos-sdk-common;
           };
+          g = import ./nix/guard.nix {
+            inherit hostPkgs src version;
+            qmlImportsDir = "${logos-view-module-runtime}/qt-sdk/include";
+          };
           namesRef = import ./nix/names-ref.nix {
             common = logos-sdk-common;
             inherit system src;
@@ -63,7 +77,7 @@
           };
         in
         {
-          inherit hostPkgs p checks;
+          inherit hostPkgs p g checks;
         };
       bySystem = forAllSystems perSystem;
     in
@@ -85,6 +99,9 @@
           lcn-qt-host = s.p.release;
           # The same with the test programs (a test adapter named like the real one among them).
           lcn-qt-host-tests = s.p.native;
+          # The guard library (G1159), and the same with its tests run.
+          lcn-qt-guard = s.g.guard;
+          lcn-qt-guard-tests = s.g.guardTests;
         }
         // lib.optionalAttrs (s.p.windowsBundle != null) { w1-windows = s.p.windowsBundle; }
         // lib.optionalAttrs (s.p.aarch64Tests != null) { aarch64-tests = s.p.aarch64Tests; }

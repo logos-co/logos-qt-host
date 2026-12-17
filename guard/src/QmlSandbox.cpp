@@ -1,4 +1,4 @@
-#include "restricted/QmlSandbox.h"
+#include <lcn/qt/QmlSandbox.h>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -11,17 +11,17 @@
 
 #include <memory>
 
-#include "restricted/AllowedQtModules.h"
-#include "restricted/DenyAllNAMFactory.h"
-#include "restricted/RestrictedUrlInterceptor.h"
-#include "restricted/SandboxImages.h"
-#include "restricted/SandboxLogging.h"
-#include "restricted/ViewConsoleFrames.h"
-#include "restricted/ViewLog.h"
-#include "restricted/ViewDrops.h"
-#include "restricted/ViewWindows.h"
+#include <lcn/qt/AllowedQtModules.h>
+#include <lcn/qt/DenyAllNAMFactory.h>
+#include <lcn/qt/RestrictedUrlInterceptor.h>
+#include <lcn/qt/SandboxImages.h>
+#include <lcn/qt/SandboxLogging.h>
+#include <lcn/qt/ViewConsoleFrames.h>
+#include <lcn/qt/ViewLog.h>
+#include <lcn/qt/ViewDrops.h>
+#include <lcn/qt/ViewWindows.h>
 
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 
 QStringList configure(QQmlEngine* engine,
                       const QString& installDir,
@@ -119,7 +119,7 @@ QStringList configure(QQmlEngine* engine,
     // was configured with for this plugin (install/entry dirs, whether the
     // vetted appLibDir is present). Individual block/redirect events are
     // logged at Warning by the interceptor / DenyAllReply.
-    qCInfo(lcBasecampSandbox).noquote()
+    qCInfo(lcLcnSandbox).noquote()
         << QStringLiteral("Sandbox configured%1: install=\"%2\" entry=\"%3\" "
                           "appLibDir=%4 untrustedRoots=%5")
                .arg(pluginLabel.isEmpty()
@@ -162,11 +162,11 @@ QStringList refusedModulesInProcess(QQmlEngine* engine)
     }
     interceptor->setQuiet(false);
     if (!reachable.isEmpty())
-        qCWarning(lcBasecampSandbox).noquote()
+        qCWarning(lcLcnSandbox).noquote()
             << QStringLiteral("Basecamp's process has loaded %1, which no view may use: a view would "
                               "import it past the sandbox, so none is loaded.")
                    .arg(reachable.join(QStringLiteral(", ")));
     return reachable;
 }
 
-} // namespace QmlSandbox
+} // namespace lcn::qt::sandbox

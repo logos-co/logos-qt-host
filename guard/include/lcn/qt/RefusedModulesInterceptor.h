@@ -7,13 +7,13 @@
 // sandboxed engine is the only one. In the shell's process the shell's own engines have no sandbox:
 // a view loaded earlier keeps running, and if a shell engine loaded one of the six later, that view
 // could import it then. With this on every shell engine, no engine in the process loads them through
-// QML; QmlSandbox::refusedModulesInProcess(), run before each view loads, stays the check for what is
+// QML; lcn::qt::sandbox::refusedModulesInProcess(), run before each view loads, stays the check for what is
 // linked in.
 //
 // Header-only, so main_ui (src/) uses it without linking the sandbox. It refuses nothing but the six
 // modules' folders under the engine's import roots: the shell's own QML and Qt's other modules load
 // as before.
-#include "AllowedQtModules.h"
+#include <lcn/qt/AllowedQtModules.h>
 
 #include <QDebug>
 #include <QDir>
@@ -25,7 +25,7 @@
 #include <QString>
 #include <QUrl>
 
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 
 class RefusedModulesInterceptor final : public QQmlAbstractUrlInterceptor {
 public:
@@ -53,7 +53,7 @@ public:
     // the flake builds links a shared Qt, whose modules are folders, and the resources hold only
     // Basecamp's own static modules (src/CMakeLists.txt's qt_import_qml_plugins). A static Qt would
     // put the six there, out of this refusal's sight; qt-ios is the one such target, and no flake
-    // output builds it. QmlSandbox::refusedModulesInProcess() still checks before each view loads.
+    // output builds it. lcn::qt::sandbox::refusedModulesInProcess() still checks before each view loads.
     static QHash<QString, QString> refusedDirsUnder(const QStringList& importRoots) {
         QHash<QString, QString> dirs;
         for (const QString& p : importRoots) {

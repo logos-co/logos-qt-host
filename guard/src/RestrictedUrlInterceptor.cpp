@@ -1,15 +1,17 @@
-#include "restricted/RestrictedUrlInterceptor.h"
+#include <lcn/qt/RestrictedUrlInterceptor.h>
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
 
-#include "restricted/AllowedQtModules.h"
-#include "restricted/SandboxLogging.h"
-#include "restricted/SharedLogosModules.h"
+#include <lcn/qt/AllowedQtModules.h>
+#include <lcn/qt/SandboxLogging.h>
+#include <lcn/qt/SharedLogosModules.h>
 
 #include <private/qqmldirparser_p.h>
+
+namespace lcn::qt::sandbox {
 
 namespace {
 const char* dataTypeName(QQmlAbstractUrlInterceptor::DataType type)
@@ -108,7 +110,7 @@ bool RestrictedUrlInterceptor::qmldirPluginsAreTrusted(const QString& reachedPat
         return false;
     // A trusted qmldir's plugin must load from a trusted dir too. Qt looks for
     // it beside the qmldir as reached, links unresolved, and at its path,
-    // absolute or joined onto that (QQmlPluginImporter; QmlSandbox::configure
+    // absolute or joined onto that (QQmlPluginImporter; lcn::qt::sandbox::configure
     // keeps the engine's plugin path list at "."). So a link from an app's dir
     // to a trusted qmldir would load the app's library under the trusted name.
     // A trusted dir is under an allowed root, or one of Qt's listed modules'
@@ -204,10 +206,10 @@ QUrl RestrictedUrlInterceptor::intercept(const QUrl& url, DataType type)
         {
             QString reserved;
             if (isReservedLogosProbeInUntrustedRoot(raw, &reserved)) {
-                if (logsThisRefusal()) qCWarning(lcBasecampSandbox).noquote()
+                if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
                     << QStringLiteral("Redirected Logos.%1 probe away from plugin tree %2%3: "
                                       "shared Logos.* modules resolve from the program's own resources.")
-                           .arg(reserved, QmlSandbox::quoted(raw), labelSuffix());
+                           .arg(reserved, lcn::qt::sandbox::quoted(raw), labelSuffix());
                 return QUrl();
             }
         }
@@ -222,21 +224,21 @@ QUrl RestrictedUrlInterceptor::intercept(const QUrl& url, DataType type)
             if (!QFile::exists(raw)) {
                 return url;
             }
-            if (logsThisRefusal()) qCWarning(lcBasecampSandbox).noquote()
+            if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
                 << QStringLiteral("Blocked %1 import %2%3: path exists but could not "
                                   "be canonicalised and cannot be vetted against the "
                                   "sandbox allowed roots.")
-                       .arg(QString::fromLatin1(dataTypeName(type)), QmlSandbox::quoted(raw), labelSuffix());
+                       .arg(QString::fromLatin1(dataTypeName(type)), lcn::qt::sandbox::quoted(raw), labelSuffix());
             return QUrl();
         }
         // Qt's modules that hand a view paths, refused even inside QtQuick's tree.
         for (auto it = m_refusedDirs.cbegin(); it != m_refusedDirs.cend(); ++it) {
             if (local != it.key() && !local.startsWith(it.key() + QLatin1Char('/'))) continue;
-            if (logsThisRefusal()) qCWarning(lcBasecampSandbox).noquote()
+            if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
                 << QStringLiteral("Blocked %1 import %2%3: no view may use %4: it hands a view file "
                                   "paths or writes files outside the view's folder. A view picks a file "
                                   "through the shell.")
-                       .arg(QString::fromLatin1(dataTypeName(type)), QmlSandbox::quoted(url.toLocalFile()),
+                       .arg(QString::fromLatin1(dataTypeName(type)), lcn::qt::sandbox::quoted(url.toLocalFile()),
                             labelSuffix(), it.value());
             return QUrl();
         }
@@ -244,18 +246,18 @@ QUrl RestrictedUrlInterceptor::intercept(const QUrl& url, DataType type)
         const bool inExactDir = m_exactDirs.contains(local) || m_exactDirs.contains(QFileInfo(local).path());
         if (!inExactDir && !isUnder(local, m_allowedRoots)) {
             if (isUnder(local, m_qtRoots)) {
-                if (logsThisRefusal()) qCWarning(lcBasecampSandbox).noquote()
+                if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
                     << QStringLiteral("Blocked %1 import %2%3: of Qt's QML modules, apps may "
                                       "use only %4 (logos/qt/view/qml_imports.hpp).")
-                           .arg(QString::fromLatin1(dataTypeName(type)), QmlSandbox::quoted(url.toLocalFile()),
+                           .arg(QString::fromLatin1(dataTypeName(type)), lcn::qt::sandbox::quoted(url.toLocalFile()),
                                 labelSuffix(), kViewImportableQtModules().join(QStringLiteral(", ")));
                 return QUrl();
             }
-            if (logsThisRefusal()) qCWarning(lcBasecampSandbox).noquote()
+            if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
                 << QStringLiteral("Blocked %1 import %2%3: path is outside the basecamp plugin sandbox. "
                                   "Allowed roots: %4")
                        .arg(QString::fromLatin1(dataTypeName(type)),
-                            QmlSandbox::quoted(url.toLocalFile()),
+                            lcn::qt::sandbox::quoted(url.toLocalFile()),
                             labelSuffix(),
                             m_allowedRoots.join(QStringLiteral(", ")));
             return QUrl();  // Block file access outside allowed roots
@@ -271,21 +273,23 @@ QUrl RestrictedUrlInterceptor::intercept(const QUrl& url, DataType type)
         // dirs that legitimately ship plugins like QtQuick) are exempt, as long
         // as Qt would load their plugins from a trusted dir.
         if (type == QmldirFile && !qmldirPluginsAreTrusted(raw, local)) {
-            if (logsThisRefusal()) qCWarning(lcBasecampSandbox).noquote()
+            if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
                 << QStringLiteral("Blocked qmldir %1%2: a sandboxed ui_qml module may not declare a "
                                   "native plugin (QML-only modules cannot load C++ plugins into the host).")
-                       .arg(QmlSandbox::quoted(url.toLocalFile()), labelSuffix());
+                       .arg(lcn::qt::sandbox::quoted(url.toLocalFile()), labelSuffix());
             return QUrl();
         }
         return url;
     }
 
-    if (logsThisRefusal()) qCWarning(lcBasecampSandbox).noquote()
+    if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
         << QStringLiteral("Blocked %1 import %2%3: scheme %4 is not allowed in the basecamp "
                           "plugin sandbox (only qrc: and local files inside allowed roots are permitted).")
                .arg(QString::fromLatin1(dataTypeName(type)),
-                    QmlSandbox::quoted(url.toString()),
+                    lcn::qt::sandbox::quoted(url.toString()),
                     labelSuffix(),
-                    QmlSandbox::quoted(url.scheme()));
+                    lcn::qt::sandbox::quoted(url.scheme()));
     return QUrl();  // Block http/https and any other scheme
 }
+
+} // namespace lcn::qt::sandbox

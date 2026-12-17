@@ -1,6 +1,6 @@
-#include "restricted/ViewConsoleFrames.h"
+#include <lcn/qt/ViewConsoleFrames.h>
 
-#include "restricted/SandboxLogging.h"
+#include <lcn/qt/SandboxLogging.h>
 
 #include <QHash>
 #include <QJSValue>
@@ -21,7 +21,7 @@
 #include <QtQml/private/qv4persistent_p.h>
 #include <QtQml/private/qv4scopedvalue_p.h>
 
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 
 namespace {
 
@@ -126,7 +126,7 @@ void giveConsoleCallsAFrame(QQmlEngine* engine)
     QV4::ScopedObject console(scope, v4->globalObject->get(consoleName));
     const QJSValue frame = engine->evaluate(QString::fromLatin1(kFrame), QString::fromLatin1(kFrameName));
     if (!console || !frame.isCallable()) {
-        qCWarning(lcBasecampSandbox) << "This engine's console was left as Qt made it: no console, or no frame";
+        qCWarning(lcLcnSandbox) << "This engine's console was left as Qt made it: no console, or no frame";
         return;
     }
 

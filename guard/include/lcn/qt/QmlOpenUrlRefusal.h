@@ -19,7 +19,7 @@
 // The provider is QtQml's private API (private/qqmlglobal_p.h), the shell's first private Qt header.
 // tst_qml_sandbox's probe of it runs at every change of the Qt pin.
 
-namespace logos::restricted {
+namespace lcn::qt {
 
 // Installs the refusing provider over the current one. Call in main before any QML engine. Once per
 // process; later calls do nothing.
@@ -35,4 +35,4 @@ void removeQmlOpenUrlRefusalForTesting();
 // Tests: a fresh limit of 200 logged refusals. Not thread-safe: no engine may be running.
 void resetQmlOpenUrlRefusalBudgetForTesting();
 
-}  // namespace logos::restricted
+}  // namespace lcn::qt

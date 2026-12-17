@@ -30,7 +30,7 @@
 
 class QQmlEngine;
 
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 
 // Swaps the members of `engine`'s console. Once per engine, before the view loads.
 void giveConsoleCallsAFrame(QQmlEngine* engine);

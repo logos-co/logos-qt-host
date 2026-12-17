@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+namespace lcn::qt::sandbox {
+
 // The QML modules a view may load are one list, the view runtime's logos/qt/view/qml_imports.hpp
 // (F10; QML surface design §2 item 3), which logos-qml-check (T1) reads too. These adapt it for the
 // sandbox. Nothing else in Basecamp lists a Qt module.
@@ -22,7 +24,7 @@
 // This holds only while Basecamp's own process loads none of the other Qt QML modules (linked, or
 // imported by the shell's QML): Qt imports a module whose types are already registered in the process
 // without reading its qmldir (tst_qml_sandbox's aRefusedModuleTheProcessLoadedIsCaughtAtLoad).
-// QmlSandbox::refusedModulesInProcess() checks that for kRefusedQtModules() before a view loads.
+// lcn::qt::sandbox::refusedModulesInProcess() checks that for kRefusedQtModules() before a view loads.
 
 // Each allowed module's folder (`QtQuick/Controls`), exact.
 inline const QStringList& kAllowedQtModules()
@@ -80,3 +82,5 @@ inline const std::vector<RefusedQtModule>& kRefusedQtModules()
     }();
     return v;
 }
+
+} // namespace lcn::qt::sandbox

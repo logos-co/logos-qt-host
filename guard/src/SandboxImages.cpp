@@ -1,4 +1,4 @@
-#include "restricted/SandboxImages.h"
+#include <lcn/qt/SandboxImages.h>
 
 #include <QBuffer>
 #include <QByteArray>
@@ -22,6 +22,8 @@
 #include <atomic>
 #include <limits>
 #include <utility>
+
+namespace lcn::qt::sandbox {
 
 namespace {
 
@@ -450,5 +452,7 @@ void SandboxImages::release(const QString& source) {
     for (const QString& key : keys)
         if (key.startsWith(decodedPrefix)) m_store->decoded.remove(key);
 }
+
+} // namespace lcn::qt::sandbox
 
 #include "SandboxImages.moc"

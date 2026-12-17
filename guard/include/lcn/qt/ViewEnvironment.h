@@ -8,7 +8,7 @@
 // them. Qt reads each once, so clearing them after the first request would be too late.
 #include <QtGlobal>
 
-namespace logos::restricted {
+namespace lcn::qt {
 
 inline constexpr const char* kViewWideningVariables[] = {
     "QML_XHR_ALLOW_FILE_READ",
@@ -20,4 +20,4 @@ inline void clearViewWideningVariables()
     for (const char* name : kViewWideningVariables) qunsetenv(name);
 }
 
-}  // namespace logos::restricted
+}  // namespace lcn::qt

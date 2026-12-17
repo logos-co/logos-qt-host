@@ -8,7 +8,7 @@ class QQmlEngine;
 // The ui_qml sandbox policy, factored out of PluginLoader so it can be unit
 // tested against a bare QQmlEngine (it depends only on Qt, never on the SDK,
 // liblogos or the rest of basecamp).
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 
 // Applies the sandbox to a freshly-created QML engine:
 //   * import paths  — module dir(s) first, then Qt's defaults, so the module's
@@ -48,4 +48,4 @@ QStringList configure(QQmlEngine* engine,
 // it. Empty when none. The surfaces load no view while this is not empty.
 QStringList refusedModulesInProcess(QQmlEngine* engine);
 
-} // namespace QmlSandbox
+} // namespace lcn::qt::sandbox

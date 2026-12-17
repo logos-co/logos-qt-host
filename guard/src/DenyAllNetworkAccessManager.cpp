@@ -1,10 +1,12 @@
-#include "restricted/DenyAllNetworkAccessManager.h"
+#include <lcn/qt/DenyAllNetworkAccessManager.h>
 
-#include "restricted/DenyAllReply.h"
+#include <lcn/qt/DenyAllReply.h>
+
+namespace lcn::qt::sandbox {
 
 DenyAllNetworkAccessManager::DenyAllNetworkAccessManager(QObject* parent,
                                                          const QString& pluginLabel,
-                                                         std::shared_ptr<QmlSandbox::RefusalBudget> budget)
+                                                         std::shared_ptr<lcn::qt::sandbox::RefusalBudget> budget)
     : QNetworkAccessManager(parent)
     , m_pluginLabel(pluginLabel)
     , m_budget(std::move(budget))
@@ -18,3 +20,5 @@ QNetworkReply* DenyAllNetworkAccessManager::createRequest(Operation op,
     Q_UNUSED(outgoingData);
     return new DenyAllReply(request, op, this, m_pluginLabel, m_budget);
 }
+
+} // namespace lcn::qt::sandbox

@@ -1,6 +1,6 @@
-#include "restricted/QmlOpenUrlRefusal.h"
+#include <lcn/qt/QmlOpenUrlRefusal.h>
 
-#include "restricted/SandboxLogging.h"
+#include <lcn/qt/SandboxLogging.h>
 
 #include <QStringList>
 #include <QUrl>
@@ -11,7 +11,7 @@
 // exported from QtQml (Qt 6.10.2, private/qqmlglobal_p.h l.248-260).
 #include <QtQml/private/qqmlglobal_p.h>
 
-namespace logos::restricted {
+namespace lcn::qt {
 
 namespace {
 
@@ -23,11 +23,11 @@ class RefusingGuiProvider final : public QQmlGuiProvider {
 public:
     QQmlGuiProvider* inner = nullptr;
     // One limit for the process: the call doesn't say which engine made it (Fable's view-log review §3).
-    std::unique_ptr<QmlSandbox::RefusalBudget> budget = newBudget();
+    std::unique_ptr<lcn::qt::sandbox::RefusalBudget> budget = newBudget();
 
-    static std::unique_ptr<QmlSandbox::RefusalBudget> newBudget()
+    static std::unique_ptr<lcn::qt::sandbox::RefusalBudget> newBudget()
     {
-        return std::make_unique<QmlSandbox::RefusalBudget>(QString(), QStringLiteral("Qt.openUrlExternally refusals"));
+        return std::make_unique<lcn::qt::sandbox::RefusalBudget>(QString(), QStringLiteral("Qt.openUrlExternally refusals"));
     }
 
     QQmlApplication* application(QObject* parent) override
@@ -48,7 +48,7 @@ public:
         const QString cut = scheme.size() > kSchemeShown
                                 ? QStringLiteral(" (the scheme cut, %1 bytes more)").arg(scheme.size() - kSchemeShown)
                                 : QString();
-        qCWarning(lcBasecampSandbox).noquote()
+        qCWarning(lcLcnSandbox).noquote()
             << "Blocked Qt.openUrlExternally of a" << (scheme.left(kSchemeShown) + QLatin1Char(':'))
             << QStringLiteral("URL: no QML in Logos Basecamp opens a link through Qt%1").arg(cut);
         return false;
@@ -93,4 +93,4 @@ void removeQmlOpenUrlRefusalForTesting()
     g_installed = false;
 }
 
-}  // namespace logos::restricted
+}  // namespace lcn::qt

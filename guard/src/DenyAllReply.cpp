@@ -1,9 +1,11 @@
-#include "restricted/DenyAllReply.h"
+#include <lcn/qt/DenyAllReply.h>
 
 #include <QTimer>
 #include <QUrl>
 
-#include "restricted/SandboxLogging.h"
+#include <lcn/qt/SandboxLogging.h>
+
+namespace lcn::qt::sandbox {
 
 namespace {
 const char* operationName(QNetworkAccessManager::Operation op)
@@ -25,7 +27,7 @@ DenyAllReply::DenyAllReply(const QNetworkRequest& request,
                            QNetworkAccessManager::Operation op,
                            QObject* parent,
                            const QString& pluginLabel,
-                           const std::shared_ptr<QmlSandbox::RefusalBudget>& budget)
+                           const std::shared_ptr<lcn::qt::sandbox::RefusalBudget>& budget)
     : QNetworkReply(parent)
 {
     setRequest(request);
@@ -35,11 +37,11 @@ DenyAllReply::DenyAllReply(const QNetworkRequest& request,
              QStringLiteral("Network access disabled for this QML engine"));
 
     if (!budget || budget->take())
-        qCWarning(lcBasecampSandbox).noquote()
+        qCWarning(lcLcnSandbox).noquote()
             << QStringLiteral("Blocked network %1 %2%3: sandboxed ui_qml modules "
                               "may not use the network.")
                    .arg(QString::fromLatin1(operationName(op)),
-                        QmlSandbox::quoted(request.url().toString(QUrl::RemoveUserInfo)),
+                        lcn::qt::sandbox::quoted(request.url().toString(QUrl::RemoveUserInfo)),
                         pluginLabel.isEmpty()
                             ? QString()
                             : QStringLiteral(" [plugin=%1]").arg(pluginLabel));
@@ -71,3 +73,5 @@ qint64 DenyAllReply::writeData(const char*, qint64)
 {
     return -1;
 }
+
+} // namespace lcn::qt::sandbox

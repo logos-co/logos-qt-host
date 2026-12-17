@@ -48,7 +48,7 @@
 
 #include <algorithm>
 
-namespace logos::views {
+namespace lcn::qt {
 
 inline bool promptKeepsKey(const QDialog* dialog, const QKeyEvent* e)
 {
@@ -113,4 +113,4 @@ inline void keepPromptKeys(QDialog* dialog)
     dialog->installEventFilter(keeper);
 }
 
-}  // namespace logos::views
+}  // namespace lcn::qt

@@ -14,7 +14,7 @@
 // path. Header-only so the view host's and the shell's surfaces share it without the sandbox's sources.
 //
 // One filter on the application refuses every drag event delivered to:
-//   * every window that shows a view of an engine QmlSandbox::configure() set up, or that such a view
+//   * every window that shows a view of an engine lcn::qt::sandbox::configure() set up, or that such a view
 //     made (`Window {}`) — the view host's window included;
 //   * each widget or window refuseDrops() names: QQuickWidget hands a drag to its window directly,
 //     past the filter, so the widget refuses every drag event (and its acceptDrops is set false by
@@ -25,7 +25,7 @@
 // Qt Quick's own Drag inside a view (Drag.Internal) is delivered to items by the window's delivery
 // agent, past the application's filters, so it keeps working; a view's Drag.Automatic goes through
 // the platform and is refused like any other.
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 namespace detail {
 
 inline bool isDragEvent(QEvent::Type t)
@@ -91,7 +91,7 @@ inline DropRefuser* dropRefuser()
 
 }  // namespace detail
 
-// Every window of `engine` refuses drops (QmlSandbox::configure() calls it).
+// Every window of `engine` refuses drops (lcn::qt::sandbox::configure() calls it).
 inline void refuseDropsOfEngine(QQmlEngine* engine)
 {
     if (detail::DropRefuser* r = detail::dropRefuser()) r->addEngine(engine);

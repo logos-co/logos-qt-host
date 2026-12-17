@@ -6,19 +6,23 @@
 
 #include <memory>
 
-namespace QmlSandbox {
+namespace lcn::qt::sandbox {
 class RefusalBudget;
 }
+
+namespace lcn::qt::sandbox {
 
 class DenyAllNAMFactory : public QQmlNetworkAccessManagerFactory {
 public:
     // `budget`: the engine's, shared with its URL interceptor (SandboxLogging.h); none: every refusal logged.
     explicit DenyAllNAMFactory(const QString& pluginLabel = QString(),
-                               std::shared_ptr<QmlSandbox::RefusalBudget> budget = {});
+                               std::shared_ptr<lcn::qt::sandbox::RefusalBudget> budget = {});
 
     QNetworkAccessManager* create(QObject* parent) override;
 
 private:
     QString m_pluginLabel;
-    std::shared_ptr<QmlSandbox::RefusalBudget> m_budget;
+    std::shared_ptr<lcn::qt::sandbox::RefusalBudget> m_budget;
 };
+
+} // namespace lcn::qt::sandbox
