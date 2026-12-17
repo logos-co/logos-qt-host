@@ -32,3 +32,16 @@ find_package(Qt6 REQUIRED COMPONENTS QuickPrivate QuickTemplates2Private)
 lcn_guard_test(tst_view_windows)
 target_link_libraries(tst_view_windows PRIVATE Qt6::QuickWidgets Qt6::QuickPrivate Qt6::QuickTemplates2Private)
 add_test(NAME view_windows COMMAND tst_view_windows)
+
+# The V4 code: a view's console calls and its lines in the log, from the port's view_console_test and
+# view_log_test (plan §9.8).
+lcn_guard_test(tst_view_console)
+target_link_libraries(tst_view_console PRIVATE Qt6::QuickWidgets)
+add_test(NAME view_console COMMAND tst_view_console)
+lcn_guard_test(tst_view_log)
+target_link_libraries(tst_view_log PRIVATE Qt6::QuickWidgets)
+add_test(NAME view_log COMMAND tst_view_log)
+
+# The guard's rows, installed with the tests package, so they run once more on the platform's own
+# windows (cocoa, a logged-in session) outside the build's sandbox (q1 item 5 plan, §3).
+install(TARGETS tst_view_windows tst_trusted_dialog RUNTIME DESTINATION libexec/lcn-qt-guard-tests)

@@ -165,7 +165,7 @@ void passViewLine(const ViewEngines& views, QtMsgType type, const QString& text,
                              .replace(QLatin1Char('"'), QStringLiteral("\\\"")));
     // The whole line as the log holds it: the category, its ": ", the text and the line feed.
     const QByteArray& viewCategory = embedderNames().viewCategory;
-    const qint64 bytes = qint64(viewCategory.size()) + 2 + utf8Size(line);
+    const qint64 bytes = qint64(viewCategory.size()) + 2 + utf8Size(line) + 1;
 
     QString justDropped;  // the engines this line takes past their limit, by name
     bool room = false;

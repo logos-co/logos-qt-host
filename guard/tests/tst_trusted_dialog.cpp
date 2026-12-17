@@ -47,8 +47,11 @@ class TrustedDialogTest : public QObject {
         QString typed() const { return root ? root->property("typed").toString() : QString(); }
     };
 
-    // `qml` under the sandbox, shown in `form` and active.
-    static std::unique_ptr<View> show(Form form, const QByteArray& qml, const QString& label = QStringLiteral("probe"))
+    // `qml` under the sandbox, shown in `form` and active. `activate` false: shown only, for a view window
+    // made while a trusted dialog is open, which takes no focus: on cocoa it never becomes active (seen in
+    // the run on the platform's own windows; offscreen, it did).
+    static std::unique_ptr<View> show(Form form, const QByteArray& qml, const QString& label = QStringLiteral("probe"),
+                                      bool activate = true)
     {
         auto v = std::make_unique<View>();
         const QString path = v->dir.filePath(QStringLiteral("Main.qml"));
@@ -65,8 +68,10 @@ class TrustedDialogTest : public QObject {
             v->window->resize(300, 200);
             v->window->show();
             if (!QTest::qWaitForWindowExposed(v->window.get())) return nullptr;
-            v->window->requestActivate();
-            if (!QTest::qWaitForWindowActive(v->window.get())) return nullptr;
+            if (activate) {
+                v->window->requestActivate();
+                if (!QTest::qWaitForWindowActive(v->window.get())) return nullptr;
+            }
             v->root = v->window->rootObject();
         } else {
             v->top = std::make_unique<QWidget>();
@@ -171,6 +176,70 @@ private slots:
     {
         setActivationGuardOffForTesting(false);
         QVERIFY2(!anyTrustedDialogOpen(), "a row left a trusted dialog open");
+    }
+
+    // The profile's §9 mnemonic limit (rule 3 alone): off macOS, a view's `Action` on the letter of a trusted
+    // dialog's own button (its mnemonic) runs, and the button only gets the focus. Under rule 5 the view's
+    // shortcut event is dropped. The view is a QQuickWidget in the window the prompt is window-modal on (form
+    // B); Alt+G is typed in the prompt's field, whose prompt has a "&Go" button. Off macOS only: there Qt reads
+    // no mnemonics, and rule 3 claims an Alt key (on the Mac, with mnemonics turned on, the control's Alt+G only
+    // typed "g"). Control: the library's activation guard off, rules 2 and 3 on.
+    void aDialogsMnemonicRunsNoViewAction_data()
+    {
+        QTest::addColumn<bool>("guarded");
+        QTest::newRow("guarded") << true;
+        QTest::newRow("control: rules 2 and 3 only") << false;
+    }
+    void aDialogsMnemonicRunsNoViewAction()
+    {
+        QFETCH(bool, guarded);
+#ifdef Q_OS_DARWIN
+        QSKIP("off macOS only: Qt reads no mnemonics on macOS, and rule 3 claims an Alt key there");
+#endif
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("Main.qml"));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("import QtQuick\nimport QtQuick.Controls\n"
+                "Item { id: root; width: 200; height: 100\n"
+                "  property int hits: 0\n"
+                "  Action { shortcut: 'Alt+G'; onTriggered: root.hits += 1 } }\n");
+        f.close();
+        QWidget main;
+        auto* layout = new QVBoxLayout(&main);
+        auto* widget = new QQuickWidget(&main);
+        sandbox::configure(widget->engine(), dir.path(), path, QString(), QStringLiteral("mnemonic"));
+        widget->setResizeMode(QQuickWidget::SizeRootObjectToView);
+        widget->setSource(QUrl::fromLocalFile(path));
+        layout->addWidget(widget);
+        main.resize(300, 200);
+        main.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&main));
+        main.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&main));
+        widget->setFocus();
+        QObject* root = widget->rootObject();
+        QVERIFY(root);
+
+        std::unique_ptr<QDialog> dialog(makePrompt(&main));
+        auto* go = new QPushButton(QStringLiteral("&Go"));
+        dialog->findChild<QDialogButtonBox*>()->addButton(go, QDialogButtonBox::ActionRole);
+        int clicked = 0;
+        connect(go, &QPushButton::clicked, [&clicked] { ++clicked; });
+        if (!guarded) setActivationGuardOffForTesting(true);
+        QLineEdit* field = openOn(dialog.get());
+        QVERIFY(field);
+        QTest::sendKeyEvent(QTest::Click, dialog->windowHandle(), Qt::Key_G, QStringLiteral("g"), Qt::AltModifier);
+        QTest::qWait(50);
+        const int hits = root->property("hits").toInt();
+        qWarning().noquote() << (guarded ? "guarded" : "control") << "view hits" << hits << "| button clicked"
+                             << clicked << "| focus on the button" << go->hasFocus() << "| field" << field->text();
+        dialog->reject();
+        if (guarded)
+            QCOMPARE(hits, 0);
+        else
+            QCOMPARE(hits, 1);  // the limit, as §9 states it
     }
 
     void trustDialogIsOnce()
@@ -350,7 +419,7 @@ private slots:
         std::unique_ptr<QDialog> dialog(makePrompt(m_main));
         QVERIFY(openOn(dialog.get()));
         QVERIFY(plain->window->flags() & Qt::WindowDoesNotAcceptFocus);
-        auto later = show(Form::OwnWindow, typingView(), QStringLiteral("later"));
+        auto later = show(Form::OwnWindow, typingView(), QStringLiteral("later"), /*activate=*/false);
         QVERIFY(later);
         QVERIFY(later->window->flags() & Qt::WindowDoesNotAcceptFocus);
         dialog->reject();

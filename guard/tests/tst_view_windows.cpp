@@ -1,11 +1,12 @@
 // The window guard and the trusted dialog's claim on its keys, from the port's view_windows_test
 // (plan §9.8) [G1166]: the rows that need no source of the port's. The view is shown as Basecamp shows
-// one (its InProcessQmlSurface): a QQuickWidget whose engine is under the sandbox (Surface below); the
+// one (its InProcessQmlSurface): a QQuickWidget whose engine is under the sandbox (ViewSurface.h); the
 // trusted dialog is a plain prompt (makePrompt below), as the port's ShellPromptDialog builds one.
+
+#include "ViewSurface.h"
 
 #include <lcn/qt/QmlSandbox.h>
 #include <lcn/qt/TrustedDialog.h>
-#include <lcn/qt/ViewDrops.h>
 #include <lcn/qt/ViewShortcuts.h>
 #include <lcn/qt/ViewWindows.h>
 
@@ -59,30 +60,6 @@ struct SwallowActivation : QObject {
 // way. Without the guard (the planted control) the window shows; with it, as Basecamp's main installs
 // it, none does, an app-modal one blocks no input, and a view's ordinary popups still open inside it.
 // Then the embedder's own dialog, prompt, menu and tooltip still open with the guard.
-// A view as Basecamp's InProcessQmlSurface shows one: a QQuickWidget, drops refused, its engine under
-// the sandbox and named for the guard's log line.
-class Surface {
-public:
-    void load(const QString& installDir, const QString& qmlViewPath, const QString& label)
-    {
-        m_widget = std::make_unique<QQuickWidget>();
-        sandbox::refuseDrops(m_widget.get());
-        QQmlEngine* engine = m_widget->engine();
-        sandbox::configure(engine, installDir, qmlViewPath, QString(), label);
-        engine->setBaseUrl(QUrl::fromLocalFile(installDir + QLatin1Char('/')));
-        if (const QStringList inProcess = sandbox::refusedModulesInProcess(engine); !inProcess.isEmpty()) {
-            qWarning() << "refused modules already in the process:" << inProcess;
-            return;
-        }
-        m_widget->setSource(QUrl::fromLocalFile(qmlViewPath));
-    }
-    QQuickWidget* quickWidget() const { return m_widget.get(); }
-    void unload() { m_widget.reset(); }
-
-private:
-    std::unique_ptr<QQuickWidget> m_widget;
-};
-
 // The embedder's prompt, as the port's ShellPromptDialog builds one: a password field, OK (the
 // default) and Cancel, trusted (TrustedDialog.h).
 static QDialog* makePrompt(QWidget* parent)
@@ -659,7 +636,7 @@ private slots:
     // Two guards, as Basecamp has them: the embedder's matcher (ViewShortcuts.h) holds a view's QML
     // `Shortcut` of either context; the prompt's own claim (PromptKeys.h) holds every shortcut, a Controls
     // `Action` included, whose matcher is Templates' own whatever the embedder installs (qquickaction.cpp).
-    // Each kind is checked with the prompt window-modal (ShellViewHost opens it so) and app-modal
+    // Each kind is checked with the prompt window-modal (Basecamp opens it so) and app-modal
     // (SensitivePrompt runs it so). The controls take one guard away: without the prompt's claim, the
     // matcher still holds a `Shortcut` but no `Action`; and each matcher alone, without the claim, lets
     // a `Shortcut` take the keys. QTest sends each key as the platforms do: the ShortcutOverride first,
@@ -973,7 +950,7 @@ private slots:
             QVERIFY2(map.state() == QKeySequence::PartialMatch, "W in the view started no shortcut, so the row proves nothing");
         }
 
-        // The prompt: window-modal on the view's window, as ShellViewHost opens it; app-modal over a
+        // The prompt: window-modal on the view's window, as Basecamp opens it; app-modal over a
         // QQuickView of its own, with the view as its transient parent.
         std::unique_ptr<QDialog> sheet(makePrompt(promptParent));
         SwallowActivation swallow;
