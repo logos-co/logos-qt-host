@@ -53,11 +53,25 @@ add_executable(lcn-viewstub stub/cli/lcn-viewstub.c)
 target_link_libraries(lcn-viewstub PRIVATE lcn_viewstub lcn_blake3)
 target_compile_options(lcn-viewstub PRIVATE ${LCN_WARNINGS})
 
+# The before-load check and the trusted-native list [G1152-G1154]. The shipped library reads the list
+# only from beside the program; the test build adds a path loader and the parser (LCN_STUBCHECK_TESTING).
+set(LCN_STUBCHECK_SOURCES_ABS
+  "${CMAKE_CURRENT_SOURCE_DIR}/check/src/list.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/check/src/beside.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/check/src/check.c")
+add_library(lcn_stubcheck STATIC ${LCN_STUBCHECK_SOURCES_ABS})
+target_include_directories(lcn_stubcheck PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/check/include>
+  $<INSTALL_INTERFACE:include>)
+target_link_libraries(lcn_stubcheck PUBLIC lcn_viewstub)
+target_compile_options(lcn_stubcheck PRIVATE ${LCN_WARNINGS})
+set_target_properties(lcn_stubcheck PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON)
+
 include(GNUInstallDirs)
-install(TARGETS lcn_viewstub lcn_blake3 lcn-viewstub
+install(TARGETS lcn_viewstub lcn_blake3 lcn_stubcheck lcn-viewstub
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES stub/include/lcn/viewstub.h include/lcn/qml_adapter.h
+install(FILES stub/include/lcn/viewstub.h check/include/lcn/stubcheck.h include/lcn/qml_adapter.h
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/lcn)
 
 if(LCN_BUILD_TESTS)

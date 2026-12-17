@@ -1,0 +1,21 @@
+# The library code's gate (nix/checks.nix `tidy`): stub/src, stub/cli, check/src.
+# Left out: Annex K's _s functions (not in glibc, Apple's or MinGW's C library); the reserved
+# feature macros (_GNU_SOURCE, _POSIX_C_SOURCE are how glibc asks for them); swappable
+# parameters; unchecked printf results; widening of products of small constants (the layouts).
+Checks: >-
+  -*,
+  clang-analyzer-*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-reserved-identifier,
+  -bugprone-implicit-widening-of-multiplication-result,
+  cert-*,
+  -cert-err33-c,
+  -cert-dcl37-c,
+  -cert-dcl51-cpp,
+  misc-*,
+  -misc-include-cleaner,
+  portability-*,
+  performance-*
+WarningsAsErrors: '*'

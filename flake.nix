@@ -29,8 +29,10 @@
         fileset = lib.fileset.unions [
           ./VERSION
           ./.clang-format
+          ./.clang-tidy
           ./CMakeLists.txt
           ./include
+          ./check
           ./stub
           ./tests
           ./tools
@@ -51,7 +53,7 @@
           };
           checks = import ./nix/checks.nix {
             inherit hostPkgs src namesRef;
-            inherit (p) native aarch64Tests cetTests;
+            inherit (p) native aarch64Tests cetTests sanTests fuzzList tidy;
           };
         in
         {

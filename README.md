@@ -12,6 +12,7 @@ The repository's name is provisional (RELEASING.md lists where it appears).
 | Piece | What | Docs |
 |---|---|---|
 | `stub/` | `liblcn_viewstub` and `lcn-viewstub`: the view-stub emitter, the only one (the Qt host's check, the view kit and Basecamp's installer all use it) | `docs/STUB-FORMAT.md` |
+| `check/` | `liblcn_stubcheck`: the before-load check (a view stub of this platform, or a pair on the trusted-native list) and the list, found only beside the program | `docs/TRUSTED-NATIVE.md` |
 | `include/lcn/qml_adapter.h` | the QML adapter's two entry points, part of stub format 1 | `docs/STUB-FORMAT.md` §1 |
 | `nix/host-pkgs.nix` | `hostPkgs`: the one nixpkgs for everything in the Qt host's process, Windows cross set included | `docs/DECISIONS.md` G1142 |
 | `tests/` | units, the name test against logos-sdk-common, the vectors, loader tests on every platform, W1 for Windows | `docs/STUB-FORMAT.md` §7 |

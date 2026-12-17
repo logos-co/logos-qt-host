@@ -38,7 +38,8 @@ static uint32_t rel32(uint32_t target, uint32_t next) { return (uint32_t)((int64
 static void section_header(vs_buf *b, const char *name, uint32_t vsize, uint32_t rva, uint32_t rawsize,
                            uint32_t rawptr, uint32_t flags) {
   char n[8] = {0};
-  memcpy(n, name, strlen(name) < 8 ? strlen(name) : 8);
+  /* A section name fills 8 bytes and has no NUL when it is 8 long. */
+  memcpy(n, name, strlen(name) < 8 ? strlen(name) : 8); // NOLINT(bugprone-not-null-terminated-result)
   vb_bytes(b, n, 8);
   vb_u32(b, vsize);
   vb_u32(b, rva);

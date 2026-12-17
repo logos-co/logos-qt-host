@@ -7,6 +7,9 @@
   native,
   aarch64Tests,
   cetTests,
+  sanTests,
+  fuzzList,
+  tidy,
   namesRef,
 }:
 let
@@ -91,6 +94,95 @@ in
     B3SUM=b3sum sh ${src}/tools/regen-vectors --root ${src} --check ${viewstub} | tee $out
   '';
 
+  # The check [G1152]: the units (test build); the list's names against common's, through the
+  # emitter's rules (column 3 of vs-names, itself held to common by `names`); the check on real
+  # files; and the shipped library, which has no path loader.
+  stubcheck = pkgs.runCommandCC "lcn-qt-host-stubcheck" { nativeBuildInputs = [ pkgs.b3sum ]; } ''
+    ${tests}/sc-units
+    ${tests}/vs-names list >list
+    ${tests}/vs-names check list | cut -d' ' -f1,3 >want
+    ${tests}/sc-tool names list >got
+    diff -u want got
+    echo "list names: $(wc -l <list) candidates, the list accepts exactly the valid system names"
+
+    # A stub: yes, with no list; under another name: no; a plain library: no, until listed.
+    refused() { if "$@"; then echo "accepted: $*"; exit 1; fi; }
+    ${viewstub} emit --format 1 --platform ${stubPlatform} chat_view -o chat.stub
+    ${tests}/sc-tool check chat_view chat.stub | grep -qx 'yes: stub'
+    refused ${tests}/sc-tool check chat_vie chat.stub
+    p=${tests}/adapter/libplain.${ext}
+    refused ${tests}/sc-tool check wallet $p >no.txt
+    grep -q "^no: wallet: digest $(b3sum --no-names $p) is not a view stub" no.txt
+    echo "wallet $(b3sum --no-names $p)" >tn.list
+    ${tests}/sc-tool check wallet $p tn.list | grep -qx 'yes: trusted-native'
+    refused ${tests}/sc-tool check chat $p tn.list
+    for p2 in ${lib.concatStringsSep " " (lib.remove stubPlatform [ "darwin-arm64" "linux-x86_64" "linux-aarch64" "windows-x86_64" ])}; do
+      ${viewstub} emit --format 1 --platform $p2 chat_view -o $p2.stub
+      refused ${tests}/sc-tool check chat_view $p2.stub
+    done
+    echo "check: a stub yes, another name or platform no, a listed library yes and unlisted no"
+
+    # The shipped library: no path loader or parser (only the test build has them).
+    nm -g ${native}/lib/liblcn_stubcheck.a >syms
+    grep -q 'T _*lcn_sc_check' syms
+    if grep -E 'lcn_tn_(load_path|parse)' syms; then
+      echo "the shipped library has a test entry point"; exit 1
+    fi
+    echo "shipped library: no path loader" | tee $out
+  '';
+
+  # The list beside the program [G1153], with the shipped library: missing, valid, malformed, a
+  # folder or a FIFO in its place, a link to the program elsewhere, and arguments and an
+  # environment that would point elsewhere.
+  beside = pkgs.runCommand "lcn-qt-host-beside" { } ''
+    set -u
+    b=${tests}/sc-beside
+    run() { HOME=$PWD/decoy TRUSTED_NATIVE_LIST=$PWD/decoy/trusted-native.list "$1" --list decoy/trusted-native.list; }
+    # loads PROGRAM WANT: the program prints exactly WANT. fails PROGRAM PATTERN: it exits 1 with an
+    # error matching PATTERN.
+    loads() { o=$(run "$1") || { echo "$1: $o"; exit 1; }; [ "$o" = "$2" ] || { echo "$1: $o, not $2"; exit 1; }; }
+    fails() { if o=$(run "$1"); then echo "$1 loaded: $o"; exit 1; fi; echo "$o" | grep -q "$2" || { echo "$1: $o"; exit 1; }; }
+    mkdir decoy && printf 'decoy 0000000000000000000000000000000000000000000000000000000000000000\n' >decoy/trusted-native.list
+    ${if platform.isDarwin then ''
+      d=$PWD/X.app/Contents
+      mkdir -p $d/MacOS $d/Resources
+      cp $b $d/MacOS/sc-beside
+      p=$d/MacOS/sc-beside
+      l=$d/Resources/trusted-native.list
+      # Inside a bundle, a list beside the program itself is not read.
+      printf 'not a list\n' >$d/MacOS/trusted-native.list
+      # Outside a bundle, the program's own folder.
+      mkdir plain && cp $b plain/sc-beside
+      printf 'a 0000000000000000000000000000000000000000000000000000000000000000\n' >plain/trusted-native.list
+      loads plain/sc-beside "entries: 1"
+    '' else ''
+      mkdir bin
+      cp $b bin/sc-beside
+      p=$PWD/bin/sc-beside
+      l=$PWD/bin/trusted-native.list
+    ''}
+    loads $p "entries: 0"
+    printf '# two\nwallet 0000000000000000000000000000000000000000000000000000000000000000\nlogos_x 1111111111111111111111111111111111111111111111111111111111111111\n' >$l
+    loads $p "entries: 2"
+    # Through a link elsewhere: the program's real location decides.
+    mkdir elsewhere && ln -s $p elsewhere/sc-beside
+    printf 'not a list\n' >elsewhere/trusted-native.list
+    loads elsewhere/sc-beside "entries: 2"
+    printf 'wallet 00\n' >$l
+    fails $p '^error: .*line 1'
+    rm $l && mkdir $l
+    fails $p '^error: .*not a regular file'
+    rmdir $l && mkfifo $l
+    fails $p '^error: .*not a regular file'
+    rm $l && head -c 1048577 /dev/zero | tr '\0' '\n' >$l
+    fails $p '^error: .*not a regular file of at most'
+    # A link in the list's place is followed: the program's folder is the publisher's.
+    rm $l && mkdir target && printf 'one 0000000000000000000000000000000000000000000000000000000000000000\n' >target/l
+    ln -s $PWD/target/l $l
+    loads $p "entries: 1"
+    echo "beside: missing, valid, through a link to the program, malformed, a folder, a FIFO, too large, a link in its place: as documented" | tee $out
+  '';
+
   # The stubs on this platform's own loader: 50 and the edge names loaded at once, a stub refused
   # with no adapter in the process, and the ordinary library.
   loader = pkgs.runCommand "lcn-qt-host-loader-${stubPlatform}" { } ''
@@ -101,6 +193,47 @@ in
     ${tests}/stubhost noadapter $PWD/stubs/libview_01.view.${ext}
     ${tests}/stubhost load $PWD/adapter/liblcn_qml_adapter.${ext} $args | tee log
     ${tests}/stubhost plain ${tests}/adapter/libplain.${ext}
+    cp log $out
+  '';
+}
+// lib.optionalAttrs (tidy != null) { inherit tidy; }
+// lib.optionalAttrs (sanTests != null) {
+  # ASan and UBSan (plan §5): the units ran in the build; here the name tests, the check on real
+  # files, malformed lists, and the loader with 53 stubs, all under the sanitizers.
+  sanitizers = pkgs.runCommand "lcn-qt-host-sanitizers" { } ''
+    t=${sanTests}/libexec/lcn-tests
+    export ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+    $t/vs-units
+    $t/sc-units
+    $t/vs-names list >list
+    $t/vs-names check list >/dev/null
+    $t/sc-tool names list >/dev/null
+    ${viewstub} emit --format 1 --platform linux-x86_64 chat_view -o chat.stub
+    $t/sc-tool check chat_view chat.stub
+    for l in "" "x" "wallet 00\n" "# c\n\nwallet 0000000000000000000000000000000000000000000000000000000000000000\n"; do
+      printf "$l" >l
+      $t/sc-tool parse l || true
+    done
+    ${emitStubs}
+    emit_stubs linux-x86_64 so
+    mkdir adapter
+    cp $t/adapter/liblcn_qml_adapter.so adapter/
+    $t/stubhost noadapter $PWD/stubs/libview_01.view.so
+    $t/stubhost load $PWD/adapter/liblcn_qml_adapter.so $args | tail -1
+    echo "sanitizers: ASan and UBSan quiet on the units, names, check, lists and loader" | tee $out
+  '';
+}
+// lib.optionalAttrs (fuzzList != null) {
+  # libFuzzer on the list's parser and the check (plan §5), 60 seconds from a small corpus.
+  fuzz = pkgs.runCommand "lcn-qt-host-fuzz" { } ''
+    mkdir corpus
+    printf 'wallet 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n' >corpus/one
+    printf '# c\n\nlogos_x ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100\na__b_ 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n' >corpus/two
+    printf 'chat_view' >corpus/name
+    ${fuzzList}/bin/fuzz-list -seed=1 -max_total_time=60 -max_len=4096 -print_final_stats=1 corpus 2>&1 | tail -15 >log
+    grep -q 'stat::number_of_executed_units' log
+    cat log
+    echo "fuzz: 60 s, no crash, leak or sanitizer report" | tee -a log
     cp log $out
   '';
 }

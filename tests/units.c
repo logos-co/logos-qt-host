@@ -50,7 +50,7 @@ static const char *const INVALID[] = {
 };
 
 static void one(const char *module, lcn_vs_platform p) {
-  static uint8_t a[LCN_VS_MAX_SIZE], b[LCN_VS_MAX_SIZE];
+  static uint8_t a[LCN_VS_MAX_SIZE], b[LCN_VS_MAX_SIZE + 1];
   size_t la = 0, lb = 0, l0 = 0;
   char err[128];
   int rc = lcn_vs_emit(module, LCN_VS_FORMAT_1, p, NULL, 0, &l0, err, sizeof err);

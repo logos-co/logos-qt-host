@@ -1,6 +1,6 @@
 # The tests' programs. The suites that need two programs, emitted stubs or another tool (the
 # loader runs, the name test against common, the vectors, the hashes against coreutils and b3sum)
-# are driven by the flake's checks (nix/checks.nix) and, on Windows, by tests/windows/run-w1.cmd.
+# are driven by the flake's checks (nix/checks.nix) and, on Windows, by tests/windows/run-w1.ps1.
 
 set(LCN_TYPES_DIR "" CACHE PATH "the folder holding logos_types.h (logos-sdk-common's)")
 if(NOT EXISTS "${LCN_TYPES_DIR}/logos_types.h")
@@ -60,8 +60,33 @@ if(WIN32)
   target_compile_options(stubwin PRIVATE ${LCN_WARNINGS})
 endif()
 
+# The check's test build: the same sources with the path loader and the parser exported.
+add_library(lcn_stubcheck_testing STATIC ${LCN_STUBCHECK_SOURCES_ABS})
+target_include_directories(lcn_stubcheck_testing PUBLIC "${PROJECT_SOURCE_DIR}/check/include")
+target_compile_definitions(lcn_stubcheck_testing PUBLIC LCN_STUBCHECK_TESTING)
+target_link_libraries(lcn_stubcheck_testing PUBLIC lcn_viewstub)
+target_compile_options(lcn_stubcheck_testing PRIVATE ${LCN_WARNINGS})
+
+add_executable(sc-units "${PROJECT_SOURCE_DIR}/check/tests/check_units.c")
+target_link_libraries(sc-units PRIVATE lcn_stubcheck_testing)
+if(NOT WIN32)
+  find_package(Threads REQUIRED)
+  target_link_libraries(sc-units PRIVATE Threads::Threads)
+endif()
+target_compile_options(sc-units PRIVATE ${LCN_WARNINGS})
+add_test(NAME check-units COMMAND sc-units)
+
+add_executable(sc-tool "${PROJECT_SOURCE_DIR}/check/tests/sc_tool.c")
+target_link_libraries(sc-tool PRIVATE lcn_stubcheck_testing lcn_blake3)
+target_compile_options(sc-tool PRIVATE ${LCN_WARNINGS})
+
+# The shipped library, as a host program links it.
+add_executable(sc-beside "${PROJECT_SOURCE_DIR}/check/tests/sc_beside.c")
+target_link_libraries(sc-beside PRIVATE lcn_stubcheck)
+target_compile_options(sc-beside PRIVATE ${LCN_WARNINGS})
+
 include(GNUInstallDirs)
-install(TARGETS vs-units vs-hash vs-names stubhost RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/lcn-tests)
+install(TARGETS vs-units vs-hash vs-names stubhost sc-units sc-tool sc-beside RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/lcn-tests)
 install(TARGETS lcn_qml_adapter plain
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/lcn-tests/adapter
   RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/lcn-tests/adapter

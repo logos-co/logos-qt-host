@@ -29,10 +29,10 @@ const char *lcn_vs_platform_name(lcn_vs_platform platform) {
 }
 
 lcn_vs_platform lcn_vs_platform_from_name(const char *name) {
-  if (name == NULL) return (lcn_vs_platform)0;
+  if (name == NULL) return LCN_VS_NO_PLATFORM;
   for (size_t i = 0; i < sizeof PLATFORMS / sizeof PLATFORMS[0]; i++)
     if (strcmp(PLATFORMS[i].name, name) == 0) return PLATFORMS[i].p;
-  return (lcn_vs_platform)0;
+  return LCN_VS_NO_PLATFORM;
 }
 
 lcn_vs_platform lcn_vs_host_platform(void) {
@@ -45,7 +45,7 @@ lcn_vs_platform lcn_vs_host_platform(void) {
 #elif defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64))
   return LCN_VS_WINDOWS_X86_64;
 #else
-  return (lcn_vs_platform)0;
+  return LCN_VS_NO_PLATFORM;
 #endif
 }
 
@@ -84,6 +84,8 @@ static int emit_buf(const char *module, uint32_t format, lcn_vs_platform platfor
   case LCN_VS_WINDOWS_X86_64:
     vs_emit_pe_x64(b, module, cname);
     break;
+  case LCN_VS_NO_PLATFORM:
+    break; /* refused by the caller, with the platform check above */
   }
   if (b->oom) {
     vb_free(b);

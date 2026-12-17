@@ -136,6 +136,54 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
     format.
 - **Status:** waiting for the design session's word.
 
+### G1152: The before-load check: a computed stub digest, or the list
+- **Kind:** IMPL (plan §4; Fable) · **Specs:** LOADER l.207-215, INTERFACE l.252.
+- **Decision:** `lcn_sc_check` says yes when either holds (docs/TRUSTED-NATIVE.md §3):
+  - the accepted digest is the BLAKE3-256 of the stub the emitter writes for the module's name, in a
+    format this build knows, for its own platform;
+  - the (name, digest) pair is on the trusted-native list.
+
+  Everything else is refused, with a reason that names the module, the digest, the stub digests that
+  would pass, and the list.
+  - It compares digests and reads no file: the kit maps the bytes the Loader checked against the same
+    digest (core's HOST-PROGRAM.md §6.1).
+  - View digests are computed per load, never stored, so installing a view changes nothing in the host.
+  - Only `logos.hash-suite.blake3-256` with 32 bytes is accepted.
+  - It is thread-safe.
+  - `lcn_sc_before_load` has the kit's hook shape, for a host whose `host_data` is the list.
+- **Status:** built as a library. The Qt host wires it in Q2, once C1's hook is merged.
+
+### G1153: The list is found from the program's own location, only
+- **Kind:** IMPL (plan §4; Fable) · **Specs:** none.
+- **Decision:** the list is `trusted-native.list`. It is found as follows:
+  - **On macOS**, the program's path comes from `_NSGetExecutablePath` and `realpath`. Inside an app
+    bundle the list is `X.app/Contents/Resources/trusted-native.list`; outside one, it is beside the
+    program.
+  - **On Linux**, beside `realpath("/proc/self/exe")`.
+  - **On Windows**, beside `GetModuleFileNameW(NULL)`.
+
+  Never from arguments, the environment, the daemon's configuration or a package: the shipped library has
+  no function that takes a path, and a check holds it to that. The list is read once, at the start.
+  - A missing file is an empty list.
+  - Anything else that fails stops the host (unreadable, not a regular file of at most 1 MiB, malformed),
+    so a broken install is not hidden.
+  - A link to the program resolves to its real folder. A link in the list's place is followed, because
+    the program's folder is the publisher's.
+- **Status:** built; checked on Linux, macOS (bundle and plain) and Windows.
+
+### G1154: The list's syntax: one spelling per entry
+- **Kind:** IMPL (plan §4) · **Specs:** RUNTIME l.284-285, INTERFACE l.252.
+- **Decision:** ASCII lines ended by LF, each one of these:
+  - empty;
+  - a `#` comment;
+  - `<module> SP <64 lowercase hex digits>`.
+
+  The module may be a system name. A module may have several digests. Anything else fails the whole list,
+  with the line number: CR, tabs, other control bytes, non-ASCII, extra spaces, upper-case hex, an invalid
+  name, a repeated entry, a missing final LF, more than 4096 entries or 1 MiB. The names are held to
+  common's `checkModuleName(system = true)` on the 5,510 candidates.
+- **Status:** built; fuzzed (libFuzzer, ASan, UBSan).
+
 ### G1155: W1, what Windows 11 does with stubs
 - **Kind:** evidence · **Specs:** none.
 - **Decision:** the run on Windows 11 Education 26H2 (10.0.26300). Defender was at its defaults: real-time,
@@ -187,6 +235,9 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
 | G1149 | format 1, windows-x86_64 | IMPL | stub |
 | G1150 | marks: IBT/SHSTK, BTI/GCS, CETCOMPAT; no CFG | IMPL | stub |
 | G1151 | darwin-x86_64 is not in v0.1.0 | IMPL | stub |
+| G1152 | the before-load check: a computed stub digest, or the list | IMPL | check |
+| G1153 | the list is found from the program's own location, only | IMPL | check |
+| G1154 | the list's syntax: one spelling per entry | IMPL | check |
 | G1155 | W1, what Windows 11 does with stubs | evidence | stub |
 | G1156 | the loader tests | IMPL | tests |
 | G1157 | the name test is exhaustive and against common | IMPL | tests |

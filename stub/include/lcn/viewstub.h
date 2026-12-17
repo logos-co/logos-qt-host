@@ -25,6 +25,7 @@ extern "C" {
 
 /* The platforms of format 1. The values are stable: 5 is kept for darwin-x86_64 if it is ever added. */
 typedef enum {
+  LCN_VS_NO_PLATFORM = 0, /* "none": what lcn_vs_host_platform and lcn_vs_platform_from_name return */
   LCN_VS_DARWIN_ARM64 = 1,
   LCN_VS_LINUX_X86_64 = 2,
   LCN_VS_LINUX_AARCH64 = 3,

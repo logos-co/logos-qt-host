@@ -4,7 +4,7 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File run-w1.ps1 [-Taskbar] [-CiOnly]
 #
-# -CiOnly (CI's Windows job) runs only the vectors, the units and the loader cases: no Defender,
+# -CiOnly (CI's Windows job) runs only the vectors, the units, the loader and the check's cases: no Defender,
 # Code Integrity, Mark of the Web or taskbar parts.
 #
 # The bundle's layout (nix build .#w1-windows): bin\ (the emitter, the hosts, the units),
@@ -94,6 +94,57 @@ if ((Run 'no adapter in the process' $sh @('noadapter', (Join-Path $stubs 'libvi
 $pairs = foreach ($m in $names) { $m; (Join-Path $stubs "lib$m.view.dll") }
 if ((Run '50 stubs at once' $sh (@('load', $adapter) + $pairs)) -ne 0) { $fail++ }
 if ((Run 'plain.dll' $sh @('plain', (Join-Path $stubs 'plain.dll'))) -ne 0) { $fail++ }
+
+# ---- the before-load check and the trusted-native list (docs/TRUSTED-NATIVE.md) ----
+# Runs a program and fails unless it exits with $want and its output matches $pattern.
+function Expect([string]$label, [string]$exe, [string[]]$argv, [int]$want, [string]$pattern) {
+  $o = (& $exe @argv 2>&1 | ForEach-Object { "$_" }) -join "`n"
+  $code = $LASTEXITCODE
+  Say "[$label] exit $code"
+  foreach ($l in ($o -split "`n")) { Say "  $l" }
+  if ($code -ne $want -or $o -notmatch $pattern) { Say "  expected exit $want and /$pattern/"; return 1 }
+  return 0
+}
+# A list as the format wants it: ASCII, LF line ends (PowerShell's own writers add CR).
+function ListFile([string]$path, [string[]]$lines) {
+  [IO.File]::WriteAllText($path, (($lines | ForEach-Object { "$_`n" }) -join ''), [Text.Encoding]::ASCII)
+}
+$sc = Join-Path $root 'bin\sc-tool.exe'
+$fail += Expect 'check units' (Join-Path $root 'bin\sc-units.exe') @() 0 'check units: ok'
+$fail += Expect 'check: a stub' $sc @('check', 'view_01', (Join-Path $stubs 'libview_01.view.dll')) 0 '^yes: stub'
+$fail += Expect 'check: another name' $sc @('check', 'view_02', (Join-Path $stubs 'libview_01.view.dll')) 1 '^no: '
+$plainDll = Join-Path $stubs 'plain.dll'
+$fail += Expect 'check: plain.dll unlisted' $sc @('check', 'wallet', $plainDll) 1 'not on the trusted-native list'
+$pd = (& (Join-Path $root 'bin\vs-hash.exe') blake3 $plainDll).Trim()
+$work = Join-Path $out 'check'
+Fresh $work
+ListFile (Join-Path $work 'tn.list') @("wallet $pd")
+$fail += Expect 'check: plain.dll listed' $sc @('check', 'wallet', $plainDll, (Join-Path $work 'tn.list')) 0 '^yes: trusted-native'
+$fail += Expect 'check: listed under another name' $sc @('check', 'chat', $plainDll, (Join-Path $work 'tn.list')) 1 '^no: '
+
+# The list beside the program, with the shipped library; arguments and the environment name a decoy.
+$bd = Join-Path $work 'beside'
+Fresh $bd
+Copy-Item (Join-Path $root 'bin\sc-beside.exe') $bd
+$sb = Join-Path $bd 'sc-beside.exe'
+$l = Join-Path $bd 'trusted-native.list'
+$decoy = Join-Path $work 'decoy.list'
+ListFile $decoy @('decoy 0000000000000000000000000000000000000000000000000000000000000000')
+$env:TRUSTED_NATIVE_LIST = $decoy
+$z = '0000000000000000000000000000000000000000000000000000000000000000'
+$fail += Expect 'beside: no list' $sb @('--list', $decoy) 0 '^entries: 0$'
+ListFile $l @('# two', "wallet $z", "logos_x $z")
+$fail += Expect 'beside: two entries' $sb @('--list', $decoy) 0 '^entries: 2$'
+[IO.File]::WriteAllText($l, "wallet $z`r`n", [Text.Encoding]::ASCII)
+$fail += Expect 'beside: CRLF' $sb @() 1 '^error: .*line 1'
+Remove-Item $l
+New-Item -ItemType Directory $l | Out-Null
+$fail += Expect 'beside: a folder in its place' $sb @() 1 '^error: '
+Remove-Item $l
+[IO.File]::WriteAllBytes($l, [byte[]]::new(1048577))
+$fail += Expect 'beside: over 1 MiB' $sb @() 1 '^error: .*at most'
+Remove-Item $l
+Remove-Item Env:TRUSTED_NATIVE_LIST
 
 if ($CiOnly) {
   Say "W1 (CI) finished $((Get-Date).ToString('o')): $fail failures"
