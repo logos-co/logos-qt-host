@@ -329,7 +329,10 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        field of an open trusted dialog has the focus (a `QLineEdit` in a password echo mode, or one switched from it
        to show its text, also after the dialog is minimised and restored), the signals of
        `QGuiApplication::inputMethod()` are blocked, and the field answers the cursor, anchor, position and text
-       queries with fixed values. Each alone still leaks; together a view sees no signal and one value. Any other
+       queries with fixed values. Each alone still leaks; together a view sees no signal and one value. As the
+       focus enters such a field the signal goes out once more, with the fixed answer: IBus places the candidate
+       window only by it (`qibusplatforminputcontext.cpp` l.122), and would keep the caret of the field the focus
+       came from (`anInputMethodIsToldWhereASecretFieldIs`; Fable's review of `ff6a4b0`). Any other
        field of the dialog keeps the signals, which the platform's input context needs too (on Windows and with IBus
        it places the candidate window by them), and there a view sees the caret as it could by asking (Fable's code
        review §2). `Qt.inputMethod.queryFocusObject` is not callable from QML at 6.12.1, so a view cannot ask the
@@ -339,14 +342,15 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        are not covered: a view still gets clicks, and nothing typed comes with them.
      - **Input methods, by hand** (macOS, cocoa, Qt 6.12.1, the library's `ime_probe`). macOS keeps an input method
        from a password field but for a dead key (`qnsview_keys.mm` l.95): dead keys of US International – PC
-       compose in a secret field as without the helper. Japanese – Kana composes and commits in a field switched
+       compose in a secret field. Japanese – Kana composes and commits in a field switched
        to show its text; its candidate list stays at the field's left edge, where the fixed answer puts the caret,
        and does not follow it (macOS places it by `QInputMethod::cursorRectangle()`, `qnsview_complextext.mm`
        l.503). In an ordinary field it follows the caret, and so it does in the shown field without the helper
        (the probe's `--no-guard`). That cost, a shown password typed with an input method, is kept for the fix.
        Japanese typed into a password field goes in as the keys' kana, uncomposed, with or without the helper.
-       Not checked by hand: Windows and IBus, where a shown secret field's candidate window stays where it was
-       when the signals were blocked (Fable's code review §2).
+       Not checked by hand: Windows, where Qt places the candidate window itself as a composition starts, by the
+       fixed answer (`qwindowsinputcontext.cpp` l.438), so at the field's left edge as on macOS; and IBus, told the
+       fixed answer as the focus enters the field (above), so the same.
      - **Form B:** every view is a `QQuickWidget` in the embedder's window (§5), and the guard destroys any other
        window a view opens (§7.1). A `QQuickWidget`'s hidden window never gets a native window: Qt overrides its
        `setVisible` and never calls `create()` (`qquickwidget.cpp` l.64-76, l.192, Qt 6.12.1), and

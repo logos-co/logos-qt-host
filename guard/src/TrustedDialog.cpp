@@ -255,7 +255,26 @@ public:
             QMetaObject::invokeMethod(
                 state().guard, [w = QPointer<QWindow>(window)] { bounce(w); }, Qt::QueuedConnection);
         });
-        connect(qApp, &QGuiApplication::focusObjectChanged, this, [] { updateInputMethodBlock(); });
+        connect(qApp, &QGuiApplication::focusObjectChanged, this, [] {
+            updateInputMethodBlock();
+            // IBus places the candidate window only when cursorRectangleChanged is emitted
+            // (qibusplatforminputcontext.cpp l.122), which is blocked while a secret field has the focus: it
+            // would keep the caret of the field or window that had the focus before. So the signal goes out
+            // once more as the focus enters a secret field, with the fixed answer; a view learns no more
+            // from it. Queued: the field's place in the window is set after this signal [Fable's review
+            // of ff6a4b0].
+            QMetaObject::invokeMethod(
+                state().guard,
+                [] {
+                    State& s = state();
+                    if (!s.active || !isSecretField(QGuiApplication::focusObject())) return;
+                    QInputMethod* im = QGuiApplication::inputMethod();
+                    im->blockSignals(s.inputMethodWasBlocked);
+                    emit im->cursorRectangleChanged();
+                    updateInputMethodBlock();
+                },
+                Qt::QueuedConnection);
+        });
     }
 
     bool eventFilter(QObject* obj, QEvent* e) override

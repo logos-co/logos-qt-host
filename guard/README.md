@@ -75,7 +75,8 @@ For each trusted dialog (a password prompt, a confirmation), `lcn::qt::trustDial
   one of the dialog's own buttons included. It does not cover the mouse, nor `Qt.inputMethod`'s `commit()`,
   `reset()`, `hide()` and `show()`, which act on the dialog's input method (the view learns nothing from them).
   In a field switched to show a password, an input method's candidate list does not follow the caret: it shows
-  where the fixed answer puts the caret, at the field's left edge (checked by hand on macOS with `ime_probe`).
+  where the fixed answer puts the caret, at the field's left edge (checked by hand on macOS with `ime_probe`;
+  on Windows and with IBus expected the same).
   A view window it hides is shown again when the last dialog closes: a host that ends such a view meanwhile
   deletes its window.
 - **Qt's own text-editing menu** is a window of its own, so the window guard refuses it in a view [G1167].

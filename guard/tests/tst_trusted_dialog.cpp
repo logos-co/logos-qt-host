@@ -14,6 +14,7 @@
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QInputMethod>
+#include <QInputMethodQueryEvent>
 #include <QLineEdit>
 #include <QPointer>
 #include <QPushButton>
@@ -610,6 +611,7 @@ private slots:
             QVERIFY(field->hasFocus());
         }
         QCOMPARE(QGuiApplication::inputMethod()->signalsBlocked(), guarded && Field(which) != Field::Ordinary);
+        QCoreApplication::processEvents();  // the helper's signal as the focus entered the field, before the count
         v->root->setProperty("signals", 0);
         QStringList samples;
         const auto sample = [&] {
@@ -636,6 +638,81 @@ private slots:
         }
         QCOMPARE(signalCount, 0);
         QCOMPARE(samples.size(), 1);
+    }
+
+    // IBus places its candidate window only by QInputMethod's cursorRectangleChanged, reading
+    // cursorRectangle() then (qibusplatforminputcontext.cpp l.122, l.232), and the helper blocks the signal
+    // while a secret field has the focus. As the focus enters a secret field the helper sends it once more,
+    // with the fixed answer, so the last place told is that field's: not the caret of the main window's
+    // field the dialog opened over, nor of the dialog's ordinary field the focus came back from [Fable's
+    // review of ff6a4b0]. The listener reads the rectangle as IBus does. Typing then tells nothing. Control:
+    // the activation guard off, where the signals flow and the field answers its own caret.
+    void anInputMethodIsToldWhereASecretFieldIs_data()
+    {
+        QTest::addColumn<bool>("guarded");
+        QTest::newRow("guarded") << true;
+        QTest::newRow("control") << false;
+    }
+    void anInputMethodIsToldWhereASecretFieldIs()
+    {
+        QFETCH(bool, guarded);
+        setActivationGuardOffForTesting(!guarded);
+        QLineEdit before(m_main);  // a caret elsewhere, where the focus is when the dialog opens
+        before.setGeometry(60, 140, 130, 24);
+        before.setText(QStringLiteral("abcdefghijkl"));
+        before.show();
+        m_main->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(m_main));
+        before.setFocus();
+        QVERIFY(before.hasFocus());
+
+        QRectF told;
+        int tellings = 0;
+        QObject listener;
+        connect(QGuiApplication::inputMethod(), &QInputMethod::cursorRectangleChanged, &listener, [&] {
+            told = QGuiApplication::inputMethod()->cursorRectangle();
+            ++tellings;
+        });
+        // Where the field says its caret is, in its window, as the input method would map it.
+        const auto answer = [](QLineEdit* f) {
+            QInputMethodQueryEvent query(Qt::ImCursorRectangle);
+            QCoreApplication::sendEvent(f, &query);
+            return query.value(Qt::ImCursorRectangle).toRectF().translated(f->mapTo(f->window(), QPoint(0, 0)));
+        };
+        QCoreApplication::processEvents();
+        const QRectF beforeCaret = answer(&before);
+
+        std::unique_ptr<QDialog> dialog(makePrompt(m_main));
+        auto* ordinary = new QLineEdit(dialog.get());
+        ordinary->setText(QStringLiteral("an ordinary field"));
+        dialog->layout()->addWidget(ordinary);
+        QLineEdit* field = openOn(dialog.get());
+        QVERIFY(field);
+        QVERIFY(field->hasFocus());
+        // Plain Qt tells the caret as the field takes the focus, before the dialog's layout has placed the
+        // field (offscreen on the Mac, 4 pixels above it): the control checks only that it was told.
+        if (guarded)
+            QTRY_COMPARE(told, answer(field));
+        else
+            QTRY_VERIFY(tellings > 0);
+        QVERIFY(told != beforeCaret);
+
+        ordinary->setFocus();
+        QTRY_COMPARE(told, answer(ordinary));
+        field->setFocus();
+        QTRY_COMPARE(told, answer(field));
+        if (guarded) QCOMPARE(told.width(), 1.0);  // the fixed answer
+
+        const int atTyping = tellings;
+        typeInto(dialog->windowHandle(), QStringLiteral("abcdefgh"));
+        QCoreApplication::processEvents();
+        QCOMPARE(field->text(), QStringLiteral("abcdefgh"));
+        if (guarded) {
+            QCOMPARE(tellings, atTyping);
+        } else {
+            QVERIFY2(tellings > atTyping, "the control's input method was told nothing, so the check proves nothing");
+        }
+        dialog->reject();
     }
 };
 
