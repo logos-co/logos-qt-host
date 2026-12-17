@@ -68,7 +68,7 @@ QStringList configure(QQmlEngine* engine, const QString& installDir, const QStri
     // plugin — Qt would otherwise dlopen it without consulting this interceptor.
     // One computation for this and the folder check (refuseViewFolders).
     const QStringList untrusted = untrustedRoots(installDir, qmlViewPath);
-    const QStringList allowedRoots = untrusted;
+    const QStringList& allowedRoots = untrusted;
     // Of Qt's own modules, only the listed ones (AllowedQtModules.h, the view runtime's list). The
     // app's own dirs are on the import path too, but hold no Qt modules.
     const QStringList appRoots = {appLibDir.isEmpty() ? QString() : QDir(appLibDir).canonicalPath(),
@@ -157,7 +157,7 @@ QString refuseViewFolders(const QString& installDir, const QString& qmlViewPath,
                 << QStringLiteral("Skipped the link %1 in the QML source folder%2: a developer's folder, links "
                                   "are not followed")
                        .arg(quoted(inRoot(link)), who);
-        if (verdict.refused()) {
+        if (verdict.refusedPath) {
             const QString path = inRoot(*verdict.refusedPath);
             const QString line = QStringLiteral("Refused the view%1: %2 %3, so the view is not loaded")
                                      .arg(who, quoted(path), QString::fromStdString(verdict.reason));
@@ -174,8 +174,10 @@ QStringList refusedModulesInProcess(QQmlEngine* engine)
     QStringList reachable;
     if (!engine) return reachable;
     RestrictedUrlInterceptor* interceptor = nullptr;
-    for (QQmlAbstractUrlInterceptor* i : engine->urlInterceptors())
-        if ((interceptor = dynamic_cast<RestrictedUrlInterceptor*>(i))) break;
+    for (QQmlAbstractUrlInterceptor* i : engine->urlInterceptors()) {
+        interceptor = dynamic_cast<RestrictedUrlInterceptor*>(i);
+        if (interceptor) break;
+    }
     if (!interceptor) {
         // Not a sandboxed engine: nothing here refuses anything, so every module counts.
         for (const RefusedQtModule& refused : kRefusedQtModules()) reachable << refused.uri;

@@ -112,7 +112,8 @@ QString labelOf(QWindow* window)
             const QList<QQuickItem*> items
                 = quick->contentItem() ? quick->contentItem()->childItems() : QList<QQuickItem*>();
             for (QQuickItem* item : items) {
-                if ((engine = qmlEngine(item))) break;
+                engine = qmlEngine(item);
+                if (engine) break;
             }
         }
     }
@@ -133,7 +134,7 @@ void makeUnfocusable(QWindow* window)
 // A view window took the focus while a trusted dialog is open: give it back to the newest dialog.
 // Queued, so it runs after Qt has finished the activation. Too many in a second and the window is
 // hidden until the last dialog closes.
-void bounce(QPointer<QWindow> window)
+void bounce(const QPointer<QWindow>& window)
 {
     State& s = state();
     QDialog* dialog = engaged() ? newestOpen() : nullptr;
@@ -233,8 +234,9 @@ private:
             field->contentsRect().left(), field->contentsRect().top(), 1, field->contentsRect().height());
         const Qt::InputMethodQueries queries = query->queries();
         for (uint bit = 0; bit < 32; ++bit) {
-            const auto q = Qt::InputMethodQuery(int(queries & (1u << bit)));
-            if (!q) continue;
+            const uint mask = 1u << bit;
+            if (!(uint(queries) & mask)) continue;
+            const auto q = Qt::InputMethodQuery(mask);
             QVariant v;
             switch (q) {
             case Qt::ImCursorRectangle:

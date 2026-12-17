@@ -71,10 +71,19 @@
             common = logos-sdk-common;
             inherit system src;
           };
-          checks = import ./nix/checks.nix {
-            inherit hostPkgs src namesRef;
-            inherit (p) native release aarch64Tests cetTests sanTests fuzzList tidy windowsBundle;
-          };
+          checks =
+            import ./nix/checks.nix {
+              inherit hostPkgs src namesRef;
+              inherit (p) native release aarch64Tests cetTests sanTests fuzzList tidy windowsBundle;
+            }
+            # The guard library (G1159; q1 item 5 plan §6): its tests offscreen, a consumer of the installed
+            # package, and on Linux ASan and UBSan and clang-tidy (its format is in `format`).
+            // {
+              guard-tests = g.guardTests;
+              guard-consumer = g.consumer;
+            }
+            // lib.optionalAttrs (g.guardSanitized != null) { guard-sanitizers = g.guardSanitized; }
+            // lib.optionalAttrs (g.guardTidy != null) { guard-tidy = g.guardTidy; };
         in
         {
           inherit hostPkgs p g checks;

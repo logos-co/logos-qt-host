@@ -536,7 +536,9 @@ private slots:
                                          << QStringLiteral("a\\u001b[31mb\\u007f\\u0085c");
         QTest::newRow("line and paragraph separators") << QStringLiteral("a b c") << qsizetype(100)
                                                        << QStringLiteral("a\\u2028b\\u2029c");
-        QTest::newRow("bidi and zero-width") << QStringLiteral("a‮b⁦c​d") << qsizetype(100)
+        QTest::newRow("bidi and zero-width") << (QStringLiteral("a") + QChar(0x202e) + QStringLiteral("b") + QChar(0x2066) + QStringLiteral("c")
+                                                 + QChar(0x200b) + QStringLiteral("d"))
+                                             << qsizetype(100)
                                              << QStringLiteral("a\\u202eb\\u2066c\\u200bd");
         QTest::newRow("a lone surrogate") << (QStringLiteral("a") + QChar(0xd800) + QStringLiteral("b"))
                                           << qsizetype(100) << QStringLiteral("a\\ud800b");

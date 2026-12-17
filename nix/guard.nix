@@ -10,7 +10,10 @@
 let
   qt6 = hostPkgs.qt6;
   buildWith =
-    { tests }:
+    {
+      tests,
+      sanitize ? false,
+    }:
     pname:
     hostPkgs.stdenv.mkDerivation {
       inherit pname version src;
@@ -28,6 +31,13 @@ let
         "-DLCN_QML_IMPORTS_DIR=${qmlImportsDir}"
         "-DLCN_BUILD_TESTS=${if tests then "ON" else "OFF"}"
       ];
+      # ASan and UBSan on the library and its tests (plan §6); Qt itself is not instrumented. Through
+      # the compiler wrapper, as the C core's sanitizer check (packages.nix): a cmakeFlags entry is
+      # split at its spaces.
+      env = hostPkgs.lib.optionalAttrs sanitize {
+        NIX_CFLAGS_COMPILE = "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer";
+        NIX_CFLAGS_LINK = "-fsanitize=address,undefined";
+      };
       dontWrapQtApps = true;
       doCheck = tests;
       # The tests show no window: Qt's offscreen platform, and no session settings. They run before
@@ -43,12 +53,119 @@ let
         ${hostPkgs.lib.optionalString hostPkgs.stdenv.isLinux ''
           export QT_PLUGIN_PATH=${qt6.qtbase}/${qt6.qtbase.qtPluginPrefix}
         ''}
+        ${hostPkgs.lib.optionalString sanitize ''
+          # Leaks are not asked: Qt's own caches and plugins are held to the end of the process.
+          export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+        ''}
         ctest --output-on-failure
         runHook postCheck
       '';
     };
+  guard = buildWith { tests = false; } "lcn-qt-guard";
+
+  # A consumer of the installed package (find_package(LcnQtGuard)): both targets link, and a call runs.
+  consumer = hostPkgs.stdenv.mkDerivation {
+    pname = "lcn-qt-guard-consumer";
+    inherit version;
+    dontUnpack = true;
+    nativeBuildInputs = [
+      hostPkgs.cmake
+      hostPkgs.ninja
+    ];
+    buildInputs = [
+      guard
+      qt6.qtbase
+      qt6.qtdeclarative
+    ];
+    dontWrapQtApps = true;
+    configurePhase = ''
+      mkdir s
+      cat >s/CMakeLists.txt <<'EOF'
+      cmake_minimum_required(VERSION 3.21)
+      project(consumer LANGUAGES CXX)
+      set(CMAKE_CXX_STANDARD 17)
+      set(CMAKE_CXX_STANDARD_REQUIRED ON)
+      find_package(LcnQtGuard CONFIG REQUIRED)
+      add_executable(uses_guard uses_guard.cpp)
+      target_link_libraries(uses_guard PRIVATE LcnQt::guard)
+      add_library(uses_headers MODULE uses_headers.cpp)
+      target_link_libraries(uses_headers PRIVATE LcnQt::guard_headers)
+      EOF
+      cat >s/uses_guard.cpp <<'EOF'
+      #include <lcn/qt/Embedder.h>
+      #include <lcn/qt/QmlSandbox.h>
+      #include <lcn/qt/TrustedDialog.h>
+      #include <lcn/qt/ViewResources.h>
+      #include <cstdio>
+      int main(int argc, char** argv)
+      {
+          QObject* (*trust)(QDialog*) = &lcn::qt::trustDialog;
+          const auto v = lcn::qt::resources::checkFolder(argc > 1 ? argv[1] : ".");
+          std::printf("refused=%d linked=%d\n", int(v.refused()), int(trust != nullptr));
+          return 0;
+      }
+      EOF
+      cat >s/uses_headers.cpp <<'EOF'
+      #include <lcn/qt/RefusedModulesInterceptor.h>
+      lcn::qt::sandbox::RefusedModulesInterceptor* make() { return new lcn::qt::sandbox::RefusedModulesInterceptor({}); }
+      EOF
+      cmake -S s -B b -G Ninja
+    '';
+    buildPhase = "cmake --build b";
+    installPhase = ''
+      mkdir -p empty
+      b/uses_guard empty | tee out
+      grep -qx 'refused=0 linked=1' out
+      mkdir -p $out
+      cp out $out/
+    '';
+  };
 in
 {
-  guard = buildWith { tests = false; } "lcn-qt-guard";
+  inherit guard consumer;
   guardTests = buildWith { tests = true; } "lcn-qt-guard-tests";
+  # Linux only, as the repository's other sanitizer check.
+  guardSanitized =
+    if hostPkgs.stdenv.isLinux then
+      buildWith {
+        tests = true;
+        sanitize = true;
+      } "lcn-qt-guard-sanitized"
+    else
+      null;
+
+  # clang-tidy on the library's sources with guard/.clang-tidy's checks, as errors (Linux, as the C
+  # library's tidy). Built first, so the sources' moc files exist.
+  guardTidy =
+    if hostPkgs.stdenv.isLinux then
+      hostPkgs.stdenv.mkDerivation {
+        pname = "lcn-qt-guard-tidy";
+        inherit version src;
+        sourceRoot = "${src.name}/guard";
+        nativeBuildInputs = [
+          hostPkgs.cmake
+          hostPkgs.ninja
+          hostPkgs.clang-tools
+        ];
+        buildInputs = [
+          qt6.qtbase
+          qt6.qtdeclarative
+        ];
+        dontWrapQtApps = true;
+        cmakeFlags = [
+          "-DLCN_QT_VERSION=${qt6.qtbase.version}"
+          "-DLCN_QML_IMPORTS_DIR=${qmlImportsDir}"
+          "-DLCN_BUILD_TESTS=OFF"
+          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+        ];
+        installPhase = ''
+          cd ..
+          files=$(ls src/*.cpp)
+          clang-tidy -p build --quiet $files
+          mkdir -p $out
+          echo "guard tidy: $(echo $files | wc -w) files, no finding" | tee $out/result
+        '';
+      }
+    else
+      null;
 }

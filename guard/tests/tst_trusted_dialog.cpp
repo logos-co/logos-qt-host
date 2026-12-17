@@ -178,12 +178,16 @@ private slots:
         QVERIFY2(!anyTrustedDialogOpen(), "a row left a trusted dialog open");
     }
 
-    // The profile's §9 mnemonic limit (rule 3 alone): off macOS, a view's `Action` on the letter of a trusted
-    // dialog's own button (its mnemonic) runs, and the button only gets the focus. Under rule 5 the view's
-    // shortcut event is dropped. The view is a QQuickWidget in the window the prompt is window-modal on (form
-    // B); Alt+G is typed in the prompt's field, whose prompt has a "&Go" button. Off macOS only: there Qt reads
-    // no mnemonics, and rule 3 claims an Alt key (on the Mac, with mnemonics turned on, the control's Alt+G only
-    // typed "g"). Control: the library's activation guard off, rules 2 and 3 on.
+    // The profile's §9 mnemonic limit (rule 3 alone): off macOS, the letter of a trusted dialog's own button
+    // (its mnemonic) and a view's `Action` on the same key are two shortcuts for one key, and Qt hands each
+    // press of it to the next of the two in turn, each told it is ambiguous (qshortcutmap.cpp,
+    // dispatchEvent): the button then only takes the focus, the view's Action runs. Qt's turn carries over
+    // from the last press of the same key, the other row's too, so each row types it twice: one press
+    // reaches each. Under rule 5 the view's shortcut event is dropped. The view is a QQuickWidget in the
+    // window the prompt is window-modal on (form B); Alt+G is typed in the prompt's field, whose prompt has
+    // a "&Go" button. Off macOS only: there Qt reads no mnemonics, and rule 3 claims an Alt key (on the Mac,
+    // with mnemonics turned on, the control's Alt+G only typed "g"). Control: the library's activation
+    // guard off, rules 2 and 3 on.
     void aDialogsMnemonicRunsNoViewAction_data()
     {
         QTest::addColumn<bool>("guarded");
@@ -230,16 +234,24 @@ private slots:
         if (!guarded) setActivationGuardOffForTesting(true);
         QLineEdit* field = openOn(dialog.get());
         QVERIFY(field);
-        QTest::sendKeyEvent(QTest::Click, dialog->windowHandle(), Qt::Key_G, QStringLiteral("g"), Qt::AltModifier);
-        QTest::qWait(50);
+        bool buttonFocused = false;
+        for (int press = 1; press <= 2; ++press) {
+            QTest::sendKeyEvent(QTest::Click, dialog->windowHandle(), Qt::Key_G, QStringLiteral("g"), Qt::AltModifier);
+            QTest::qWait(50);
+            buttonFocused = buttonFocused || go->hasFocus();
+            qWarning().noquote() << (guarded ? "guarded" : "control") << "press" << press << "| view hits"
+                                 << root->property("hits").toInt() << "| button clicked" << clicked
+                                 << "| focus on the button" << go->hasFocus() << "| field" << field->text();
+            field->setFocus();
+        }
         const int hits = root->property("hits").toInt();
-        qWarning().noquote() << (guarded ? "guarded" : "control") << "view hits" << hits << "| button clicked"
-                             << clicked << "| focus on the button" << go->hasFocus() << "| field" << field->text();
         dialog->reject();
+        QCOMPARE(clicked, 0);  // the button never runs: Qt only gives it the focus
+        QVERIFY2(buttonFocused, "neither press reached the button, so the row shows nothing of the turn");
         if (guarded)
             QCOMPARE(hits, 0);
         else
-            QCOMPARE(hits, 1);  // the limit, as §9 states it
+            QCOMPARE(hits, 1);  // the limit, as §9 states it: one of the two presses runs the view's Action
     }
 
     void trustDialogIsOnce()

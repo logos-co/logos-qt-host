@@ -227,7 +227,9 @@ public:
         // In a fixed order, so the same folder is refused for the same file every time.
         std::sort(names.begin(), names.end());
         for (const std::string& name : names) {
-            const std::string path = rel.empty() ? name : rel + "/" + name;
+            std::string path = rel;
+            if (!path.empty()) path += '/';
+            path += name;
             if (const std::optional<std::string> cp = hfsIgnoredChar(name))
                 return refuse(path, "has " + *cp + " in its name, which HFS+ ignores");
             struct stat st{};

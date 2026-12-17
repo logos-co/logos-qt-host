@@ -67,7 +67,7 @@ struct FolderVerdict {
 // Bounds of the walk [IMPL].
 inline constexpr int kMaxDepth = 64;
 inline constexpr std::size_t kMaxEntries = 65536;
-inline constexpr std::size_t kMaxQmldirBytes = 1024 * 1024;
+inline constexpr std::size_t kMaxQmldirBytes = std::size_t{1024} * 1024;
 
 // Walks `folder` by descriptor, never following a link: only folders and regular files; each file but
 // a `qmldir` read up to 4 bytes, each `qmldir` whole. Refused: a link (unless developerFolder), any

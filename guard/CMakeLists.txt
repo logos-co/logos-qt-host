@@ -66,7 +66,8 @@ endif()
 # QQuickWidget, a view's first receiver of a key in an embedder's window [G1166].
 target_link_libraries(lcn_qt_guard PRIVATE Qt6::QuickPrivate Qt6::QuickTemplates2Private Qt6::QuickWidgets)
 target_compile_options(lcn_qt_guard PRIVATE ${LCN_CXX_WARNINGS})
-set_target_properties(lcn_qt_guard PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# Exported as LcnQt::guard, the name the build tree's alias gives it.
+set_target_properties(lcn_qt_guard PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME guard)
 
 # Header-only [G1162]: RefusedModulesInterceptor.h (with AllowedQtModules.h and the one list) for code
 # that refuses the six modules on its own engines without linking the library, as a plugin loaded into
@@ -78,6 +79,7 @@ target_include_directories(lcn_qt_guard_headers INTERFACE
   $<BUILD_INTERFACE:${LCN_QML_IMPORTS_DIR}>
   $<INSTALL_INTERFACE:include>)
 target_link_libraries(lcn_qt_guard_headers INTERFACE Qt6::Core Qt6::Qml)
+set_target_properties(lcn_qt_guard_headers PROPERTIES EXPORT_NAME guard_headers)
 
 if(LCN_BUILD_TESTS)
   enable_testing()

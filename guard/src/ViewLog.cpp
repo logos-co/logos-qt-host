@@ -31,9 +31,9 @@ namespace lcn::qt::sandbox {
 namespace {
 
 constexpr qsizetype kViewTextBytes = 1500;        // under the Linux forwarder's 2048, with its prefix
-constexpr qsizetype kOtherTextBytes = 16 * 1024;
+constexpr qsizetype kOtherTextBytes = qsizetype{16} * 1024;
 constexpr qsizetype kCategoryBytes = 64;
-constexpr qint64 kViewBytesPerEngine = 1024 * 1024;
+constexpr qint64 kViewBytesPerEngine = qint64{1024} * 1024;
 constexpr char kOtherCategory[] = "other";
 
 struct ViewEngine {
