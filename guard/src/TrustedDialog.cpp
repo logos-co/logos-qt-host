@@ -4,6 +4,7 @@
 #include <lcn/qt/ViewWindows.h>
 
 #include <QAbstractButton>
+#include <QApplication>
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -45,18 +46,23 @@ class ActivationGuard;
 // The process's trusted dialogs and what the guard changed while one is open. One per process (the
 // library is linked once per process, README).
 struct State {
-    QList<QPointer<QDialog>> open;  // shown trusted dialogs, the newest last
+    // Shown trusted dialogs, the newest last. QObject: a dialog being destroyed is a QWidget by then,
+    // and a QPointer<QDialog> would cast it (UBSan, Linux run 4).
+    QList<QPointer<QObject>> open;
     bool active = false;            // what the first dialog changed is in force
     bool offForTesting = false;
     ActivationGuard* guard = nullptr;
     bool inputMethodWasBlocked = false;
     // The view windows given Qt::WindowDoesNotAcceptFocus while a dialog is open (the bit was not set).
     QList<QPointer<QWindow>> unfocusable;
-    // Bounce times per view window, and the windows hidden for bouncing too often (and whether each
-    // was shown when hidden).
+    // Bounce times per view window, the windows hidden for bouncing too often (shown again when the last
+    // dialog closes: a host that ends such a view meanwhile deletes its window, TrustedDialog.h), and those
+    // named in the log. Keyed by address: a window is forgotten in all three when it is deleted (Fable's
+    // code review §5).
     QHash<const QWindow*, QList<qint64>> bounces;
     QHash<const QWindow*, QPointer<QWindow>> hidden;
     QSet<const QWindow*> hiddenLogged;
+    QSet<const QWindow*> watched;  // a window whose QObject::destroyed forgets it
     QElapsedTimer clock;
 };
 
@@ -86,19 +92,78 @@ bool isViewEngine(const QQmlEngine* engine)
     return engine && !engine->property(sandbox::kViewFolderProperty).toString().isEmpty();
 }
 
+// The engine of the QQuickWidget whose own window is `window`, if one shows it.
+QQmlEngine* engineOfWidgetShowing(const QQuickWindow* window)
+{
+    if (!window) return nullptr;
+    const QWidgetList widgets = QApplication::allWidgets();
+    for (QWidget* widget : widgets) {
+        auto* quick = qobject_cast<QQuickWidget*>(widget);
+        if (quick && quick->quickWindow() == window) return quick->engine();
+    }
+    return nullptr;
+}
+
 // Whether `obj`, the receiver of an event, is a view's: a window the host named, an item in one, a
 // QQuickWidget showing a view's engine (the first receiver of a key there), or any object a view's
 // engine made (a `Window` of its own, an item, a `Shortcut`, an `Action`: the last two receive
-// QEvent::Shortcut themselves).
+// QEvent::Shortcut themselves). An item Qt makes in C++ has no QML context, and a view can give one an
+// `Action` (MenuBar's placeholder with `delegate: null`, `itemAt(0)`: Fable's code review §1): it is the
+// view's of the QQuickWidget that shows its window, and with none, a view's (fail closed: an embedder's
+// own C++-made item in a window of its own loses its shortcuts while a dialog is open).
 bool belongsToView(QObject* obj)
 {
     if (!obj) return false;
     if (auto* window = qobject_cast<QWindow*>(obj); window && sandbox::detail::isNamedViewWindow(window)) return true;
     if (auto* widget = qobject_cast<QQuickWidget*>(obj)) return isViewEngine(widget->engine());
     if (auto* item = qobject_cast<QQuickItem*>(obj)) {
-        if (item->window() && sandbox::detail::isNamedViewWindow(item->window())) return true;
+        QQuickWindow* window = item->window();
+        if (window && sandbox::detail::isNamedViewWindow(window)) return true;
+        if (const QQmlEngine* engine = qmlEngine(item)) return isViewEngine(engine);
+        const QQmlEngine* shown = engineOfWidgetShowing(window);
+        return shown == nullptr || isViewEngine(shown);
     }
     return isViewEngine(qmlEngine(obj));
+}
+
+// Set on a QLineEdit of an open trusted dialog once it is seen with an echo mode other than Normal: it
+// stays a secret field for the guard while the dialog is open, so a "show password" switch gives the
+// caret back to no view (Fable's code review §6).
+constexpr char kSecretFieldProperty[] = "lcnSecretField";
+
+// Whether `obj` is a secret field of an open trusted dialog.
+bool isSecretField(QObject* obj)
+{
+    auto* field = qobject_cast<QLineEdit*>(obj);
+    if (!field) return false;
+    auto* dialog = qobject_cast<QDialog*>(field->window());
+    if (!dialog || !state().open.contains(dialog)) return false;
+    if (field->echoMode() != QLineEdit::Normal) field->setProperty(kSecretFieldProperty, true);
+    return field->property(kSecretFieldProperty).toBool();
+}
+
+// At each opening the dialog's fields are secret as their echo mode says, and stay so until it closes.
+void markSecretFields(QDialog* dialog, bool open)
+{
+    const QList<QLineEdit*> fields = dialog->findChildren<QLineEdit*>();
+    for (QLineEdit* field : fields) {
+        if (!open)
+            field->setProperty(kSecretFieldProperty, QVariant());
+        else if (field->echoMode() != QLineEdit::Normal)
+            field->setProperty(kSecretFieldProperty, true);
+    }
+}
+
+// The input method's signals are blocked while a secret field of an open trusted dialog has the focus,
+// and only then: the platform's own input context listens to them too (on Windows and with IBus they
+// place the candidate window), so an ordinary field of a dialog keeps them, and there a view sees the
+// caret as by polling anyway (Fable's code review §2).
+void updateInputMethodBlock()
+{
+    State& s = state();
+    if (!qGuiApp || !s.active) return;
+    const bool secret = isSecretField(QGuiApplication::focusObject());
+    QGuiApplication::inputMethod()->blockSignals(s.inputMethodWasBlocked || secret);
 }
 
 // The view's label, for a log line: as the host named the view's engine.
@@ -118,10 +183,10 @@ QString labelOf(QWindow* window)
         }
     }
     const QString label = engine ? engine->property(sandbox::kViewLabelProperty).toString() : QString();
-    return label.isEmpty() ? QStringLiteral("a view") : QStringLiteral("the view \"%1\"").arg(label);
+    return label.isEmpty() ? QStringLiteral("a view") : QStringLiteral("the view %1").arg(sandbox::quoted(label));
 }
 
-QDialog* newestOpen() { return anyOpen() ? state().open.last().data() : nullptr; }
+QDialog* newestOpen() { return anyOpen() ? qobject_cast<QDialog*>(state().open.last().data()) : nullptr; }
 
 void makeUnfocusable(QWindow* window)
 {
@@ -129,6 +194,22 @@ void makeUnfocusable(QWindow* window)
     if (!window || (window->flags() & Qt::WindowDoesNotAcceptFocus)) return;
     window->setFlag(Qt::WindowDoesNotAcceptFocus, true);
     s.unfocusable << window;
+}
+
+// Forgets `window` in the bounce state when it is deleted: a new window at the same address starts
+// clean (Fable's code review §5).
+void forgetWhenDestroyed(QWindow* window)
+{
+    State& s = state();
+    if (!window || s.watched.contains(window) || !QCoreApplication::instance()) return;
+    s.watched.insert(window);
+    QObject::connect(window, &QObject::destroyed, QCoreApplication::instance(), [window] {
+        State& st = state();
+        st.bounces.remove(window);
+        st.hidden.remove(window);
+        st.hiddenLogged.remove(window);
+        st.watched.remove(window);
+    });
 }
 
 // A view window took the focus while a trusted dialog is open: give it back to the newest dialog.
@@ -141,6 +222,7 @@ void bounce(const QPointer<QWindow>& window)
     if (!window || !dialog) return;
     if (!s.clock.isValid()) s.clock.start();
     const qint64 now = s.clock.elapsed();
+    forgetWhenDestroyed(window.data());
     QList<qint64>& times = s.bounces[window.data()];
     times.erase(std::remove_if(times.begin(), times.end(), [now](qint64 t) { return now - t >= kBounceWindowMs; }),
         times.end());
@@ -155,7 +237,9 @@ void bounce(const QPointer<QWindow>& window)
         }
         s.hidden.insert(window.data(), window);
         const QSignalBlocker quiet(window.data());  // no handler of the view's shows it again here
-        window->hide();
+        // Destroyed, not only hidden: a hidden native window can still be activated (Fable's addendum to
+        // the code review). Shown again, it is made again.
+        window->destroy();
     }
     dialog->activateWindow();
     dialog->raise();
@@ -171,6 +255,7 @@ public:
             QMetaObject::invokeMethod(
                 state().guard, [w = QPointer<QWindow>(window)] { bounce(w); }, Qt::QueuedConnection);
         });
+        connect(qApp, &QGuiApplication::focusObjectChanged, this, [] { updateInputMethodBlock(); });
     }
 
     bool eventFilter(QObject* obj, QEvent* e) override
@@ -227,9 +312,8 @@ private:
     static bool answerForSecretField(QObject* obj, QInputMethodQueryEvent* query)
     {
         auto* field = qobject_cast<QLineEdit*>(obj);
-        if (!field || field->echoMode() == QLineEdit::Normal || !engaged()) return false;
-        auto* dialog = qobject_cast<QDialog*>(field->window());
-        if (!dialog || !state().open.contains(dialog)) return false;
+        if (!field || !engaged() || !isSecretField(field)) return false;
+        updateInputMethodBlock();  // a field made secret after it took the focus
         const QRectF fixed(
             field->contentsRect().left(), field->contentsRect().top(), 1, field->contentsRect().height());
         const Qt::InputMethodQueries queries = query->queries();
@@ -273,19 +357,21 @@ ActivationGuard* guard()
     return s.guard;
 }
 
-// The first trusted dialog opened: the input method's signals stop, and every view window stops
-// taking the focus.
+// A trusted dialog opened. At the first, every view window stops taking the focus; at each, the input
+// method's signals stop while a secret field has the focus.
 void opened(QDialog* dialog)
 {
     State& s = state();
     s.open.removeAll(dialog);
     s.open << dialog;
-    if (s.active || s.offForTesting) return;
-    s.active = true;
-    QInputMethod* im = QGuiApplication::inputMethod();
-    s.inputMethodWasBlocked = im->signalsBlocked();
-    im->blockSignals(true);
-    for (QWindow* window : sandbox::detail::namedViewWindows()) makeUnfocusable(window);
+    markSecretFields(dialog, true);
+    if (s.offForTesting) return;
+    if (!s.active) {
+        s.active = true;
+        s.inputMethodWasBlocked = QGuiApplication::inputMethod()->signalsBlocked();
+        for (QWindow* window : sandbox::detail::namedViewWindows()) makeUnfocusable(window);
+    }
+    updateInputMethodBlock();
 }
 
 // No trusted dialog is open any more (the last one hidden, or destroyed while shown): everything
@@ -293,7 +379,7 @@ void opened(QDialog* dialog)
 void settle()
 {
     State& s = state();
-    s.open.removeAll(QPointer<QDialog>());
+    s.open.removeAll(QPointer<QObject>());
     if (!s.active || !s.open.isEmpty()) return;
     s.active = false;
     if (qGuiApp) QGuiApplication::inputMethod()->blockSignals(s.inputMethodWasBlocked);
@@ -309,7 +395,7 @@ void settle()
     }
 }
 
-void closed(QDialog* dialog)
+void closed(const QObject* dialog)
 {
     state().open.removeAll(dialog);
     settle();
@@ -325,30 +411,29 @@ public:
         dialog->installEventFilter(this);
         if (dialog->isVisible()) opened(dialog);
     }
-    ~Helper() override
-    {
-        if (m_dialog)
-            closed(m_dialog);
-        else
-            settle();
-    }
+    // Deleted with its dialog (hidden by then: ~QDialog hides it) or alone, a test's control.
+    ~Helper() override { closed(m_dialog); }
 
 protected:
     bool eventFilter(QObject* watched, QEvent* e) override
     {
         if (watched != m_dialog) return false;
+        // Events from ~QWidget, the dialog's children going: it is no QDialog any more.
+        auto* dialog = qobject_cast<QDialog*>(watched);
+        if (!dialog) return false;
         switch (e->type()) {
         case QEvent::Show:
-            opened(m_dialog);
+            opened(dialog);
             break;
         case QEvent::Hide:
-            closed(m_dialog);
+            markSecretFields(dialog, false);
+            closed(dialog);
             break;
         case QEvent::WindowActivate:
             endHalfTypedShortcut();
             break;
         case QEvent::ShortcutOverride:
-            if (promptKeepsKey(m_dialog, static_cast<QKeyEvent*>(e))) {
+            if (promptKeepsKey(dialog, static_cast<QKeyEvent*>(e))) {
                 e->accept();
                 return true;
             }
@@ -360,7 +445,9 @@ protected:
     }
 
 private:
-    QPointer<QDialog> m_dialog;
+    // Its parent, so never dangling here; compared by address only, and read as a QDialog through
+    // qobject_cast.
+    QObject* const m_dialog;
 };
 
 }  // namespace

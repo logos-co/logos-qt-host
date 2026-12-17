@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QElapsedTimer>
@@ -26,6 +27,40 @@
 #include <lcn/qt/ViewWindows.h>
 
 namespace lcn::qt::sandbox {
+
+namespace {
+
+// Every Qt QML module under Qt's import roots that is not on the allowed list, by its import name: the
+// refused ones first, in their order, then the rest sorted (Fable's code review §3: the refused six are
+// too few, any off-list module the process has loaded would import past the sandbox). Read once per
+// process. The embedder's own modules are not under Qt's roots, so they are not here: a view can import
+// those, the embedder's choice (README).
+const QStringList& offListQtModules(const QStringList& qtRoots)
+{
+    static const QStringList v = [&qtRoots] {
+        QStringList refused;
+        for (const RefusedQtModule& module : kRefusedQtModules()) refused << module.uri;
+        QStringList rest;
+        for (const QString& root : qtRoots) {
+            const QDir base(root);
+            QDirIterator it(root, {QStringLiteral("qmldir")}, QDir::Files, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                const QString folder = base.relativeFilePath(QFileInfo(it.next()).path());
+                if (folder.isEmpty() || folder == QLatin1String(".") || folder.startsWith(QLatin1String(".."))
+                    || kAllowedQtModules().contains(folder))
+                    continue;
+                QString uri = folder;
+                uri.replace(QLatin1Char('/'), QLatin1Char('.'));
+                if (!refused.contains(uri) && !rest.contains(uri)) rest << uri;
+            }
+        }
+        rest.sort();
+        return refused + rest;
+    }();
+    return v;
+}
+
+} // namespace
 
 QStringList configure(QQmlEngine* engine, const QString& installDir, const QString& qmlViewPath,
     const QString& appLibDir, const QString& pluginLabel)
@@ -184,18 +219,19 @@ QStringList refusedModulesInProcess(QQmlEngine* engine)
         return reachable;
     }
     // Each import is refused at its qmldir, so it resolves only when the process already has the
-    // module's types: the bypass AllowedQtModules.h describes.
+    // module's types: the bypass AllowedQtModules.h describes. Every off-list module under Qt's roots,
+    // by import, not Qt's type registry: that misses a module linked in and not registered yet.
     static int serial = 0;
     interceptor->setQuiet(true);
-    for (const RefusedQtModule& refused : kRefusedQtModules()) {
+    for (const QString& uri : offListQtModules(interceptor->qtRoots())) {
         QQmlComponent probe(engine);
-        probe.setData(QStringLiteral("import QtQml\nimport %1\nQtObject {}\n").arg(refused.uri).toUtf8(),
+        probe.setData(QStringLiteral("import QtQml\nimport %1\nQtObject {}\n").arg(uri).toUtf8(),
             QUrl(QStringLiteral("qrc:/lcn-sandbox-check/%1.qml").arg(++serial)));
         QElapsedTimer waited;
         waited.start();
         while (probe.isLoading() && waited.elapsed() < 2000) QCoreApplication::processEvents();
         // Fail closed: one that is still loading counts as reachable.
-        if (!probe.isError()) reachable << refused.uri;
+        if (!probe.isError()) reachable << uri;
     }
     interceptor->setQuiet(false);
     if (!reachable.isEmpty())

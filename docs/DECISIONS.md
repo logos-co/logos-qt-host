@@ -397,9 +397,13 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     called by Qt itself (`Qt.callLater`, a signal connected straight to one, a promise's `then`) still read the
     missing frame, and so does a `Qt.binding()` a built-in assigns: each rerun with Qt's own `qml` at 6.12.1, exit
     139 (evidence `console-6.12.1.md`). The swap (`ViewConsoleFrames.h`) stays, with its two limits.
-  - **A view can still end its process:** `Component.setData` on a declared `Component`, then `createObject`, is a
-    null read in `QQmlPropertyCache::defaultProperty` (3 of 3, in Qt's own `qml` too; 6.10.2 as well), pinned as
-    an expected failure. The enum calls that corrupted memory at 6.10.2 pass, three rows in a child process.
+  - **A view can still end its process:** `Component.setData` or `loadUrl` on a declared `Component`, then
+    `createObject`, uses an object index of the old document: it crashes, or makes the wrong object (Fable's code
+    review §4: `clear()` keeps the component's `m_start`). The crash is pinned as an expected failure, both calls
+    (`setData` 3 of 3, in Qt's own `qml` too, 6.10.2 as well). And at its end: a view's `Qt.createQmlObject` with a
+    URL whose file name holds a line break makes a type whose name Qt registers normalized and unregisters as made
+    (`qmetatype.cpp` l.144, l.180); `tst_view_windows` on Linux then died at exit after its rows passed. Pinned as
+    an expected failure on Linux, that row in a child process (`aTypeNamedByTheViewEndsTheProcessAtExit`). The enum calls that corrupted memory at 6.10.2 pass, three rows in a child process.
   - **QML debugging stays off:** a process that links the library ignores `-qmljsdebugger=…,block` and says so; the
     embedder's programs must be checked the same way (`guard/README.md`).
 - **Status:** built; the rows pass on the Mac.
@@ -410,14 +414,26 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 - **Decision:** `TrustedDialog.h` replaces `PromptKeys.h`. `trustDialog()` gives a dialog profile §7.6 rules 2 and 3.
   While any trusted dialog is shown, in the whole process (rule 5):
   - key, input-method and shortcut events to a view's receiver are dropped, a `ShortcutOverride` claimed (but the
-    macOS menu's question);
+    macOS menu's question). A view's receiver: an object its engine made, an item in a window the host named, or
+    an item Qt made in C++, which has no QML context (MenuBar's placeholder, given an `Action`): the view's of the
+    `QQuickWidget` that shows its window, and with none, a view's (fail closed; Fable's code review §1);
   - view windows get `Qt::WindowDoesNotAcceptFocus` (restored only where it was set), and the focus a view's window
-    takes goes back to the dialog, queued; after five times in one second its window is hidden, its signals blocked
-    so its own `onVisibleChanged` cannot show it again, and every later show refused (its platform window
-    destroyed) until the last dialog closes, logged once (Fable's addendum on draft 2, §9.3);
-  - the input method's signals are blocked, and a secret field in the dialog answers caret, anchor, position and
-    text queries with fixed values. `Qt.inputMethod.queryFocusObject` is not callable from QML at 6.12.1.
-  - Not covered: the mouse. Not checked by hand yet: an input method's candidate window and an input method in use.
+    takes goes back to the dialog, queued; after five times in one second its platform window is destroyed, its
+    signals blocked so its own `onVisibleChanged` cannot show it again, and every later show refused until the
+    last dialog closes, logged once (Fable's addendum on draft 2, §9.3; destroyed, not hidden, the addendum to the
+    code review). A window deleted meanwhile is forgotten (code review §5); a host that ends such a view during the
+    dialog deletes its window, or it is shown again;
+  - while a secret field of a dialog has the focus, the input method's signals are blocked (only then: Windows'
+    and IBus's input contexts place the candidate window by them, code review §2), and the field answers caret,
+    anchor, position and text queries with fixed values; a field stays secret while its dialog is open once it
+    was (code review §6). `Qt.inputMethod.queryFocusObject` is not callable from QML at 6.12.1.
+  - The mnemonic of a dialog's own button (off macOS): Qt hands each press of a key two shortcuts share to the
+    next of them in turn (`qshortcutmap.cpp`, `ambigCount`), so without rule 5 every other press runs the view's
+    `Action` on the same key and the button only takes the focus; under rule 5 the view's turn is dropped
+    (`aDialogsMnemonicRunsNoViewAction`, on Linux at 6.12.1).
+  - Not covered: the mouse; `Qt.inputMethod`'s `commit()`, `reset()`, `hide()` and `show()`, which act on the
+    dialog's input method (a view learns nothing from them). Not checked by hand yet: an input method's candidate
+    window and an input method in use.
 - **Status:** built; each mechanism with its control, offscreen and on cocoa.
 
 ### G1167: Qt's own text-editing menu in a view

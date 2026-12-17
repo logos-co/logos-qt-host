@@ -27,8 +27,9 @@ G1159–G1169.
   the library's own test program).
 - **The embedder's own QML loads none of Qt's QML modules that views may not use.** Qt imports a module
   whose types the process already has without reading its qmldir, so the module list no longer holds for
-  it. `refusedModulesInProcess()` checks this for the six path-handing modules before each view loads, but
-  not for the other modules off the list (`AllowedQtModules.h`).
+  it. `refusedModulesInProcess()` checks this before each view loads, for every module under Qt's import roots
+  that is off the list (`AllowedQtModules.h`): the six path-handing ones and the rest. The embedder's own QML
+  modules are not under Qt's roots and are not counted: a view can import those, the embedder's choice.
 
 ## What an embedder calls
 
@@ -52,13 +53,18 @@ For each trusted dialog (a password prompt, a confirmation), `lcn::qt::trustDial
 
 ## Known limits
 
-- **A view can end the process it runs in.** For one, `Component.setData` on a declared `Component` followed by
-  `createObject` crashes the process, on Qt 6.12.1 as on 6.10.2 (`tst_qml_sandbox` pins it). On Linux the process is the
+- **A view can end the process it runs in.** For one, `Component.setData` or `loadUrl` on a declared `Component`, then
+  `createObject`, uses an object index of the old document: it crashes, or makes the wrong object, on Qt 6.12.1
+  (`setData` on 6.10.2 as well; `tst_qml_sandbox` pins both crashes). Another ends it at its exit: a type named
+  from a `Qt.createQmlObject` URL whose file name holds a line break (on Linux, `tst_view_windows` pins it). On Linux the process is the
   view's own host; on macOS and Windows it is the embedder's. Only one process per view changes that.
 - **Writes Qt hands a view** (`textDocument.saveAs`, `Canvas.save`, `grabToImage`) **and a worker's reads**
   get through in an unconfined process. A view host confined by the operating system refuses them.
-- **The activation guard** keeps keys and focus from a view while a trusted dialog is open. It does not
-  cover the mouse or an Alt mnemonic.
+- **The activation guard** keeps keys and focus from a view while a trusted dialog is open, the mnemonic of
+  one of the dialog's own buttons included. It does not cover the mouse, nor `Qt.inputMethod`'s `commit()`,
+  `reset()`, `hide()` and `show()`, which act on the dialog's input method (the view learns nothing from them).
+  A view window it hides is shown again when the last dialog closes: a host that ends such a view meanwhile
+  deletes its window.
 - **Qt's own text-editing menu** is a window of its own, so the window guard refuses it in a view [G1167].
   A view can imitate it, so it is not told apart to keep quiet: a view gets one warning for a window that
   looks like that menu and one for any other, and neither uses up the other.

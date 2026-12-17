@@ -38,11 +38,12 @@ namespace lcn::qt::sandbox {
 QStringList configure(QQmlEngine* engine, const QString& installDir, const QString& qmlViewPath,
     const QString& appLibDir, const QString& pluginLabel = QString());
 
-// Which of Qt's refused modules (AllowedQtModules.h kRefusedQtModules: QtCore,
-// QtQuick.Dialogs and the rest that hand a view paths) a view in `engine`, set
-// up by configure(), could import anyway: Qt imports a module whose types the
-// process already has without reading its qmldir, so the interceptor never sees
-// it. Empty when none. The surfaces load no view while this is not empty.
+// Which of Qt's modules off the allowed list (AllowedQtModules.h: the refused ones, QtCore,
+// QtQuick.Dialogs and the rest that hand a view paths, first, then every other module under Qt's
+// import roots) a view in `engine`, set up by configure(), could import anyway: Qt imports a module
+// whose types the process already has without reading its qmldir, so the interceptor never sees it.
+// Empty when none. The surfaces load no view while this is not empty. The embedder's own QML modules
+// are not under Qt's roots and are not counted: a view can import them.
 QStringList refusedModulesInProcess(QQmlEngine* engine);
 
 // The folders configure() treats as untrusted for the same arguments, in its order: the install

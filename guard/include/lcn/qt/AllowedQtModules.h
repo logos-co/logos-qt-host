@@ -26,7 +26,8 @@ namespace lcn::qt::sandbox {
 // This holds only while the embedder's own process loads none of the other Qt QML modules (linked, or
 // imported by the embedder's QML): Qt imports a module whose types are already registered in the process
 // without reading its qmldir (tst_qml_sandbox's aRefusedModuleTheProcessLoadedIsCaughtAtLoad).
-// lcn::qt::sandbox::refusedModulesInProcess() checks that for kRefusedQtModules() before a view loads.
+// lcn::qt::sandbox::refusedModulesInProcess() checks that before a view loads, for every Qt module under
+// Qt's import roots that is off the list (Fable's code review of item 5, §3).
 
 // Each allowed module's folder (`QtQuick/Controls`), exact.
 inline const QStringList& kAllowedQtModules()

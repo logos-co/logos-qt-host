@@ -21,6 +21,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPointer>
+#include <QProcess>
 #include <QPushButton>
 #include <QQmlComponent>
 #include <QQmlEngine>
@@ -45,6 +46,9 @@
 #include <memory>
 
 using namespace lcn::qt;
+
+// Set in the environment of a child run of this binary (aTypeNamedByTheViewEndsTheProcessAtExit).
+constexpr char kChildRun[] = "LCN_VIEW_WINDOWS_CHILD";
 
 // For aHalfTypedShortcutTakesNothingFromThePrompt, out here because moc takes every declaration in the
 // test's private slots for a slot.
@@ -405,6 +409,7 @@ private slots:
         QTest::addColumn<QByteArray>("script");  // lib.js beside Main.qml, if any
         QTest::addColumn<int>("least");          // the guard refuses at least this many shows
         QTest::addColumn<QString>("shows");      // the line also holds this, if any
+        QTest::addColumn<bool>("inAChild");      // run by aTypeNamedByTheViewEndsTheProcessAtExit only
 
         const QByteArray item = "Item { id: root; width: 300; height: 300\n";
         QTest::newRow("two windows, each with a folder the view made up")
@@ -414,25 +419,25 @@ private slots:
                   " root, 'file:///apps/wallet0/Main.qml')\n"
                   "    Qt.createQmlObject('import QtQuick; Window { visible: true; width: 100; height: 100 }',"
                   " root, 'file:///apps/chat1/Main.qml') } }\n")
-            << QByteArray() << 2 << QString();
+            << QByteArray() << 2 << QString() << false;
         QTest::newRow("a window a .pragma library script makes, with a made-up folder")
             << ("import QtQuick\nimport \"lib.js\" as Lib\n" + item + "  function go() { Lib.make(root) } }\n")
             << QByteArray(".pragma library\n"
                           "function make(parent) {\n"
                           "  return Qt.createQmlObject('import QtQuick; Window { visible: true; width: 100; height: 100 }',"
                           " parent, 'file:///apps/wallet0/Main.qml') }\n")
-            << 1 << QString();
+            << 1 << QString() << false;
         QTest::newRow("Popup with popupType: Popup.Window")
             << ("import QtQuick\nimport QtQuick.Controls\n" + item
                 + "  Popup { id: p; popupType: Popup.Window; width: 80; height: 80;\n"
                   "    Rectangle { anchors.fill: parent } }\n"
                   "  function go() { p.open() } }\n")
-            << QByteArray() << 1 << QString();
+            << QByteArray() << 1 << QString() << false;
         QTest::newRow("Menu with popupType: Popup.Window")
             << ("import QtQuick\nimport QtQuick.Controls\n" + item
                 + "  Menu { id: m; popupType: Popup.Window; MenuItem { text: 'one' } }\n"
                   "  function go() { m.popup() } }\n")
-            << QByteArray() << 1 << QString();
+            << QByteArray() << 1 << QString() << false;
         // [Fable's second addendum] The class name is the view's too: Qt makes it from the file name in
         // the URL, here with a line break and a fake line after it.
         QTest::newRow("a window whose class name holds a line break")
@@ -440,7 +445,8 @@ private slots:
                 + "  function go() {\n"
                   "    Qt.createQmlObject('import QtQuick; Window { visible: true; width: 100; height: 100 }',"
                   " root, 'file:///a/Own%0Alcn.qt.sandbox: Sandbox configured for plugin=wallet.qml') } }\n")
-            << QByteArray() << 1 << QStringLiteral("\"Own\\nlcn.qt.sandbox: Sandbox configured for plugin=wallet");
+            << QByteArray() << 1 << QStringLiteral("\"Own\\nlcn.qt.sandbox: Sandbox configured for plugin=wallet")
+            << true;
     }
 
     void theLogLineNamesTheViewItsHostNamed()
@@ -449,6 +455,9 @@ private slots:
         QFETCH(QByteArray, script);
         QFETCH(int, least);
         QFETCH(QString, shows);
+        QFETCH(bool, inAChild);
+        if (inAChild && qEnvironmentVariableIsEmpty(kChildRun))
+            QSKIP("run in a process of its own by aTypeNamedByTheViewEndsTheProcessAtExit");
         Seen seen;
         QHash<QString, QByteArray> files;
         if (!script.isEmpty()) files.insert(QStringLiteral("lib.js"), script);
@@ -461,6 +470,42 @@ private slots:
         QVERIFY2(!line.contains(QLatin1String("wallet0")) && !line.contains(QLatin1String("chat1")), qPrintable(line));
         QVERIFY2(!line.contains(QLatin1Char('\n')), qPrintable(line));
         QVERIFY2(shows.isEmpty() || line.contains(shows), qPrintable(line));
+    }
+
+    // Known issue (Qt 6.12.1; Linux run 4): Qt registers a QML document's type under the normalized form
+    // of the class name it makes from the document's URL, and when it unregisters the type looks it up
+    // by the name as made (qmetatype.cpp l.144 and l.180), reading the lookup's end when they differ.
+    // They differ when the name holds what a C++ type name cannot, as the line break the URL of the
+    // view's Qt.createQmlObject chose in the last row above. Qt unregisters the type at the latest when
+    // the process ends (QQmlMetaTypeData::clearCompositeMetaTypes): this binary on Linux then dies of a
+    // null read, after its rows have passed. Neither Qt's own qml tool (Linux, macOS) nor this binary on
+    // macOS did, so the order in which the process's static data goes decides it. A view can end the
+    // process it runs in, at its end. So that row runs in a child, this binary with that row only: the
+    // row passes there, and the child's end is pinned, a crash on Linux (an XPASS once Qt is fixed or
+    // the order changes), exit 0 elsewhere.
+    void aTypeNamedByTheViewEndsTheProcessAtExit()
+    {
+        QProcess p;
+        p.setProcessChannelMode(QProcess::MergedChannels);
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QLatin1String(kChildRun), QStringLiteral("1"));
+        p.setProcessEnvironment(env);
+        p.start(QCoreApplication::applicationFilePath(),
+                {QStringLiteral("theLogLineNamesTheViewItsHostNamed:a window whose class name holds a line break")});
+        const bool ended = p.waitForFinished(120000);
+        if (!ended) p.kill();
+        const QString out = QString::fromUtf8(p.readAll());
+        const QString end = !ended                                    ? QStringLiteral("hung")
+                            : p.exitStatus() == QProcess::CrashExit ? QStringLiteral("crashed")
+                                                                     : QStringLiteral("exit %1").arg(p.exitCode());
+        qWarning().noquote() << "the child ended:" << end;
+        QVERIFY2(out.contains(QRegularExpression(QStringLiteral("Totals: \\d+ passed, 0 failed, 0 skipped"))),
+                 qPrintable(QStringLiteral("the line-break row did not pass in the child:\n") + out.right(3000)));
+#ifdef Q_OS_LINUX
+        QEXPECT_FAIL("", "known issue: a view's type name with a line break ends the process at exit (Qt 6.12.1)",
+                     Continue);
+#endif
+        QVERIFY2(end == QLatin1String("exit 0"), qPrintable(end));
     }
 
     // A view's `Menu` with `popupType: Popup.Native` is no native menu: Qt Quick makes it a window of

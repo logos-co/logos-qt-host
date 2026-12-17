@@ -1780,8 +1780,9 @@ private slots:
     }
 
     // A module the process has already loaded is imported without its qmldir, so the refusal above
-    // no longer holds for it (AllowedQtModules.h). The check before a view loads names it. Planted
-    // control: in a fresh process it names nothing.
+    // no longer holds for it (AllowedQtModules.h). The check before a view loads names it: a refused one
+    // and any other Qt module off the list (QtQml.XmlListModel; Fable's code review §3), the refused
+    // first. Planted control: in a fresh process it names nothing.
     void aRefusedModuleTheProcessLoadedIsCaughtAtLoad()
     {
         QTemporaryDir tmp(workRoot() + QStringLiteral("/tst_qml_sandbox-XXXXXX"));
@@ -1798,8 +1799,9 @@ private slots:
             // As the embedder's own QML would, if it imported them.
             QQmlEngine shell;
             QQmlComponent c(&shell);
-            c.setData("import QtQml\nimport QtCore\nimport Qt.labs.folderlistmodel\n"
-                      "QtObject { property var s: Settings {}; property var m: FolderListModel {} }\n",
+            c.setData("import QtQml\nimport QtCore\nimport Qt.labs.folderlistmodel\nimport QtQml.XmlListModel\n"
+                      "QtObject { property var s: Settings {}; property var m: FolderListModel {}\n"
+                      "  property var x: XmlListModel {} }\n",
                       QUrl::fromLocalFile(tmp.path() + QStringLiteral("/shell.qml")));
             QScopedPointer<QObject> o(c.create());
             QVERIFY2(!o.isNull(), qPrintable(c.errorString()));
@@ -1807,9 +1809,11 @@ private slots:
         QQmlEngine engine;
         lcn::qt::sandbox::configure(&engine, tmp.path(), view, /*appLibDir=*/QString());
         QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral(
-            "this program's process has loaded QtCore, Qt\\.labs\\.folderlistmodel, which no view may use")));
+            "this program's process has loaded QtCore, Qt\\.labs\\.folderlistmodel, QtQml\\.XmlListModel, which no "
+            "view may use")));
         const QStringList found = lcn::qt::sandbox::refusedModulesInProcess(&engine);
-        QCOMPARE(found, (QStringList{QStringLiteral("QtCore"), QStringLiteral("Qt.labs.folderlistmodel")}));
+        QCOMPARE(found, (QStringList{QStringLiteral("QtCore"), QStringLiteral("Qt.labs.folderlistmodel"),
+                                     QStringLiteral("QtQml.XmlListModel")}));
     }
 
     // Fable's row (qml-surface-design-review.md, "Addendum: the worker probes, and the opener"): a
@@ -1874,11 +1878,13 @@ private slots:
     //   Qt.enumValueToString, enumStringToValue or enumValueToStrings corrupted memory (an address on the
     //   script stack freed as a persistent slot), and the process ended at the next garbage collection,
     //   Qt's own or the view's gc(): 3 runs of 3. They guard the Qt this library pins.
-    //   The setData row: Component.setData on a declared Component, then createObject, ends the process
-    //   at Qt 6.12.1 (a null read in QQmlPropertyCache::defaultProperty, 3 runs of 3, in Qt's own qml tool
-    //   too), and at 6.10.2 as well (Fable's addendum to the item 5 plan review, 1). A view can end the
-    //   process it runs in, as before: the known issue stands, pinned here so a Qt that fixes it is
-    //   noticed (XPASS).
+    //   The setData and loadUrl rows: Component.setData or loadUrl on a declared Component, then
+    //   createObject, uses an object index of the old document (QQmlComponentPrivate::clear() keeps
+    //   m_start, Fable's code review §4): with a new document of one object it ends the process at Qt
+    //   6.12.1 (a null read in QQmlPropertyCache::defaultProperty; setData 3 runs of 3, in Qt's own qml tool
+    //   too, and at 6.10.2 as well, Fable's addendum to the item 5 plan review, 1), and with several it
+    //   makes the wrong object. A view can end the process it runs in, as before: the known issue stands,
+    //   pinned here so a Qt that fixes it is noticed (XPASS).
     void aViewCallThenAGarbageCollectionLeavesTheProcessUp_data()
     {
         QTest::addColumn<QString>("decls");
@@ -1895,6 +1901,10 @@ private slots:
             << QStringLiteral("property Component c: Component { QtObject {} }")
             << QStringLiteral("(c.setData(\"import QtQml\\nQtObject {}\\n\", Qt.resolvedUrl(\"x.qml\")), "
                               "c.createObject(null) !== null)")
+            << QStringLiteral("true") << true;
+        QTest::newRow("Component.loadUrl on a declared Component")
+            << QStringLiteral("property Component c: Component { QtObject {} }")
+            << QStringLiteral("(c.loadUrl(Qt.resolvedUrl(\"Other.qml\")), c.createObject(null) !== null)")
             << QStringLiteral("true") << true;
     }
     void aViewCallThenAGarbageCollectionLeavesTheProcessUp()
@@ -2629,9 +2639,10 @@ static int workerIncludeChild(const QString& dir, const QString& url)
 // The child of aViewCallThenAGarbageCollectionLeavesTheProcessUp: a view in <dir>, sandboxed as a host
 // runs one, with <decls> among its members, makes <call>, collects garbage, runs the event loop once
 // more, collects again and prints the answer. Exits 0, or 2 if the view does not load, 3 if it never
-// answers.
+// answers. Other.qml beside it, one object, is a document a call can load.
 static int viewCallChild(const QString& dir, const QString& decls, const QString& call)
 {
+    writeFile(dir + QStringLiteral("/Other.qml"), QStringLiteral("import QtQml\nQtObject {}\n"));
     const QString view = dir + QStringLiteral("/CallChild.qml");
     writeFile(view, QStringLiteral(
         "import QtQuick\n"

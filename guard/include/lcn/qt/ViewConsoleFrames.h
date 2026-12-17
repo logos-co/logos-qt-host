@@ -12,8 +12,8 @@
 // configure() calls this for each view's engine. Each function member of that engine's console becomes
 // a function of the embedder's own with the same name. Called from JavaScript, it calls Qt's member at
 // once, so the file, line and stack Qt reads are the caller's, as before. Called by Qt with no frame,
-// it calls Qt's member through a one-line JavaScript function named "basecamp-console-frame" (Qt
-// makes the name the URL file:basecamp-console-frame), whose frame is then the caller's. Qt locks the
+// it calls Qt's member through a one-line JavaScript function named "lcn-console-frame" (Qt
+// makes the name the URL file:lcn-console-frame), whose frame is then the caller's. Qt locks the
 // console (ExecutionEngine::lockObject: every member read-only, not configurable): the swap writes
 // each member's slot through QtQml's private API, and a view still cannot replace a member, nor reach
 // Qt's own.

@@ -65,6 +65,8 @@ public:
     void setQuiet(bool quiet) { m_quiet = quiet; }
     // The engine's refusals logged at most so many times (SandboxLogging.h); none set: every one.
     void setRefusalBudget(std::shared_ptr<lcn::qt::sandbox::RefusalBudget> budget) { m_budget = std::move(budget); }
+    // Qt's import roots, canonical (lcn::qt::sandbox::refusedModulesInProcess reads the modules under them).
+    const QStringList& qtRoots() const { return m_qtRoots; }
 
 private:
     bool isUnder(const QString& canonicalPath, const QStringList& roots) const;

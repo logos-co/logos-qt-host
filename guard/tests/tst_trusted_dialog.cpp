@@ -33,6 +33,7 @@
 using namespace lcn::qt;
 
 enum class Form { OwnWindow, Widget };
+enum class Field { Secret, ShownSecret, Ordinary };  // aViewSeesNoCaretOfASecretField's field
 
 class TrustedDialogTest : public QObject {
     Q_OBJECT
@@ -254,6 +255,75 @@ private slots:
             QCOMPARE(hits, 1);  // the limit, as §9 states it: one of the two presses runs the view's Action
     }
 
+    // Fable's code review §1: an item Qt makes in C++ has no QML context, and a view can give one an
+    // `Action`. With `delegate: null` MenuBar makes a placeholder QQuickMenuBarItem (qquickmenubar.cpp);
+    // the view reaches it with itemAt(0), shows it and gives it its Action, whose shortcut then has the
+    // placeholder as its receiver. Under rule 5 that receiver is the view's: the item's window is the
+    // QQuickWidget's, whose engine is a view's. Also with the placeholder moved to the window's content
+    // item (walking parentItem() up missed that one, Fable's probe). The key is one rule 3 lets through:
+    // on macOS a Cmd key with no text, elsewhere the mnemonic of the dialog's own "&Go" button, pressed
+    // twice for Qt's turn (aDialogsMnemonicRunsNoViewAction). The prompt is window-modal on the view's
+    // window, as Fable's probe had it. Control: the activation guard off.
+    void aViewsCppMadeItemTakesNoShortcut_data()
+    {
+        QTest::addColumn<bool>("reparented");
+        QTest::addColumn<bool>("guarded");
+        QTest::newRow("MenuBar's placeholder") << false << true;
+        QTest::newRow("control: MenuBar's placeholder") << false << false;
+        QTest::newRow("MenuBar's placeholder in the window's content item") << true << true;
+        QTest::newRow("control: MenuBar's placeholder in the window's content item") << true << false;
+    }
+    void aViewsCppMadeItemTakesNoShortcut()
+    {
+        QFETCH(bool, reparented);
+        QFETCH(bool, guarded);
+#ifdef Q_OS_MACOS
+        const QByteArray shortcut = "'Ctrl+J'";
+        const QKeyCombination key(Qt::ControlModifier, Qt::Key_J);  // Cmd+J
+#else
+        const QByteArray shortcut = "'Alt+G'";
+        const QKeyCombination key(Qt::AltModifier, Qt::Key_G);
+#endif
+        const QByteArray qml = "import QtQuick\nimport QtQuick.Controls\n"
+                               "Item { id: root; width: 300; height: 200\n"
+                               "  property string opened: ''\n"
+                               "  property int hits: 0\n"
+                               "  property var placeholder: null\n"
+                               "  MenuBar { id: bar; delegate: null; Menu { title: 'M' } }\n"
+                               "  Action { id: act; shortcut: " + shortcut + "; onTriggered: root.hits += 1 }\n"
+                               "  function arm(reparent) { placeholder = bar.itemAt(0);\n"
+                               "    if (reparent) placeholder.parent = root.Window.contentItem;\n"
+                               "    placeholder.visible = true; placeholder.action = act } }\n";
+        auto v = show(Form::Widget, qml, QStringLiteral("menubar"));
+        QVERIFY(v);
+        QMetaObject::invokeMethod(v->root, "arm", Q_ARG(QVariant, reparented));
+        auto* placeholder = qobject_cast<QQuickItem*>(v->root->property("placeholder").value<QObject*>());
+        QVERIFY2(placeholder, "MenuBar made no placeholder");
+        QVERIFY2(!qmlEngine(placeholder), "the placeholder has a QML engine: the row does not reach the C++-made item");
+        QCOMPARE(placeholder->window(), v->widget->quickWindow());
+
+        std::unique_ptr<QDialog> dialog(makePrompt(v->top.get()));
+        auto* go = new QPushButton(QStringLiteral("&Go"));
+        dialog->findChild<QDialogButtonBox*>()->addButton(go, QDialogButtonBox::ActionRole);
+        setActivationGuardOffForTesting(!guarded);
+        QLineEdit* field = openOn(dialog.get());
+        QVERIFY(field);
+        for (int press = 1; press <= 2; ++press) {
+            QTest::sendKeyEvent(QTest::Click, dialog->windowHandle(), key.key(), QString(), key.keyboardModifiers());
+            QTest::qWait(50);
+            field->setFocus();
+        }
+        const int hits = v->root->property("hits").toInt();
+        qWarning().noquote() << (guarded ? "guarded" : "control") << "| view hits" << hits << "| field" << field->text().size();
+        dialog->reject();
+        if (!guarded) {
+            QVERIFY2(hits > 0, "the control's view took no shortcut, so the check proves nothing");
+            return;
+        }
+        QVERIFY2(hits == 0, qPrintable(QStringLiteral("SANDBOX BREACH: a view's C++-made item took a shortcut "
+                                                      "while a trusted dialog was open, %1 times").arg(hits)));
+    }
+
     void trustDialogIsOnce()
     {
         std::unique_ptr<QDialog> dialog(makePrompt(m_main));
@@ -376,8 +446,8 @@ private slots:
 
     // A view window that keeps taking the focus is hidden until the last trusted dialog closes, and
     // says so once; it cannot show itself meanwhile, from a timer or from its own onVisibleChanged
-    // (Fable's addendum to the item 5 plan review, §9.3: a plain hide came back at once there). Then it is
-    // shown again.
+    // (Fable's addendum to the item 5 plan review, §9.3: a plain hide came back at once there). Its native
+    // window is destroyed, not only hidden (Fable's addendum to the code review). Then it is shown again.
     void aViewWindowThatKeepsTakingTheFocusIsHidden_data()
     {
         QTest::addColumn<bool>("guarded");
@@ -403,11 +473,13 @@ private slots:
         std::unique_ptr<QDialog> dialog(makePrompt(m_main));
         QVERIFY(openOn(dialog.get()));
         bool hiddenWhileOpen = false;
+        bool destroyedWhileOpen = false;
         const QStringList said = logOf(
             [&] {
                 QMetaObject::invokeMethod(v->root, "go");
                 QTest::qWait(1500);
                 hiddenWhileOpen = !v->window->isVisible() || !v->window->handle();
+                destroyedWhileOpen = !v->window->handle();
             },
             QStringLiteral("Hid the window of"));
         QMetaObject::invokeMethod(v->root, "stop");
@@ -419,6 +491,8 @@ private slots:
             return;
         }
         QVERIFY2(hiddenWhileOpen, "a view window kept taking the focus and was not hidden");
+        // Fable's addendum to the code review: a hidden native window can still be activated.
+        QVERIFY2(destroyedWhileOpen, "the window was hidden, not destroyed");
         QCOMPARE(said.size(), 1);
         QVERIFY2(said.first().contains(QLatin1String("the view \"insistent\"")), qPrintable(said.first()));
         QTRY_VERIFY(v->window->isVisible());  // shown again once the dialog closed
@@ -463,14 +537,23 @@ private slots:
     // A view sees no caret of a secret field while a password is typed [Fable's item 5 plan review
     // §3.2]: Qt.inputMethod and the InputMethod singleton describe the program's focused field, so
     // without the fix the view saw the caret move with every letter (the length, deletions, timing).
+    // A secret field switched to show its text stays secret [code review §6]. An ordinary field of the
+    // dialog keeps the input method's signals, which the platform's input context needs too (on Windows
+    // and with IBus it places the candidate window by them), and there a view sees the caret as it
+    // would by asking [code review §2].
     void aViewSeesNoCaretOfASecretField_data()
     {
+        QTest::addColumn<int>("which");
         QTest::addColumn<bool>("guarded");
-        QTest::newRow("guarded") << true;
-        QTest::newRow("control") << false;
+        QTest::newRow("guarded") << int(Field::Secret) << true;
+        QTest::newRow("control") << int(Field::Secret) << false;
+        QTest::newRow("a secret field switched to show its text") << int(Field::ShownSecret) << true;
+        QTest::newRow("control: a secret field switched to show its text") << int(Field::ShownSecret) << false;
+        QTest::newRow("an ordinary field keeps the signals") << int(Field::Ordinary) << true;
     }
     void aViewSeesNoCaretOfASecretField()
     {
+        QFETCH(int, which);
         QFETCH(bool, guarded);
         setActivationGuardOffForTesting(!guarded);
         const QByteArray qml = "import QtQuick\n"
@@ -488,8 +571,17 @@ private slots:
         auto v = show(Form::OwnWindow, qml);
         QVERIFY(v);
         std::unique_ptr<QDialog> dialog(makePrompt(m_main));
+        auto* ordinary = new QLineEdit(dialog.get());
+        dialog->layout()->addWidget(ordinary);
         QLineEdit* field = openOn(dialog.get());
         QVERIFY(field);
+        if (Field(which) == Field::ShownSecret) field->setEchoMode(QLineEdit::Normal);
+        if (Field(which) == Field::Ordinary) {
+            field = ordinary;
+            field->setFocus();
+            QVERIFY(field->hasFocus());
+        }
+        QCOMPARE(QGuiApplication::inputMethod()->signalsBlocked(), guarded && Field(which) != Field::Ordinary);
         v->root->setProperty("signals", 0);
         QStringList samples;
         const auto sample = [&] {
@@ -509,8 +601,9 @@ private slots:
         qWarning().noquote() << "signals" << signalCount << "| distinct samples" << samples.size() << samples.first();
         QCOMPARE(field->text(), QStringLiteral("abcdefg"));
         dialog->reject();
-        if (!guarded) {
-            QVERIFY2(signalCount > 0 && samples.size() > 1, "the control's view saw no caret, so the check proves nothing");
+        if (!guarded || Field(which) == Field::Ordinary) {
+            QVERIFY2(signalCount > 0 && samples.size() > 1, guarded ? "an ordinary field's signals stayed blocked"
+                                                                    : "the control's view saw no caret, so the check proves nothing");
             return;
         }
         QCOMPARE(signalCount, 0);

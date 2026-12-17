@@ -21,19 +21,29 @@
 //   the next key goes straight to the shortcut map (qwindowsysteminterface.cpp). Qt's own reset is
 //   private, so the helper offers the map a key no shortcut can name (Key_Dead_Greek).
 // - counts as an open trusted dialog while it is shown (rule 5): then, in the whole process, no view
-//   takes a key (ViewWindows.h, the activation guard): key, input-method and shortcut events for a
-//   view are dropped, a view's window that takes the focus gives it back to the newest open dialog,
-//   and the windows the host names do not accept the focus. Mouse events are not covered.
-// - keeps a secret field's caret from the views [Fable's item 5 plan review §3.2]: Qt.inputMethod and
-//   the InputMethod singleton describe the whole program's focused field, so a view would see the
-//   caret of a password move (its length, deletions and timing). While a dialog is open the signals
-//   of QGuiApplication::inputMethod() are blocked, and a field of the dialog with an echo mode other
-//   than Normal answers the caret, anchor, position and text queries of QInputMethodQueryEvent with
-//   fixed values.
+//   takes a key (the activation guard): key, input-method and shortcut events for a view are dropped, a
+//   view's window that takes the focus gives it back to the newest open dialog, and the windows the host
+//   names do not accept the focus. A view's receiver is an object its engine made, an item in a window
+//   the host named, or an item Qt made in C++ (a view can give MenuBar's placeholder an `Action`) in a
+//   QQuickWidget that shows a view or in no QQuickWidget at all [Fable's code review §1]. Mouse events
+//   are not covered. A view window that takes the focus more than 5 times in a second loses its platform
+//   window (QWindow::destroy()) until the last dialog closes, then is shown again: a host that ends the
+//   view meanwhile deletes the window (hide() or close() alone leave it to come back).
+// - keeps a secret field's caret from the views [Fable's item 5 plan review §3.2; code review §2, §6]:
+//   Qt.inputMethod and the InputMethod singleton describe the whole program's focused field, so a view
+//   would see the caret of a password move (its length, deletions and timing). While a field of an open
+//   dialog with an echo mode other than Normal has the focus, the signals of
+//   QGuiApplication::inputMethod() are blocked (only then: the platform's own input context listens to
+//   them too, and places the candidate window by them on Windows and with IBus), and the field answers
+//   the caret, anchor, position and text queries of QInputMethodQueryEvent with fixed values. A field
+//   stays secret while its dialog is open once it was, through a "show password" switch.
 //
-// What a view can still take: off macOS, Alt with a letter of the dialog's own buttons, when the view
-// has a `Button` with the same `&` letter; Qt runs the view's action and only moves the focus to the
-// dialog's button. It types nothing.
+// What a view can still do: Qt.inputMethod's commit(), reset(), hide() and show() act on the dialog's
+// input method, so a view can disturb an input method in use in the dialog, though it learns nothing from
+// that. Without rule 5 (a host that does not count its dialogs), off macOS, Alt with the letter of one of
+// the dialog's own buttons reaches a view's shortcut on the same key every other press: Qt hands each
+// press of a key two shortcuts share to the next of them in turn (qshortcutmap.cpp, ambigCount), and the
+// button only takes the focus. Under rule 5 the view's turn is dropped.
 //
 // The helper uses Qt's private shortcut map (Qt6::GuiPrivate), tied to the one Qt the library builds
 // against.
