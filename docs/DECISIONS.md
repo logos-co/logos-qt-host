@@ -277,6 +277,9 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
   - logos-sdk-common keeps its own nixpkgs for what it builds (the name test's reference), so the lock has two.
   - The Windows set is `pkgsCross.mingw-ucrt-x86_64` (UCRT, as logos-nix's Windows Qt is: one C runtime per
     process). A stub imports nothing from the C runtime, only `lcn_qml_adapter.dll`, so no stub byte changed.
+    The `w1-imports` check (Linux, Fable) reads the imports of W1's ten programs and libraries: each is on the
+    UCRT, none imports `msvcrt.dll`, and none imports a DLL that is neither Windows' own nor in the bundle. A
+    view stub, which imports nothing of the UCRT, is refused, to show the check can fail.
   - **Windows Qt (phase 6):** nixpkgs' Qt does not evaluate for Windows by itself (`libglvnd`). logos-nix's
     `lib.overlays.windows` makes it build, and phase 6 applies it to this pin from a logos-nix input, never copied.
     Evaluated on release-26.11 at e4f0a1cd with logos-nix at 6e0f4a71 (2026-12-16): the overlay as it is fails at

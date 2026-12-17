@@ -59,7 +59,7 @@
           };
           checks = import ./nix/checks.nix {
             inherit hostPkgs src namesRef;
-            inherit (p) native release aarch64Tests cetTests sanTests fuzzList tidy;
+            inherit (p) native release aarch64Tests cetTests sanTests fuzzList tidy windowsBundle;
           };
         in
         {

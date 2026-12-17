@@ -12,6 +12,7 @@
   fuzzList,
   tidy,
   namesRef,
+  windowsBundle,
 }:
 let
   inherit (hostPkgs) lib;
@@ -394,6 +395,45 @@ in
     else
       echo "shadow stack: this CPU or kernel has none; not run" | tee -a log
     fi
+    cp log $out
+  '';
+}
+// lib.optionalAttrs (windowsBundle != null) {
+  # [G1158] W1's programs and libraries import only Windows' own libraries, the UCRT (every one of
+  # them), and DLLs of the bundle: never msvcrt.dll, and no compiler runtime W1 would not have.
+  w1-imports = pkgs.runCommand "lcn-qt-host-w1-imports" { nativeBuildInputs = [ pkgs.llvm ]; } ''
+    b=${windowsBundle}
+    windows=" kernel32.dll user32.dll gdi32.dll shell32.dll ole32.dll "
+    bundled=" $(find $b -name '*.dll' -printf '%f\n' | tr 'A-Z' 'a-z' | tr '\n' ' ') "
+    # Prints the file's imports, or why it is refused (and fails).
+    imports_of() {
+      local imports d
+      imports=$(llvm-readobj --coff-imports $1 | sed -n 's/^  Name: //p' | tr 'A-Z' 'a-z')
+      [ -n "$imports" ] || { echo "$1: no imports read"; return 1; }
+      echo "$imports" | grep -q '^api-ms-win-crt-runtime-l1-1-0[.]dll$' || { echo "$1: not on the UCRT"; return 1; }
+      for d in $imports; do
+        case $d in
+          msvcrt.dll) echo "$1: imports msvcrt.dll"; return 1 ;;
+          api-ms-win-crt-*.dll) ;;
+          *) case "$windows$bundled" in
+               *" $d "*) ;;
+               *) echo "$1: imports $d, which is neither Windows' own nor in the bundle"; return 1 ;;
+             esac ;;
+        esac
+      done
+      echo "$(basename $1): $(echo $imports | tr '\n' ' ')"
+    }
+    n=0
+    for f in $(find $b -name '*.exe' -o -name '*.dll' | sort); do
+      imports_of $f >>log || { cat log; exit 1; }
+      n=$((n + 1))
+    done
+    [ $n -eq 10 ] || { echo "w1-imports: $n files, expected 10"; exit 1; }
+    # The refusal works: a view stub imports only the adapter, nothing of the UCRT.
+    ${viewstub} emit --format 1 --platform windows-x86_64 a__b_ -o stub.dll
+    if imports_of stub.dll >refused; then echo "a stub was not refused"; exit 1; fi
+    grep -q 'not on the UCRT' refused || { cat refused; exit 1; }
+    echo "w1-imports: $n files, on the UCRT, no msvcrt.dll, nothing outside Windows and the bundle; a stub refused" | tee -a log
     cp log $out
   '';
 }
