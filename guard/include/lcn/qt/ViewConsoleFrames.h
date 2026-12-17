@@ -1,10 +1,11 @@
 #pragma once
 // A view's console calls always have a JavaScript frame under them.
 //
-// Qt 6.10.2's console.count, assert, trace, profile and profileEnd read the calling JavaScript frame
-// without checking that there is one (qqmlbuiltinfunctions.cpp, ConsoleObject::method_*). Qt calls a
-// function itself, with no frame, in three ways a view controls: Qt.callLater(console.count, "x"), a
-// signal connected straight to it (`timer.triggered.connect(console.count)`), and a promise's then.
+// Qt's console.count, assert, trace, profile and profileEnd read the calling JavaScript frame without
+// checking that there is one (qqmlbuiltinfunctions.cpp, ConsoleObject::method_*): at 6.10.2, and at
+// 6.12.1 still (each case below rerun with Qt's own qml tool). Qt calls a function itself, with no frame,
+// in three ways a view controls: Qt.callLater(console.count, "x"), a signal connected straight to it
+// (`timer.triggered.connect(console.count)`), and a promise's then.
 // The process then dies of a null read: the embedder's, when it shows the view itself (Basecamp on the
 // Mac and Windows); a view host's on Linux.
 //

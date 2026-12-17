@@ -1360,7 +1360,7 @@ private slots:
         QVERIFY(!obj.isNull());
     }
 
-    // QtQml.WorkerScript is not held by the list (F10), measured at 6.10.2: QtQml's own qmldir imports it
+    // QtQml.WorkerScript is not held by the list (F10), measured at 6.10.2 and 6.12.1: QtQml's own qmldir imports it
     // (`import QtQml.WorkerScript auto`) and the process has its types once QtQml is loaded, so
     // `import QtQml` alone gives a view WorkerScript, and a direct import resolves from those types even
     // with its folder refused (the same as aRefusedModuleTheProcessLoadedIsCaughtAtLoad). The list keeps

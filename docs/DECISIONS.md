@@ -393,6 +393,10 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     members; nothing loads. Types written in QML and singletons: the text-editing menu and its actions (G1167),
     `DoubleSpinBox`, `QtQuick.Color` and `QML.Easing`.
   - **A worker's `Qt.include` of an address** no longer ends the process; it is refused (status 1 or 2).
+  - **The console cases still end the process:** `console.count`, `assert`, `trace`, `profile` and `profileEnd`
+    called by Qt itself (`Qt.callLater`, a signal connected straight to one, a promise's `then`) still read the
+    missing frame, and so does a `Qt.binding()` a built-in assigns: each rerun with Qt's own `qml` at 6.12.1, exit
+    139 (evidence `console-6.12.1.md`). The swap (`ViewConsoleFrames.h`) stays, with its two limits.
   - **A view can still end its process:** `Component.setData` on a declared `Component`, then `createObject`, is a
     null read in `QQmlPropertyCache::defaultProperty` (3 of 3, in Qt's own `qml` too; 6.10.2 as well), pinned as
     an expected failure. The enum calls that corrupted memory at 6.10.2 pass, three rows in a child process.

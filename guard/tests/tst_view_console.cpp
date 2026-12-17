@@ -15,14 +15,14 @@
 #include <QtTest>
 
 
-// A view's console calls with no JavaScript frame under them. Qt 6.10.2's console.count, assert,
-// profile, profileEnd and trace read the calling frame without checking that there is one. When Qt
-// calls one itself (Qt.callLater, a signal connected straight to it, a promise's then, a bound copy),
-// there is none, and the process dies: with a view shown in the embedder's process, as on the Mac and Windows,
-// the embedder itself. Each row is a view shown as Basecamp shows one that makes such a call. This
-// test process stands for the embedder: it must still be running, the view's later timer must still fire, and
-// what the call logs must still be logged, from the frame the library gives it (ViewConsoleFrames.h). A
-// call from the view's own code keeps the view's file, as without the library's members.
+// A view's console calls with no JavaScript frame under them. Qt's console.count, assert, profile, profileEnd and
+// trace (6.10.2, and 6.12.1 still) read the calling frame without checking that there is one. When Qt calls one
+// itself (Qt.callLater, a signal connected straight to it, a promise's then, a bound copy), there is none, and the
+// process dies: with a view shown in the embedder's process, as on the Mac and Windows, the embedder itself. Each
+// row is a view shown as Basecamp shows one that makes such a call. This test process stands for the embedder: it
+// must still be running, the view's later timer must still fire, and what the call logs must still be logged, from
+// the frame the library gives it (ViewConsoleFrames.h). A call from the view's own code keeps the view's file, as
+// without the library's members.
 class ViewConsoleTest : public QObject {
     Q_OBJECT
 
