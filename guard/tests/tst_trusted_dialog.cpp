@@ -1,0 +1,437 @@
+// The activation guard and the caret fix (TrustedDialog.h; profile §7.6 rule 5) [G1166]. Each row runs
+// with the guard, as every embedder has it, and as its own control with the guard off
+// (setActivationGuardOffForTesting): there the view takes what the row says it cannot, so the row can
+// fail. A view is shown in one of the two forms a host has: a named QQuickView of its own (form A, as a
+// Qt host has it) or a QQuickWidget in a window of the embedder's (form B, as Basecamp has it). The
+// trusted dialog is window-modal on the embedder's main window, so the view's window is never its
+// parent: the guard acts for every view in the process.
+#include <lcn/qt/QmlSandbox.h>
+#include <lcn/qt/TrustedDialog.h>
+#include <lcn/qt/ViewWindows.h>
+
+#include <QApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFile>
+#include <QInputMethod>
+#include <QLineEdit>
+#include <QPointer>
+#include <QPushButton>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickView>
+#include <QQuickWidget>
+#include <QScopeGuard>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QVBoxLayout>
+#include <qpa/qwindowsysteminterface.h>
+
+#include <functional>
+#include <memory>
+
+using namespace lcn::qt;
+
+enum class Form { OwnWindow, Widget };
+
+class TrustedDialogTest : public QObject {
+    Q_OBJECT
+
+    struct View {
+        QTemporaryDir dir;
+        std::unique_ptr<QQuickView> window;  // form A, with its own engine
+        std::unique_ptr<QWidget> top;        // form B: the embedder's window that holds the view
+        QQuickWidget* widget = nullptr;
+        QQuickItem* root = nullptr;
+        QString opened() const { return root ? root->property("opened").toString() : QString(); }
+        QString typed() const { return root ? root->property("typed").toString() : QString(); }
+    };
+
+    // `qml` under the sandbox, shown in `form` and active.
+    static std::unique_ptr<View> show(Form form, const QByteArray& qml, const QString& label = QStringLiteral("probe"))
+    {
+        auto v = std::make_unique<View>();
+        const QString path = v->dir.filePath(QStringLiteral("Main.qml"));
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly)) return nullptr;
+        f.write(qml);
+        f.close();
+        const QUrl url = QUrl::fromLocalFile(path);
+        if (form == Form::OwnWindow) {
+            v->window = std::make_unique<QQuickView>();
+            sandbox::configure(v->window->engine(), v->dir.path(), path, QString(), label);
+            sandbox::allowWindow(v->window.get());  // the host names its window
+            v->window->setSource(url);
+            v->window->resize(300, 200);
+            v->window->show();
+            if (!QTest::qWaitForWindowExposed(v->window.get())) return nullptr;
+            v->window->requestActivate();
+            if (!QTest::qWaitForWindowActive(v->window.get())) return nullptr;
+            v->root = v->window->rootObject();
+        } else {
+            v->top = std::make_unique<QWidget>();
+            auto* layout = new QVBoxLayout(v->top.get());
+            v->widget = new QQuickWidget(v->top.get());
+            sandbox::configure(v->widget->engine(), v->dir.path(), path, QString(), label);
+            v->widget->setResizeMode(QQuickWidget::SizeRootObjectToView);
+            v->widget->setSource(url);
+            layout->addWidget(v->widget);
+            v->top->resize(300, 200);
+            v->top->show();
+            if (!QTest::qWaitForWindowExposed(v->top.get())) return nullptr;
+            v->top->activateWindow();
+            if (!QTest::qWaitForWindowActive(v->top.get())) return nullptr;
+            v->widget->setFocus();
+            v->root = v->widget->rootObject();
+        }
+        if (!v->root) return nullptr;
+        if (auto* input = v->root->findChild<QQuickItem*>(QStringLiteral("input"))) input->forceActiveFocus();
+        return v;
+    }
+
+    // The embedder's prompt: a password field, OK and Cancel, trusted.
+    static QDialog* makePrompt(QWidget* parent)
+    {
+        auto* dialog = new QDialog(parent);
+        dialog->setWindowTitle(QStringLiteral("Unlock"));
+        auto* layout = new QVBoxLayout(dialog);
+        auto* field = new QLineEdit(dialog);
+        field->setEchoMode(QLineEdit::Password);
+        auto* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+        box->button(QDialogButtonBox::Ok)->setDefault(true);
+        connect(box, &QDialogButtonBox::accepted, dialog, &QDialog::accept);
+        connect(box, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+        layout->addWidget(field);
+        layout->addWidget(box);
+        trustDialog(dialog);
+        return dialog;
+    }
+
+    // Opens `dialog` window-modal on `main` and gives its field the focus.
+    static QLineEdit* openOn(QDialog* dialog)
+    {
+        dialog->setWindowModality(Qt::WindowModal);
+        dialog->open();
+        if (!QTest::qWaitForWindowExposed(dialog)) return nullptr;
+        dialog->activateWindow();
+        if (!QTest::qWaitForWindowActive(dialog)) return nullptr;
+        auto* field = dialog->findChild<QLineEdit*>();
+        if (field) field->setFocus();
+        return field;
+    }
+
+    static void typeInto(QWindow* window, const QString& letters)
+    {
+        for (const QChar c : letters)
+            QTest::sendKeyEvent(QTest::Click, window, Qt::Key(Qt::Key_A + (c.unicode() - u'a')), QString(c), Qt::NoModifier);
+    }
+
+    // The guard's lines while `body` runs.
+    static QStringList logOf(const std::function<void()>& body, const QString& containing)
+    {
+        static QStringList said;
+        static QString wanted;
+        static QtMessageHandler previous = nullptr;
+        said.clear();
+        wanted = containing;
+        previous = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& ctx, const QString& msg) {
+            if (msg.contains(wanted)) said << msg;
+            if (previous) previous(type, ctx, msg);
+        });
+        const auto unhook = qScopeGuard([] { qInstallMessageHandler(previous); });
+        body();
+        return said;
+    }
+
+    // A view with a text field, its keys counted.
+    static QByteArray typingView()
+    {
+        return "import QtQuick\n"
+               "Item { id: root; width: 300; height: 200\n"
+               "  property string opened: ''\n"
+               "  property string typed: input.text\n"
+               "  TextInput { id: input; objectName: 'input'; width: 200; height: 30; focus: true\n"
+               "    Keys.onPressed: (e) => { root.opened += 'key;'; e.accepted = false } }\n"
+               "  function go() { root.Window.window.requestActivate() } }\n";
+    }
+
+    QWidget* m_main = nullptr;  // the embedder's main window, the prompts' parent
+
+private slots:
+    void initTestCase()
+    {
+        qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
+        m_main = new QWidget;
+        m_main->resize(200, 200);
+        m_main->show();
+        QVERIFY(QTest::qWaitForWindowExposed(m_main));
+    }
+    void cleanupTestCase() { delete m_main; }
+    void cleanup()
+    {
+        setActivationGuardOffForTesting(false);
+        QVERIFY2(!anyTrustedDialogOpen(), "a row left a trusted dialog open");
+    }
+
+    void trustDialogIsOnce()
+    {
+        std::unique_ptr<QDialog> dialog(makePrompt(m_main));
+        QObject* helper = dialog->findChild<QObject*>(QLatin1String(kTrustedDialogHelper), Qt::FindDirectChildrenOnly);
+        QVERIFY(helper);
+        QCOMPARE(trustDialog(dialog.get()), helper);
+        QCOMPARE(dialog->findChildren<QObject*>(QLatin1String(kTrustedDialogHelper)).size(), 1);
+    }
+
+    // While a trusted dialog is open, keys that still reach a view are dropped: here typed straight into
+    // the view's window, as in the moment before the guard gives the focus back (form A), or into
+    // another window of the embedder's that holds a view, which the person clicked (form B).
+    void aViewTakesNoKeyWhileATrustedDialogIsOpen_data()
+    {
+        QTest::addColumn<int>("form");
+        QTest::addColumn<bool>("guarded");
+        QTest::newRow("its own window") << int(Form::OwnWindow) << true;
+        QTest::newRow("control: its own window") << int(Form::OwnWindow) << false;
+        QTest::newRow("a QQuickWidget in another window") << int(Form::Widget) << true;
+        QTest::newRow("control: a QQuickWidget in another window") << int(Form::Widget) << false;
+    }
+    void aViewTakesNoKeyWhileATrustedDialogIsOpen()
+    {
+        QFETCH(int, form);
+        QFETCH(bool, guarded);
+        setActivationGuardOffForTesting(!guarded);
+        auto v = show(Form(form), typingView());
+        QVERIFY(v);
+        std::unique_ptr<QDialog> dialog(makePrompt(m_main));
+        QLineEdit* field = openOn(dialog.get());
+        QVERIFY(field);
+        QVERIFY(anyTrustedDialogOpen());
+
+        if (Form(form) == Form::OwnWindow) {
+            // The view's window takes the focus (as a click would; the guard's own refusal is the next
+            // row's), and keys come before the guard gives it back.
+            v->window->setFlag(Qt::WindowDoesNotAcceptFocus, false);
+            v->window->requestActivate();
+            QWindowSystemInterface::flushWindowSystemEvents();
+            QCOMPARE(QGuiApplication::focusWindow(), v->window.get());
+            typeInto(v->window.get(), QStringLiteral("abc"));
+        } else {
+            v->top->activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(v->top.get()));
+            typeInto(v->top->windowHandle(), QStringLiteral("abc"));  // to its focus widget, the view
+        }
+        QCoreApplication::processEvents();
+        qWarning().noquote() << "view typed" << v->typed() << "keys" << v->opened() << "| field" << field->text().size();
+        dialog->reject();
+        if (!guarded) {
+            QVERIFY2(v->typed() == QLatin1String("abc"), "the control's view took no key, so the check proves nothing");
+            return;
+        }
+        QVERIFY2(v->typed().isEmpty() && v->opened().isEmpty(),
+                 qPrintable(QStringLiteral("SANDBOX BREACH: a view took keys while a trusted dialog was open: ")
+                            + v->typed() + QLatin1Char(' ') + v->opened()));
+    }
+
+    // A view's window takes no focus while a trusted dialog is open: Qt refuses its requestActivate()
+    // (Qt::WindowDoesNotAcceptFocus), and if the view clears that flag first, the guard gives the focus
+    // back to the dialog, so what the person types goes there. With a second view window too, which
+    // was not the active one.
+    void aViewWindowCannotTakeTheFocus_data()
+    {
+        QTest::addColumn<bool>("clearsTheFlag");
+        QTest::addColumn<bool>("second");  // the view that asks is a second view window
+        QTest::addColumn<bool>("guarded");
+        for (const bool clears : {false, true}) {
+            for (const bool second : {false, true}) {
+                const char* how = clears ? "clears the flag, then requestActivate()" : "requestActivate()";
+                const char* which = second ? "a second view window" : "the view window";
+                QTest::addRow("%s %s", which, how) << clears << second << true;
+                QTest::addRow("control: %s %s", which, how) << clears << second << false;
+            }
+        }
+    }
+    void aViewWindowCannotTakeTheFocus()
+    {
+        QFETCH(bool, clearsTheFlag);
+        QFETCH(bool, second);
+        QFETCH(bool, guarded);
+        setActivationGuardOffForTesting(!guarded);
+        QByteArray qml = typingView();
+        if (clearsTheFlag)
+            qml.replace("function go() { root.Window.window.requestActivate() }",
+                        "function go() { root.Window.window.flags = root.Window.window.flags & ~Qt.WindowDoesNotAcceptFocus;\n"
+                        "    root.Window.window.requestActivate() }");
+        auto first = show(Form::OwnWindow, qml, QStringLiteral("first"));
+        QVERIFY(first);
+        std::unique_ptr<View> other;
+        if (second) {
+            other = show(Form::OwnWindow, qml, QStringLiteral("second"));
+            QVERIFY(other);
+        }
+        View* asking = second ? other.get() : first.get();
+        std::unique_ptr<QDialog> dialog(makePrompt(m_main));
+        QLineEdit* field = openOn(dialog.get());
+        QVERIFY(field);
+
+        QMetaObject::invokeMethod(asking->root, "go");
+        QTest::qWait(200);
+        QWindow* focus = QGuiApplication::focusWindow();
+        QVERIFY(focus);
+        typeInto(focus, QStringLiteral("abc"));
+        QCoreApplication::processEvents();
+        const bool viewHadIt = focus == asking->window.get();
+        qWarning().noquote() << "focus on" << (viewHadIt ? "the view" : focus == dialog->windowHandle() ? "the dialog" : "another window")
+                             << "| field" << field->text() << "| view typed" << asking->typed();
+        const QString fieldText = field->text();
+        dialog->reject();
+        if (!guarded) {
+            QVERIFY2(viewHadIt && asking->typed() == QLatin1String("abc"),
+                     "the control's view did not take the focus, so the check proves nothing");
+            return;
+        }
+        QVERIFY2(!viewHadIt && asking->typed().isEmpty(), "SANDBOX BREACH: a view window took the focus from a trusted dialog");
+        QCOMPARE(focus, dialog->windowHandle());
+        QCOMPARE(fieldText, QStringLiteral("abc"));
+    }
+
+    // A view window that keeps taking the focus is hidden until the last trusted dialog closes, and
+    // says so once; it cannot show itself meanwhile. Then it is shown again.
+    void aViewWindowThatKeepsTakingTheFocusIsHidden_data()
+    {
+        QTest::addColumn<bool>("guarded");
+        QTest::newRow("guarded") << true;
+        QTest::newRow("control") << false;
+    }
+    void aViewWindowThatKeepsTakingTheFocusIsHidden()
+    {
+        QFETCH(bool, guarded);
+        setActivationGuardOffForTesting(!guarded);
+        const QByteArray qml = "import QtQuick\n"
+                               "Item { id: root; width: 300; height: 200\n"
+                               "  property string opened: ''\n"
+                               "  Timer { id: t; interval: 20; repeat: true; onTriggered: {\n"
+                               "    root.Window.window.flags = root.Window.window.flags & ~Qt.WindowDoesNotAcceptFocus;\n"
+                               "    root.Window.window.show(); root.Window.window.requestActivate() } }\n"
+                               "  function go() { t.start() }\n"
+                               "  function stop() { t.stop() } }\n";
+        auto v = show(Form::OwnWindow, qml, QStringLiteral("insistent"));
+        QVERIFY(v);
+        std::unique_ptr<QDialog> dialog(makePrompt(m_main));
+        QVERIFY(openOn(dialog.get()));
+        bool hiddenWhileOpen = false;
+        const QStringList said = logOf(
+            [&] {
+                QMetaObject::invokeMethod(v->root, "go");
+                QTest::qWait(1500);
+                hiddenWhileOpen = !v->window->isVisible() || !v->window->handle();
+            },
+            QStringLiteral("Hid the window of"));
+        QMetaObject::invokeMethod(v->root, "stop");
+        dialog->reject();
+        QCoreApplication::processEvents();
+        qWarning().noquote() << "hidden while open" << hiddenWhileOpen << "| said" << said;
+        if (!guarded) {
+            QVERIFY2(!hiddenWhileOpen && said.isEmpty(), "the control hid the window, so the check proves nothing");
+            return;
+        }
+        QVERIFY2(hiddenWhileOpen, "a view window kept taking the focus and was not hidden");
+        QCOMPARE(said.size(), 1);
+        QVERIFY2(said.first().contains(QLatin1String("the view \"insistent\"")), qPrintable(said.first()));
+        QTRY_VERIFY(v->window->isVisible());  // shown again once the dialog closed
+    }
+
+    // While a trusted dialog is open every named view window has Qt::WindowDoesNotAcceptFocus, one
+    // named meanwhile too; after, each is as it was.
+    void viewWindowsAcceptNoFocusOnlyWhileADialogIsOpen()
+    {
+        auto plain = show(Form::OwnWindow, typingView(), QStringLiteral("plain"));
+        auto already = show(Form::OwnWindow, typingView(), QStringLiteral("already"));
+        QVERIFY(plain && already);
+        already->window->setFlag(Qt::WindowDoesNotAcceptFocus, true);
+        std::unique_ptr<QDialog> dialog(makePrompt(m_main));
+        QVERIFY(openOn(dialog.get()));
+        QVERIFY(plain->window->flags() & Qt::WindowDoesNotAcceptFocus);
+        auto later = show(Form::OwnWindow, typingView(), QStringLiteral("later"));
+        QVERIFY(later);
+        QVERIFY(later->window->flags() & Qt::WindowDoesNotAcceptFocus);
+        dialog->reject();
+        QVERIFY(!anyTrustedDialogOpen());
+        QVERIFY(!(plain->window->flags() & Qt::WindowDoesNotAcceptFocus));
+        QVERIFY(!(later->window->flags() & Qt::WindowDoesNotAcceptFocus));
+        QVERIFY(already->window->flags() & Qt::WindowDoesNotAcceptFocus);  // the host's own choice stays
+    }
+
+    // A dialog destroyed while it is shown ends the guard as closing it does.
+    void aDialogDestroyedWhileShownEndsTheGuard()
+    {
+        auto v = show(Form::OwnWindow, typingView());
+        QVERIFY(v);
+        QPointer<QDialog> dialog = makePrompt(m_main);
+        QVERIFY(openOn(dialog));
+        QVERIFY(anyTrustedDialogOpen());
+        QVERIFY(QGuiApplication::inputMethod()->signalsBlocked());
+        delete dialog.data();
+        QVERIFY(!anyTrustedDialogOpen());
+        QVERIFY(!QGuiApplication::inputMethod()->signalsBlocked());
+        QVERIFY(!(v->window->flags() & Qt::WindowDoesNotAcceptFocus));
+    }
+
+    // A view sees no caret of a secret field while a password is typed [Fable's item 5 plan review
+    // §3.2]: Qt.inputMethod and the InputMethod singleton describe the program's focused field, so
+    // without the fix the view saw the caret move with every letter (the length, deletions, timing).
+    void aViewSeesNoCaretOfASecretField_data()
+    {
+        QTest::addColumn<bool>("guarded");
+        QTest::newRow("guarded") << true;
+        QTest::newRow("control") << false;
+    }
+    void aViewSeesNoCaretOfASecretField()
+    {
+        QFETCH(bool, guarded);
+        setActivationGuardOffForTesting(!guarded);
+        const QByteArray qml = "import QtQuick\n"
+                               "Item { id: root; width: 300; height: 200\n"
+                               "  property string opened: ''\n"
+                               "  property int signals: 0\n"
+                               "  Connections { target: Qt.inputMethod\n"
+                               "    function onCursorRectangleChanged() { root.signals += 1 }\n"
+                               "    function onAnchorRectangleChanged() { root.signals += 1 } }\n"
+                               "  Connections { target: InputMethod\n"
+                               "    function onCursorRectangleChanged() { root.signals += 1 }\n"
+                               "    function onAnchorRectangleChanged() { root.signals += 1 } }\n"
+                               "  function sample() { return String(Qt.inputMethod.cursorRectangle) + ' '\n"
+                               "    + String(Qt.inputMethod.anchorRectangle) + ' ' + String(InputMethod.cursorRectangle) } }\n";
+        auto v = show(Form::OwnWindow, qml);
+        QVERIFY(v);
+        std::unique_ptr<QDialog> dialog(makePrompt(m_main));
+        QLineEdit* field = openOn(dialog.get());
+        QVERIFY(field);
+        v->root->setProperty("signals", 0);
+        QStringList samples;
+        const auto sample = [&] {
+            QVariant out;
+            QMetaObject::invokeMethod(v->root, "sample", Q_RETURN_ARG(QVariant, out));
+            samples << out.toString();
+        };
+        sample();
+        for (const QChar c : QStringLiteral("abcdefgh")) {
+            QTest::sendKeyEvent(QTest::Click, field, Qt::Key(Qt::Key_A + (c.unicode() - u'a')), QString(c), Qt::NoModifier);
+            sample();
+        }
+        QTest::sendKeyEvent(QTest::Click, field, Qt::Key_Backspace, QString(), Qt::NoModifier);
+        sample();
+        const int signalCount = v->root->property("signals").toInt();
+        samples.removeDuplicates();
+        qWarning().noquote() << "signals" << signalCount << "| distinct samples" << samples.size() << samples.first();
+        QCOMPARE(field->text(), QStringLiteral("abcdefg"));
+        dialog->reject();
+        if (!guarded) {
+            QVERIFY2(signalCount > 0 && samples.size() > 1, "the control's view saw no caret, so the check proves nothing");
+            return;
+        }
+        QCOMPARE(signalCount, 0);
+        QCOMPARE(samples.size(), 1);
+    }
+};
+
+QTEST_MAIN(TrustedDialogTest)
+#include "tst_trusted_dialog.moc"

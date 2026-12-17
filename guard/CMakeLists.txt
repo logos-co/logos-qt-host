@@ -25,7 +25,7 @@ if(NOT EXISTS "${LCN_QML_IMPORTS_DIR}/logos/qt/view/qml_imports.hpp")
   message(FATAL_ERROR "LCN_QML_IMPORTS_DIR must name logos-view-module-runtime's qt-sdk/include folder")
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network Qml Quick GuiPrivate QmlPrivate)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network Qml Quick GuiPrivate QmlPrivate QuickPrivate QuickTemplates2Private QuickWidgets)
 if(NOT Qt6_VERSION VERSION_EQUAL LCN_QT_VERSION)
   message(FATAL_ERROR "lcn_qt_guard uses Qt's private API and builds only against Qt ${LCN_QT_VERSION}, "
                       "not ${Qt6_VERSION}")
@@ -47,9 +47,11 @@ add_library(lcn_qt_guard STATIC
   src/RestrictedUrlInterceptor.cpp
   src/SandboxImages.cpp
   src/SandboxLogging.cpp
+  src/TrustedDialog.cpp
   src/ViewConsoleFrames.cpp
   src/ViewLog.cpp
-  src/ViewResources.cpp)
+  src/ViewResources.cpp
+  src/ViewWindows.cpp)
 add_library(LcnQt::guard ALIAS lcn_qt_guard)
 target_include_directories(lcn_qt_guard PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -60,6 +62,9 @@ target_link_libraries(lcn_qt_guard
 if(NOT WIN32)
   target_link_libraries(lcn_qt_guard PRIVATE ${CMAKE_DL_LIBS})
 endif()
+# Qt Quick Templates' popup window, to tell Qt's own text-editing menu from a view's window [G1167];
+# QQuickWidget, a view's first receiver of a key in an embedder's window [G1166].
+target_link_libraries(lcn_qt_guard PRIVATE Qt6::QuickPrivate Qt6::QuickTemplates2Private Qt6::QuickWidgets)
 target_compile_options(lcn_qt_guard PRIVATE ${LCN_CXX_WARNINGS})
 set_target_properties(lcn_qt_guard PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

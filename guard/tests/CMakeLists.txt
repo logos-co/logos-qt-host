@@ -1,4 +1,4 @@
-find_package(Qt6 REQUIRED COMPONENTS Test)
+find_package(Qt6 REQUIRED COMPONENTS Test QuickWidgets)
 
 # The header-only target needs none of the library's code [G1162]: a module that links only it and Qt,
 # with an undefined symbol an error (ld64's default for a bundle; --no-undefined elsewhere).
@@ -21,3 +21,14 @@ add_test(NAME view_resources COMMAND tst_view_resources)
 
 # The sandbox regression test, from the port.
 add_subdirectory(sandbox)
+
+# The trusted-dialog helper and the activation guard [G1166].
+lcn_guard_test(tst_trusted_dialog)
+target_link_libraries(tst_trusted_dialog PRIVATE Qt6::QuickWidgets)
+add_test(NAME trusted_dialog COMMAND tst_trusted_dialog)
+
+# The window guard and the trusted dialog's claim, from the port's view_windows_test (plan §9.8).
+find_package(Qt6 REQUIRED COMPONENTS QuickPrivate QuickTemplates2Private)
+lcn_guard_test(tst_view_windows)
+target_link_libraries(tst_view_windows PRIVATE Qt6::QuickWidgets Qt6::QuickPrivate Qt6::QuickTemplates2Private)
+add_test(NAME view_windows COMMAND tst_view_windows)

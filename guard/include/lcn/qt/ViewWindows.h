@@ -69,6 +69,19 @@ inline void refuseNativeMenus()
 inline constexpr char kViewFolderProperty[] = "lcnViewFolder";
 inline constexpr char kViewLabelProperty[] = "lcnViewLabel";
 
+namespace detail {
+// The windows the hosts name, for the whole process (WindowGuard::allow): view windows, which the
+// activation guard keeps from taking the focus while a trusted dialog is open (TrustedDialog.h).
+void nameViewWindow(QWindow* window);
+bool isNamedViewWindow(const QWindow* window);
+QList<QWindow*> namedViewWindows();
+// Qt's own text-editing menu of a view's text field (a Controls style's TextEditingContextMenu, a
+// Popup.Window everywhere but Wayland since Qt 6.11) [Fable's item 5 plan review §6].
+bool isQtTextEditingMenu(QQuickWindow* window);
+// Called by nameViewWindow (TrustedDialog.cpp).
+void viewWindowNamed(QWindow* window);
+}  // namespace detail
+
 inline void nameViewEngine(QQmlEngine* engine, const QString& folder, const QString& label)
 {
     if (!engine) return;
@@ -89,6 +102,7 @@ public:
     {
         if (!window || m_allowed.contains(window)) return;
         m_allowed.insert(window);
+        detail::nameViewWindow(window);
         connect(window, &QObject::destroyed, this, [this, window] { m_allowed.remove(window); });
     }
 
@@ -100,7 +114,11 @@ public:
         if (e->type() != QEvent::Show) return false;
         auto* window = qobject_cast<QQuickWindow*>(obj);
         if (!window || m_allowed.contains(window)) return false;
-        logOnce(window);  // first: once destroyed, a popup's window no longer holds its items
+        // First: once destroyed, a popup's window no longer holds its items.
+        if (detail::isQtTextEditingMenu(window))
+            logTextMenuOnce();
+        else
+            logOnce(window);
         {
             // No handler of the view's runs inside a refusal: hiding it would show it again, and a
             // modality it sets back would block the shell.
@@ -113,6 +131,21 @@ public:
     }
 
 private:
+    // Qt's own menu of a view's text field is refused like any window, but it is not the view's
+    // attempt: one line per process, at debug level [G1167]. A view can open that menu itself (popup()
+    // on its field's ContextMenu.menu), or make one in a context at the URL of one of Qt's Controls
+    // files (the URL it gives Qt.createQmlObject); it gains only the quieter line, as the window is
+    // refused all the same.
+    void logTextMenuOnce()
+    {
+        static bool logged = false;
+        if (logged) return;
+        logged = true;
+        qCDebug(lcLcnSandbox).noquote()
+            << QStringLiteral("Refused Qt's own text-editing menu of a view's text field: a window of its own. "
+                              "In a view, cut, copy and paste are typed (once per process)");
+    }
+
     // One line per view, not per refusal: a view that keeps showing its windows says so once, by its
     // engine, as long as the engine lives. It names the view as the host named its engine. The title and
     // the class name are the view's own text (Qt makes a QML type's class name from the file name in the

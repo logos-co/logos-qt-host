@@ -1740,7 +1740,8 @@ private slots:
     // had no QQmlEngine, so QV4Include skipped the fetch and read a reply it never made (QV4Include::
     // finished(), a null pointer), and a view could end the process it runs in. At Qt 6.12.1 [G1165] the
     // include asks the view engine's network manager, the sandbox's deny-all one refuses it, and the
-    // include answers with a network error (status 2) having run nothing; the process goes on. Each
+    // include has run nothing; the process goes on. Its status is a network error (2), or still loading
+    // (1) when the refusal lands after Qt.include returns: both were seen on the Mac. Each
     // run is a child process (this binary, --worker-include), sandboxed as a host runs a view. Control:
     // the same worker's include of a script inside the view's folder answers.
     void aWorkersIncludeOfAnAddressIsRefused()
@@ -1781,7 +1782,7 @@ private slots:
         QVERIFY2(addressEnd == QLatin1String("exit 0")
                      && address.contains(QStringLiteral("Blocked network GET \"http://127.0.0.1:%1/filereach-worker-include")
                                              .arg(listener.port()))
-                     && address.contains(QLatin1String("ANSWER status=2 NAME=undefined")),
+                     && address.contains(QRegularExpression(QStringLiteral("ANSWER status=[12] NAME=undefined"))),
                  qPrintable(QStringLiteral("a worker's Qt.include of an address is no longer refused by the network "
                                            "manager with a network error (a Qt change; at 6.10.2 it ended the "
                                            "process): judge what it reaches now. ") + addressEnd + QLatin1Char('\n')
