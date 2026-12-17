@@ -350,6 +350,11 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     refused). The view log tells the embedder's lines by the module that holds a line's category name, and a name
     on the heap is in no module: with Basecamp's names set, its own lines were read as a view's or as "other".
     Found when the port's view-log test ran with Basecamp's names (G1164).
+  - **The refusal on an engine takes the name from its caller, with no default** (Q1's leftovers plan §3 and
+    Fable's review of it): `refuseHandingModules()` and `RefusedModulesInterceptor` have no "this program", so
+    a call that names no program does not compile. `installCombinedShortcutMatcher()` passes `embedderNames()`'s
+    display name: it needs the library's code and freezes the names, so it comes after `setEmbedderNames()`. A
+    module on `LcnQt::guard_headers` passes its own name, since `embedderNames()` is compiled code.
 - **Status:** built; `tst_view_log` runs with Basecamp's names, so every line it expects is the port's.
 
 ### G1162: `LcnQt::guard_headers`, header-only
@@ -397,7 +402,9 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     the text and loads nothing. Two older ones had no row and now do (Fable's addendum to the plan review, 1):
     `Component.setData(data, baseUrl)` compiles QML text as if it were a file there, and the interceptor refuses
     the type beside a base outside the view's folder; `Component.loadUrl` of a file outside is refused (each
-    control makes the type). `TextSelection.document`, new, is the text's own `textDocument`, whose writes are
+    control makes the type). Sandboxed, each refusal must be the component's own error, and the same two calls
+    inside the view's folder must make their type (Fable's review of Q1's leftovers plan, §2), so a refusal
+    outside cannot be a probe that makes nothing. `TextSelection.document`, new, is the text's own `textDocument`, whose writes are
     the known limit: a row checks it is no other object.
   - **JS globals and `Qt`:** only `Qt.escapeHtml` is new, and the `URL` and `URLSearchParams` prototypes now have
     members; nothing loads. Types written in QML and singletons: the text-editing menu and its actions (G1167),

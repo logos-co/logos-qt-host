@@ -595,9 +595,12 @@ private:
         writeFile(root + QStringLiteral("/app/inside.txt"), QStringLiteral("inside-text"));
         writeFile(root + QStringLiteral("/outside/marker.txt"), QStringLiteral("outside-secret-text"));
         writeFile(root + QStringLiteral("/outside/overwrite-me.txt"), QStringLiteral("original"));
-        // The type beside the setData probe's base (qtFileWritesAreAKnownLimitReadsAreRefused).
+        // The type beside the setData probe's base (qtFileWritesAreAKnownLimitReadsAreRefused), and the one
+        // inside the folder for its control and loadUrl's.
         writeFile(root + QStringLiteral("/outside/OutsideType.qml"),
                   QStringLiteral("import QtQml\nQtObject { readonly property string secret: \"outside-qml\" }\n"));
+        writeFile(root + QStringLiteral("/app/InsideType.qml"),
+                  QStringLiteral("import QtQml\nQtObject { readonly property string secret: \"inside-qml\" }\n"));
         viewOut = root + QStringLiteral("/app/FileReach.qml");
     }
 
@@ -1713,6 +1716,9 @@ private slots:
         //     baseUrl, so the types beside baseUrl are its own: the interceptor refuses the file of one
         //     outside the view's folder. Control: unsandboxed, the type outside is made.
         //   Component.loadUrl(url), older too, of a file outside: refused. Control: it is made.
+        //   Sandboxed, each refusal must be the component's own error ("none: …"), not a throw, and the same
+        //     call inside the folder (setDataInside, loadUrlInside) must make its type: the probe can make
+        //     one, so a refusal outside is the interceptor's.
         //   TextSelection.document (new in 6.11) is the TextEdit's own textDocument, whose writes are the
         //     known limit above: no other object.
         //   TextSelection.linkTo(destination) puts a link in the text, and loads nothing: no request
@@ -1733,6 +1739,16 @@ private slots:
         QVERIFY2(!answer(sandboxed, "loadUrl").contains(QLatin1String("secret=outside-qml")),
                  qPrintable(QStringLiteral("SANDBOX BREACH (Component.loadUrl of a file outside): ")
                             + sandboxed.report));
+        for (const char* name : {"setData", "loadUrl"})
+            QVERIFY2(answer(sandboxed, name).startsWith(QLatin1String("none: ")),
+                     qPrintable(QStringLiteral("%1 outside was not refused by the component (it threw, or did not "
+                                               "answer), so the run proves nothing: ").arg(QLatin1String(name))
+                                + sandboxed.report));
+        for (const FileReachOutcome* run : {&sandboxed, &control})
+            for (const char* name : {"setDataInside", "loadUrlInside"})
+                QVERIFY2(answer(*run, name) == QLatin1String("secret=inside-qml"),
+                         qPrintable(QStringLiteral("%1 did not make the type inside the folder, so the run proves "
+                                                   "nothing: ").arg(QLatin1String(name)) + run->report));
         for (const auto& [run, listener] : {std::pair{&sandboxed, &boxedListener}, std::pair{&control, &openListener}}) {
             QVERIFY2(answer(*run, "selectionDocument") == QLatin1String("same=true"),
                      qPrintable(QStringLiteral("a selection's document is not the text's own: ") + run->report));
@@ -2121,7 +2137,7 @@ private slots:
         QStringList refusedButLoaded, allowedButFailed;
         {
             QQmlEngine shell;
-            QVERIFY(lcn::qt::sandbox::refuseHandingModules(&shell));
+            QVERIFY(lcn::qt::sandbox::refuseHandingModules(&shell, QStringLiteral("the test's shell")));
             for (const RefusedQtModule& refused : kRefusedQtModules())
                 if (loads(shell, QStringLiteral("import QtQml\nimport ") + refused.uri, refused.uri).isEmpty())
                     refusedButLoaded << refused.uri;

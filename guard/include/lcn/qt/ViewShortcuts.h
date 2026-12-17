@@ -23,7 +23,12 @@
 // Private API, tied to the Qt version: the two functions below are exported by Qt Quick but declared in
 // no header (Templates declares them the same way). Checked on Qt 6.10.2 by view_windows_test, and on
 // 6.12.1 by Fable; check again at each Qt move.
+//
+// installCombinedShortcutMatcher() names the embedder in its engine's refusal (Embedder.h), so it needs
+// the library's code (LcnQt::guard), and it reads the names, which freezes them: call it after
+// lcn::qt::setEmbedderNames(), as the README's order has it.
 
+#include <lcn/qt/Embedder.h>
 #include <lcn/qt/RefusedModulesInterceptor.h>
 
 #include <QQmlComponent>
@@ -60,7 +65,7 @@ inline bool installCombinedShortcutMatcher()
     if (before == &detail::bothShortcutMatchersAgree) return true;
     {
         QQmlEngine engine;
-        refuseHandingModules(&engine);
+        refuseHandingModules(&engine, ::lcn::qt::embedderNames().displayName);
         QQmlComponent component(&engine);
         component.setData("import QtQml\nimport QtQuick.Templates\nQtObject {}\n",
             QUrl(QStringLiteral("qrc:/lcn/shortcut-matcher.qml")));

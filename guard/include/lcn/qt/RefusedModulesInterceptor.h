@@ -31,9 +31,9 @@ class RefusedModulesInterceptor final : public QQmlAbstractUrlInterceptor {
 public:
     // `refusedDirs`: canonical folder -> the module's URI.
     // `embedder`: the program's name in the log line (Embedder.h's displayName; this header is used
-    // without the library's code, so it is passed here).
-    explicit RefusedModulesInterceptor(
-        QHash<QString, QString> refusedDirs, QString embedder = QStringLiteral("this program"))
+    // without the library's code, so it is passed here). No default: a caller that does not name the
+    // program does not compile, so no line says "this program" in a program that has named itself.
+    explicit RefusedModulesInterceptor(QHash<QString, QString> refusedDirs, QString embedder)
         : m_refusedDirs(std::move(refusedDirs)),
           m_embedder(std::move(embedder))
     {
@@ -92,10 +92,11 @@ public:
 };
 }  // namespace detail
 
-// Puts the refusal on `engine`. Call it before the engine loads anything. Returns the interceptor
-// (owned by the engine's lifetime), or nullptr for no engine.
-inline RefusedModulesInterceptor* refuseHandingModules(
-    QQmlEngine* engine, const QString& embedder = QStringLiteral("this program"))
+// Puts the refusal on `engine`. Call it before the engine loads anything. `embedder` names the program in
+// the refusal's line: Embedder.h's displayName where the library's code is linked, or the caller's own
+// name in a module on LcnQt::guard_headers. Returns the interceptor (owned by the engine's lifetime), or
+// nullptr for no engine.
+inline RefusedModulesInterceptor* refuseHandingModules(QQmlEngine* engine, const QString& embedder)
 {
     if (!engine) return nullptr;
     auto* interceptor = new RefusedModulesInterceptor(

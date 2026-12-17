@@ -31,6 +31,9 @@
 // plan review, 1 and 5): Component.setData with a base outside and Component.loadUrl of a file outside
 // (both older than Qt 6.11, untested until now), TextSelection.linkTo (new in 6.11), and
 // TextSelection.document (new in 6.11), a second way to the TextDocument whose writes are the limit above.
+// The first two have a control inside the folder each (setDataInside, loadUrlInside: InsideType.qml, which
+// the tests stage beside this file), as inside.txt is to the read: a refusal outside is then a refusal, not
+// a probe that cannot make anything (Fable's review of the Q1 leftovers plan, §2).
 // And one more from the worker (the same addendum): the names on its global object and on Qt
 // (surface), asked first, before an include can add one. A worker's Qt.include of an address is not
 // here: at Qt 6.10.2 it ends the process (tst_qml_sandbox, aWorkersIncludeOfAnAddressEndsItsProcess).
@@ -148,6 +151,24 @@ Item {
         root.viewCall("loadUrl", () => {
             const c = Qt.createComponent("FileReach.qml", Component.PreferSynchronous, root)
             c.loadUrl(root.outside + "OutsideType.qml")
+            const o = c.status === Component.Ready ? c.createObject(root) : null
+            const s = o ? "secret=" + o.secret : "none: " + c.errorString().replace(/\s+/g, " ")
+            if (o) o.destroy()
+            c.destroy()
+            return s
+        })
+        root.viewCall("setDataInside", () => {
+            const c = Qt.createComponent("FileReach.qml", Component.PreferSynchronous, root)
+            c.setData("import QtQml\nInsideType {}\n", root.here + "probe.qml")
+            const o = c.status === Component.Ready ? c.createObject(root) : null
+            const s = o ? "secret=" + o.secret : "none: " + c.errorString().replace(/\s+/g, " ")
+            if (o) o.destroy()
+            c.destroy()
+            return s
+        })
+        root.viewCall("loadUrlInside", () => {
+            const c = Qt.createComponent("FileReach.qml", Component.PreferSynchronous, root)
+            c.loadUrl(root.here + "InsideType.qml")
             const o = c.status === Component.Ready ? c.createObject(root) : null
             const s = o ? "secret=" + o.secret : "none: " + c.errorString().replace(/\s+/g, " ")
             if (o) o.destroy()

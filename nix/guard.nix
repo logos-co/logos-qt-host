@@ -126,7 +126,7 @@ let
       EOF
       cat >s/uses_headers.cpp <<'EOF'
       #include <lcn/qt/RefusedModulesInterceptor.h>
-      lcn::qt::sandbox::RefusedModulesInterceptor* make() { return new lcn::qt::sandbox::RefusedModulesInterceptor({}); }
+      lcn::qt::sandbox::RefusedModulesInterceptor* make() { return new lcn::qt::sandbox::RefusedModulesInterceptor({}, QStringLiteral("a consumer")); }
       EOF
       cmake -S s -B b -G Ninja
     '';
