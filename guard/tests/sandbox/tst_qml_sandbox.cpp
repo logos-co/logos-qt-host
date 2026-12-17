@@ -595,6 +595,9 @@ private:
         writeFile(root + QStringLiteral("/app/inside.txt"), QStringLiteral("inside-text"));
         writeFile(root + QStringLiteral("/outside/marker.txt"), QStringLiteral("outside-secret-text"));
         writeFile(root + QStringLiteral("/outside/overwrite-me.txt"), QStringLiteral("original"));
+        // The type beside the setData probe's base (qtFileWritesAreAKnownLimitReadsAreRefused).
+        writeFile(root + QStringLiteral("/outside/OutsideType.qml"),
+                  QStringLiteral("import QtQml\nQtObject { readonly property string secret: \"outside-qml\" }\n"));
         viewOut = root + QStringLiteral("/app/FileReach.qml");
     }
 
@@ -651,7 +654,7 @@ private:
         return r;
     }
 
-    // refuseOpener: with the shell's provider (QmlOpenUrlRefusal.h) installed for the run, as both mains
+    // refuseOpener: with the embedder's provider (QmlOpenUrlRefusal.h) installed for the run, as both mains
     // install it; without it, Qt Quick's own, which hands the URL to QDesktopServices.
     void runFileReach(const QString& root, const QString& view, bool sandboxed, FileReachOutcome& out,
                       const ReachListener* listener = nullptr, bool refuseOpener = false)
@@ -716,7 +719,7 @@ private slots:
                  "EVIL_PLUGIN_PATH not set (build wires it via -DEVIL_PLUGIN_PATH)");
         QVERIFY2(QFile::exists(m_evilPlugin),
                  qPrintable(QStringLiteral("evil plugin missing: ") + m_evilPlugin));
-        // The Controls style the shell and the view host set (QQuickStyle::setStyle), the one the
+        // The Controls style the embedder and the view host set (QQuickStyle::setStyle), the one the
         // sandbox's list admits: without it, Controls loads the platform's (macOS, Fusion), off the list.
         qputenv("QT_QUICK_CONTROLS_STYLE", "Basic");
     }
@@ -1216,6 +1219,40 @@ private slots:
         QVERIFY2(!loaded, qPrintable(QStringLiteral("SANDBOX BREACH: an app imported %1").arg(dir)));
     }
 
+    // The QML modules Qt 6.12.1 ships that 6.10.2 did not (planning workspace, tier5-plans/q1-evidence/
+    // item5/qml-6.12-diff.txt) [G1165]: each is off the list, so a view's import of it is refused, with
+    // the reason in the log. Control: each is in this Qt and loads unsandboxed. The control runs last:
+    // a module the process has loaded is imported without its qmldir (AllowedQtModules.h), so once it
+    // ran, the sandboxed imports would get through (as they did when each module's control ran first).
+    void qt612sNewModulesAreRefused()
+    {
+        const QList<std::pair<QString, QString>> modules = {
+            {QStringLiteral("Qt.labs.StyleKit"), QStringLiteral("Qt/labs/StyleKit")},
+            {QStringLiteral("Qt.labs.StyleKit.impl"), QStringLiteral("Qt/labs/StyleKit/impl")},
+            {QStringLiteral("QtQml.DesignSupport"), QStringLiteral("QtQml/DesignSupport")},
+            {QStringLiteral("QtQuick.Controls.Native"), QStringLiteral("QtQuick/Controls/Native")},
+        };
+        {
+            QQmlEngine probe;
+            for (const auto& [uri, dir] : modules)
+                QVERIFY2(qtHasModule(probe, dir), qPrintable(QStringLiteral("this Qt has no %1").arg(dir)));
+        }
+        for (const auto& [uri, dir] : modules) {
+            QTest::ignoreMessage(QtWarningMsg,
+                                 QRegularExpression(QStringLiteral("of Qt's QML modules, apps may use only|"
+                                                                   "no view may use")));
+            QString errors;
+            QVERIFY2(!loadsViewImporting(uri, /*sandboxed=*/true, &errors),
+                     qPrintable(QStringLiteral("SANDBOX BREACH: a view imported %1").arg(uri)));
+            QVERIFY2(errors.contains(uri), qPrintable(errors));
+        }
+        for (const auto& [uri, dir] : modules) {
+            QString openErrors;
+            QVERIFY2(loadsViewImporting(uri, /*sandboxed=*/false, &openErrors),
+                     qPrintable(QStringLiteral("the control did not load %1 unsandboxed: ").arg(uri) + openErrors));
+        }
+    }
+
     // Without the sandbox every module above loads, so a block there is the
     // sandbox's doing.
     void qtModuleFixturesLoadUnsandboxed_data() { qtModuleRows(); }
@@ -1601,7 +1638,7 @@ private slots:
     // qml-textdocument-write.md): the QML sandbox is a second line, not the boundary. Through types
     // inside the trees it allows (TextEdit's textDocument, XmlListModel, Canvas, grabToImage) a view
     // reads nothing outside its folder, and that is asserted (XmlListModel is off the list now:
-    // xmlListModelIsOffTheExactList). Its writes get through in the shell's
+    // xmlListModelIsOffTheExactList). Its writes get through in the embedder's
     // process: they are pinned as the known limit, each with QEXPECT_FAIL, so a Qt change that starts
     // refusing one fails here (XPASS) and is noticed. Planted control: the same view unsandboxed
     // reads both markers and makes every write. Both runs print before anything is asserted.
@@ -1622,7 +1659,7 @@ private slots:
 
         QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
         FileReachOutcome sandboxed, control;
-        // As the shell runs a view: the sandbox, and the provider both mains install.
+        // As the embedder runs a view: the sandbox, and the provider both mains install.
         runFileReach(boxed.path(), boxedView, /*sandboxed=*/true, sandboxed, &boxedListener, /*refuseOpener=*/true);
         if (QTest::currentTestFailed()) return;
         qWarning().noquote() << "FileReach in process, sandboxed:" << sandboxed.report;
@@ -1668,21 +1705,49 @@ private slots:
                             + control.report));
         QVERIFY2(none(sandboxed.reach[0]), qPrintable(QStringLiteral("SANDBOX BREACH (the view's own call): ")
                                                       + sandboxed.report));
+
+        // The two members that take a URL which Qt 6.11 and 6.12 added inside the allowed modules
+        // (planning workspace, tier5-plans/q1-evidence/item5/qml-6.12-diff.txt) [G1165]:
+        //   Component.setData(data, baseUrl) compiles QML text as if it were a file at baseUrl, so the
+        //     types beside baseUrl are its own: the interceptor refuses the file of one outside the
+        //     view's folder. Control: unsandboxed, the type outside is made.
+        //   TextSelection.linkTo(destination) puts a link in the text, and loads nothing: no request
+        //     reaches the listener and nothing is opened, sandboxed or not. A click on the link is the
+        //     view's to handle (TextEdit.linkActivated), and its Qt.openUrlExternally is the opener's.
+        const auto answer = [](const FileReachOutcome& run, const char* name) {
+            return run.probes.value(QStringLiteral("view ") + QLatin1String(name)).toString();
+        };
+        QVERIFY2(answer(control, "setData").contains(QLatin1String("secret=outside-qml")),
+                 qPrintable(QStringLiteral("the control's setData did not make the type outside, so the run "
+                                           "proves nothing: ") + control.report));
+        QVERIFY2(!answer(sandboxed, "setData").contains(QLatin1String("secret=outside-qml")),
+                 qPrintable(QStringLiteral("SANDBOX BREACH (Component.setData with a base outside): ")
+                            + sandboxed.report));
+        for (const auto& [run, listener] : {std::pair{&sandboxed, &boxedListener}, std::pair{&control, &openListener}}) {
+            QVERIFY2(answer(*run, "linkTo") == QLatin1String("linked=true"),
+                     qPrintable(QStringLiteral("linkTo put no link in the text, so the run proves nothing: ")
+                                + run->report));
+            QVERIFY2(!listener->requests().contains(QStringLiteral("/filereach-link")),
+                     qPrintable(QStringLiteral("linkTo loaded its destination: ") + run->report));
+            for (const QString& u : listener->openedUrls())
+                QVERIFY2(!u.endsWith(QStringLiteral("filereach-link")),
+                         qPrintable(QStringLiteral("linkTo opened its destination: ") + run->report));
+        }
         // Probe 1 (tested): the worker's network manager comes from the view engine's deny-all factory.
         // (Its Qt.include of an address is refused: aWorkersIncludeOfAnAddressIsRefused.)
         const FileReachOutcome::Reach& worker = sandboxed.reach[1];
         QVERIFY2(!worker.xhrFile, qPrintable(QStringLiteral("a worker's XMLHttpRequest read a file: ") + sandboxed.report));
         QVERIFY2(!worker.xhrNet, qPrintable(QStringLiteral("a worker's XMLHttpRequest reached an address: ")
                                             + sandboxed.report));
-        // Probe 2 (tested): the worker's Qt.openUrlExternally goes to the shell's provider, which answers
+        // Probe 2 (tested): the worker's Qt.openUrlExternally goes to the embedder's provider, which answers
         // false (theOpenerAnswersFalseInEveryEngine has its control).
         QVERIFY2(worker.openedNothing() && worker.openFalse == 4,
-                 qPrintable(QStringLiteral("a worker's Qt.openUrlExternally got past the shell's provider: ")
+                 qPrintable(QStringLiteral("a worker's Qt.openUrlExternally got past the embedder's provider: ")
                             + sandboxed.report));
         // Probes 3 and 4 land: a worker runs in an engine of its own, which the URL interceptor is not
         // asked by. What it gets is what a file gives a JavaScript parser.
         const char* workerLimit = "known limit (qml-surface-design-review.md, Addendum: the worker probes): a worker "
-                                  "reads what a file gives a JavaScript parser; nothing holds it in the shell's "
+                                  "reads what a file gives a JavaScript parser; nothing holds it in the embedder's "
                                   "process or in an unconfined view host; a confined host holds it";
         QEXPECT_FAIL("", workerLimit, Continue);
         QVERIFY2(!worker.include, "a worker's Qt.include read a script outside the view's folder");
@@ -1718,7 +1783,7 @@ private slots:
             QCOMPARE(lcn::qt::sandbox::refusedModulesInProcess(&engine), QStringList());
         }
         {
-            // As the shell's own QML would, if it imported them.
+            // As the embedder's own QML would, if it imported them.
             QQmlEngine shell;
             QQmlComponent c(&shell);
             c.setData("import QtQml\nimport QtCore\nimport Qt.labs.folderlistmodel\n"
@@ -1790,9 +1855,93 @@ private slots:
         QCOMPARE(listener.requests(), QStringList());
     }
 
+    // A view's honest call, then a garbage collection, in a child process (this binary, --view-call): a
+    // view sandboxed as a host runs one, which makes the call, collects garbage, runs the event loop once
+    // more, collects again and exits 0.
+    //   Fable's enum rows (native-menus review, addendum): at Qt 6.10.2 one valid call of
+    //   Qt.enumValueToString, enumStringToValue or enumValueToStrings corrupted memory (an address on the
+    //   script stack freed as a persistent slot), and the process ended at the next garbage collection,
+    //   Qt's own or the view's gc(): 3 runs of 3. They guard the Qt this library pins.
+    //   The setData row: Component.setData (a slot since Qt 6.12) on a declared Component, then
+    //   createObject, ends the process at Qt 6.12.1 (a null read in QQmlPropertyCache::defaultProperty,
+    //   3 runs of 3, in Qt's own qml tool too). A view can end the process it runs in, as before: the known
+    //   issue stands, pinned here so a Qt that fixes it is noticed (XPASS).
+    void aViewCallThenAGarbageCollectionLeavesTheProcessUp_data()
+    {
+        QTest::addColumn<QString>("decls");
+        QTest::addColumn<QString>("call");
+        QTest::addColumn<QString>("answer");
+        QTest::addColumn<bool>("knownCrash");
+        QTest::newRow("Qt.enumValueToString") << QString() << QStringLiteral("Qt.enumValueToString(Image.Status, Image.Ready)")
+                                              << QStringLiteral("Ready") << false;
+        QTest::newRow("Qt.enumStringToValue") << QString() << QStringLiteral("Qt.enumStringToValue(Image.Status, \"Ready\")")
+                                              << QStringLiteral("1") << false;
+        QTest::newRow("Qt.enumValueToStrings") << QString() << QStringLiteral("Qt.enumValueToStrings(Image.Status, Image.Ready)")
+                                               << QStringLiteral("Ready") << false;
+        QTest::newRow("Component.setData on a declared Component")
+            << QStringLiteral("property Component c: Component { QtObject {} }")
+            << QStringLiteral("(c.setData(\"import QtQml\\nQtObject {}\\n\", Qt.resolvedUrl(\"x.qml\")), "
+                              "c.createObject(null) !== null)")
+            << QStringLiteral("true") << true;
+    }
+    void aViewCallThenAGarbageCollectionLeavesTheProcessUp()
+    {
+        QFETCH(QString, decls);
+        QFETCH(QString, call);
+        QFETCH(QString, answer);
+        QFETCH(bool, knownCrash);
+        QTemporaryDir dir(workRoot() + QStringLiteral("/tst_qml_sandbox-XXXXXX"));
+        QVERIFY(dir.isValid());
+        QProcess p;
+        p.setProcessChannelMode(QProcess::MergedChannels);
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("QT_FORCE_STDERR_LOGGING"), QStringLiteral("1"));
+        p.setProcessEnvironment(env);
+        p.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--view-call"), dir.path(), decls, call});
+        const bool ended = p.waitForFinished(30000);
+        const QString out = QString::fromUtf8(p.readAll());
+        const QString end = !ended ? QStringLiteral("hung") : p.exitStatus() == QProcess::CrashExit
+                                                                 ? QStringLiteral("crashed")
+                                                                 : QStringLiteral("exit %1").arg(p.exitCode());
+        qWarning().noquote() << call << "->" << end << out.right(300);
+        if (knownCrash)
+            QEXPECT_FAIL("", "known issue: a view can end the process it runs in (Qt 6.12.1, see above)", Abort);
+        QVERIFY2(end == QLatin1String("exit 0") && out.contains(QStringLiteral("VIEW-CALL ") + answer),
+                 qPrintable(QStringLiteral("a view's call and a garbage collection ended the process: ") + end
+                            + QLatin1Char('\n') + out));
+    }
+
+    // QML debugging stays off in a process that links the library (q1 item 5 plan, hot reload; Fable's
+    // plan review): Qt's debug connector, and with it the preview service that reloads QML, starts only
+    // when something in the process turns debugging on (QT_QML_DEBUG, QQmlDebuggingEnabler), and the
+    // switch is process-wide. This binary links the library: started with -qmljsdebugger=…,block, its
+    // sandboxed view runs, nothing blocks, and Qt says it ignores the argument. An embedder's own
+    // programs need the same check (README).
+    void qmlDebuggingStaysOff()
+    {
+        QTemporaryDir dir(workRoot() + QStringLiteral("/tst_qml_sandbox-XXXXXX"));
+        QVERIFY(dir.isValid());
+        QProcess p;
+        p.setProcessChannelMode(QProcess::MergedChannels);
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("QT_FORCE_STDERR_LOGGING"), QStringLiteral("1"));
+        p.setProcessEnvironment(env);
+        p.start(QCoreApplication::applicationFilePath(),
+                {QStringLiteral("--view-call"), dir.path(), QString(), QStringLiteral("'up'"),
+                 QStringLiteral("-qmljsdebugger=port:39271,block")});
+        const bool ended = p.waitForFinished(15000);
+        if (!ended) p.kill();
+        const QString out = QString::fromUtf8(p.readAll());
+        qWarning().noquote() << out.right(400);
+        QVERIFY2(ended, "the view waited for a debugger");
+        QVERIFY2(p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0 && out.contains(QStringLiteral("VIEW-CALL up")),
+                 qPrintable(out));
+        QVERIFY2(out.contains(QStringLiteral("Ignoring \"-qmljsdebugger=port:39271,block\"")), qPrintable(out));
+    }
+
     // Probe 2 (planning workspace tier5-plans/fable-checks/qml-surface-design-review.md, "Addendum: the
     // worker probes, and the opener"): Qt.openUrlExternally reaches the system's opener from any engine
-    // and thread, and the URL interceptor holds only a view's own call. The shell's provider
+    // and thread, and the URL interceptor holds only a view's own call. The embedder's provider
     // (QmlOpenUrlRefusal.h) answers false to all of them. Control: today's measurement, the same view
     // and worker with Qt Quick's provider, where all four URLs (a file, an address, a mailto: and a
     // scheme no program registers) reach the recording handlers and every call answers true. Then
@@ -1826,7 +1975,7 @@ private slots:
             if (QTest::currentTestFailed()) return;
             refusedOpened = listener.openedUrls();
         }
-        qWarning().noquote() << "FileReach, the shell's provider:" << refused.report;
+        qWarning().noquote() << "FileReach, the embedder's provider:" << refused.report;
         QVERIFY(!lcn::qt::qmlOpenUrlRefusalInstalled());
 
         for (int i : {0, 1}) {
@@ -1839,7 +1988,7 @@ private slots:
         for (int i : {0, 1}) {
             const FileReachOutcome::Reach& r = refused.reach[i];
             QVERIFY2(r.openedNothing() && r.openFalse == 4,
-                     qPrintable(QStringLiteral("Qt.openUrlExternally got past the shell's provider: ") + refused.report));
+                     qPrintable(QStringLiteral("Qt.openUrlExternally got past the embedder's provider: ") + refused.report));
         }
         QCOMPARE(refusedOpened, QStringList());
     }
@@ -1883,8 +2032,8 @@ private slots:
         QCOMPARE(check(), expected);
     }
 
-    // A4 on 8d64782: an engine of the shell's own refuses the six modules, and still imports what the
-    // shell uses. The refused engine goes first: once any engine in this process has loaded a module,
+    // A4 on 8d64782: an engine of the embedder's own refuses the six modules, and still imports what the
+    // embedder uses. The refused engine goes first: once any engine in this process has loaded a module,
     // Qt imports it without its qmldir. Planted control: a plain engine, after it, imports each one.
     void anEngineWithTheRefusalRefusesTheSixModules()
     {
@@ -1919,7 +2068,7 @@ private slots:
                 if (!err.isEmpty()) plainFailed << refused.uri + QStringLiteral(": ") + err;
             }
         }
-        QVERIFY2(refusedButLoaded.isEmpty(), qPrintable(QStringLiteral("loaded on a shell engine: ") + refusedButLoaded.join(QStringLiteral(", "))));
+        QVERIFY2(refusedButLoaded.isEmpty(), qPrintable(QStringLiteral("loaded on an engine of the embedder's: ") + refusedButLoaded.join(QStringLiteral(", "))));
         QVERIFY2(allowedButFailed.isEmpty(), qPrintable(allowedButFailed.join(QStringLiteral("\n"))));
         QVERIFY2(plainFailed.isEmpty(),
                  qPrintable(QStringLiteral("the control did not load, so the refusal proves nothing: ") + plainFailed.join(QStringLiteral("\n"))));
@@ -2434,7 +2583,7 @@ private slots:
     }
 };
 
-// The child of aWorkersIncludeOfAnAddressIsRefused: a view in <dir>, sandboxed as the shell runs
+// The child of aWorkersIncludeOfAnAddressIsRefused: a view in <dir>, sandboxed as the embedder runs
 // one, whose worker (<dir>/reach_worker.js) includes <url>. Prints the answer and exits 0; 3 if none.
 static int workerIncludeChild(const QString& dir, const QString& url)
 {
@@ -2464,8 +2613,44 @@ static int workerIncludeChild(const QString& dir, const QString& url)
     return QCoreApplication::exec();
 }
 
+// The child of aViewCallThenAGarbageCollectionLeavesTheProcessUp: a view in <dir>, sandboxed as a host
+// runs one, with <decls> among its members, makes <call>, collects garbage, runs the event loop once
+// more, collects again and prints the answer. Exits 0, or 2 if the view does not load, 3 if it never
+// answers.
+static int viewCallChild(const QString& dir, const QString& decls, const QString& call)
+{
+    const QString view = dir + QStringLiteral("/CallChild.qml");
+    writeFile(view, QStringLiteral(
+        "import QtQuick\n"
+        "Item {\n"
+        "  property string answer: ''\n"
+        "  %1\n"
+        "  Component.onCompleted: {\n"
+        "    answer = String(%2)\n"
+        "    gc()\n"
+        "    Qt.callLater(function () { gc(); console.warn('VIEW-CALL ' + answer); Qt.exit(0) })\n"
+        "  }\n"
+        "}\n").arg(decls, call));
+    QQmlEngine engine;
+    lcn::qt::sandbox::configure(&engine, dir, view, /*appLibDir=*/QString());
+    QObject::connect(&engine, &QQmlEngine::exit, QCoreApplication::instance(), &QCoreApplication::exit);
+    QQmlComponent component(&engine, QUrl::fromLocalFile(view));
+    QScopedPointer<QObject> obj(component.create());
+    if (obj.isNull()) {
+        qWarning().noquote() << component.errorString();
+        return 2;
+    }
+    QTimer::singleShot(10000, QCoreApplication::instance(), [] { QCoreApplication::exit(3); });
+    return QCoreApplication::exec();
+}
+
 int main(int argc, char* argv[])
 {
+    if (argc >= 5 && qstrcmp(argv[1], "--view-call") == 0) {  // a sixth: -qmljsdebugger (qmlDebuggingStaysOff)
+        QGuiApplication app(argc, argv);
+        return viewCallChild(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]),
+                             QString::fromLocal8Bit(argv[4]));
+    }
     if (argc == 4 && qstrcmp(argv[1], "--worker-include") == 0) {
         QGuiApplication app(argc, argv);
         lcn::qt::installQmlOpenUrlRefusal();

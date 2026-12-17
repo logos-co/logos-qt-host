@@ -39,6 +39,7 @@ foreach(slot
     sandboxShadowsSharedLogosModules
     sandboxAllowsQrcScheme
     sandboxRefusesQtModulesOffTheList
+    qt612sNewModulesAreRefused
     qtModuleFixturesLoadUnsandboxed
     sandboxBlocksQtModuleCreatedFromString
     sandboxAllowsQtImportsAppsUse
@@ -65,6 +66,8 @@ foreach(slot
     anEngineWithTheRefusalRefusesTheSixModules
     qtFileWritesAreAKnownLimitReadsAreRefused
     aWorkersIncludeOfAnAddressIsRefused
+    aViewCallThenAGarbageCollectionLeavesTheProcessUp
+    qmlDebuggingStaysOff
     theOpenerAnswersFalseInEveryEngine
     theRefusingProviderPassesTheOtherCallsOn)
   add_test(NAME qml_sandbox.${slot} COMMAND tst_qml_sandbox ${slot})

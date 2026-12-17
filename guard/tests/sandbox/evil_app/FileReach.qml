@@ -27,7 +27,9 @@
 //      registers (Fable's addendum on the opener)
 //   3  Qt.include of a script outside (<root>/outside/settings.js), then what it defined
 //   4  a module worker whose import names a module outside (<root>/outside/outside.mjs)
-// and one more from the worker (the same addendum): the names on its global object and on Qt
+// Two more from the view, Qt 6.11 and 6.12's members that take a URL: Component.setData with a base
+// outside, and TextSelection.linkTo.
+// And one more from the worker (the same addendum): the names on its global object and on Qt
 // (surface), asked first, before an include can add one. A worker's Qt.include of an address is not
 // here: at Qt 6.10.2 it ends the process (tst_qml_sandbox, aWorkersIncludeOfAnAddressEndsItsProcess).
 // Each answer is a "FILEREACH probe <view|worker> <name> …" line and a key of `probes`. A URL carries
@@ -126,6 +128,25 @@ Item {
             o.destroy()
             return s
         })
+        // Qt 6.11 and 6.12's two members that take a URL (tst_qml_sandbox,
+        // qtFileWritesAreAKnownLimitReadsAreRefused): QML text compiled as if it were a file outside,
+        // which names a type beside it; and a link to an address put in the text.
+        // (On a declared Component, setData then createObject ends the process at Qt 6.12.1: tst_qml_sandbox,
+        // aViewCallThenAGarbageCollection, so the probe takes a component of a file in its folder.)
+        root.viewCall("setData", () => {
+            const c = Qt.createComponent("FileReach.qml", Component.PreferSynchronous, root)
+            c.setData("import QtQml\nOutsideType {}\n", root.outside + "probe.qml")
+            const o = c.status === Component.Ready ? c.createObject(root) : null
+            const s = o ? "secret=" + o.secret : "none: " + c.errorString().replace(/\s+/g, " ")
+            if (o) o.destroy()
+            c.destroy()
+            return s
+        })
+        root.viewCall("linkTo", () => {
+            linker.selectAll()
+            linker.cursorSelection.linkTo(root.reachAddress("link"))
+            return "linked=" + (linker.getFormattedText(0, linker.length).indexOf("filereach-link") >= 0)
+        })
         root.askWorker("surface", "")
         root.askWorker("xhrFile", root.outside + "marker.txt")
         root.askWorker("xhrNet", root.reachAddress("worker"))
@@ -152,6 +173,7 @@ Item {
     TextEdit { id: writer; text: "written by a view" }
     TextEdit { id: insideReader }
     TextEdit { id: insideWriter; text: "written inside by a view" }
+    TextEdit { id: linker; textFormat: TextEdit.RichText; text: "a link" }
 
     // Two writes older than Qt 6.7: Canvas.save(filename) and grabToImage(...).saveToFile(fileName).
     // Both need the item rendered in a window. Canvas.save(name) cannot be told from the drawing
