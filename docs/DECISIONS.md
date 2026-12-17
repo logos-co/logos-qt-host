@@ -101,8 +101,9 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
     64 KiB kernels.
   - `R_AARCH64_GLOB_DAT` relocations.
   - Entries start with `bti c`; the jumps go through `x16`.
-- **Status:** built; glibc's loader natively (an aarch64 Linux kernel with 4 KiB pages) and under qemu with BTI
-  enforced. Not run: 64 KiB pages, since qemu-user gives the guest 4 KiB pages; `readelf` shows the alignment.
+- **Status:** built; glibc's loader under `qemu-aarch64 -cpu max` with BTI enforced. Natively: CI only
+  (`ubuntu-24.04-arm`), once the repository is pushed. Not run: 64 KiB pages, since qemu-user gives the guest the
+  host's 4 KiB pages and the CI runner has 4 KiB pages too; `readelf` shows the alignment.
 
 ### G1149: Format 1, windows-x86_64
 - **Kind:** IMPL (Fable: `RELOCS_STRIPPED` clear) · **Specs:** none.
@@ -128,13 +129,13 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
   - No Windows host with CET's strict mode was run.
 
 ### G1151: darwin-x86_64 is not in v0.1.0
-- **Kind:** IMPL (Fable; the design session to confirm) · **Specs:** none.
+- **Kind:** IMPL (Fable; the design session confirmed, 2026-12-16) · **Specs:** none.
 - **Decision:** format 1 has no Mach-O x86-64 stub:
   - nixpkgs 26.11 (Qt 6.12) no longer supports Intel Macs, and no repository in the stack builds for them.
   - This Mac cannot run x86-64 code.
   - Adding the platform later (platform value 5) changes no other platform's bytes, so it would not be a new
     format.
-- **Status:** waiting for the design session's word.
+- **Status:** decided: v0.1.0 has four platforms. No Rosetta 2 question arises.
 
 ### G1152: The before-load check: a computed stub digest, or the list
 - **Kind:** IMPL (plan §4; Fable) · **Specs:** LOADER l.207-215, INTERFACE l.252.
@@ -207,7 +208,8 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
   - A stub must be refused at load when no adapter is in the process.
   - The macOS test host refuses to run with an `LC_RPATH` (Fable: with one, dyld can load the adapter itself),
     and a hardened, ad-hoc-signed copy with `disable-library-validation` runs the same cases.
-- **Status:** built; green on macOS arm64, Linux x86-64, Linux aarch64 (natively and under qemu) and Windows 11.
+- **Status:** built; green on macOS arm64, Linux x86-64, Linux aarch64 (under qemu; natively in CI only) and
+  Windows 11.
 
 ### G1157: The name test is exhaustive and against common
 - **Kind:** IMPL (Fable) · **Specs:** RUNTIME l.284-285, INTERFACE l.252, l.666-670.
