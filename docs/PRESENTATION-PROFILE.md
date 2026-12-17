@@ -253,17 +253,23 @@ with a message, so authors learn early. It is not the guard: a view built otherw
 
 Rules for an embedder that shows dialogs a view must not touch (approvals, installs, secret prompts):
 - **Every key typed into the dialog stays there.** Three rules together [IMPL; design note O15; Fable's tests,
-  2026-12-16, offscreen, Qt 6.10.2 and 6.12.1, `basecamp-stack-review.md` §1]:
+  2026-12-16, off screen, Qt 6.10.2 and 6.12.1, `basecamp-stack-review.md` §1 and §6; not checked on a real window
+  system]:
   1. **A trusted dialog is the embedder's own, never in a view's window.** With Qt it is a Widgets dialog of the
      embedder, parented to the embedder's window and window-modal (a sheet on macOS). No trusted dialog is QML in a
-     window that shows views: there a view's shortcuts take Return, Esc and plain letters from it under any matcher.
-     The view cannot confirm anything that way, but it can block the keyboard.
-  2. **Every Qt host installs the combined shortcut matcher before it loads a view.** A QML `Shortcut` matches only if
-     Qt Quick's own context matcher and QtQuick.Templates' matcher both agree. The host keeps Qt Quick's matcher
-     (`qt_quick_shortcut_context_matcher()`, read in `main()` before any QML), keeps Templates' once QtQuick.Templates
-     has loaded, and sets their conjunction with `qt_quick_set_shortcut_context_matcher` before the first view. Both
-     functions are exported by Qt Quick, though no header declares them. A startup check refuses to load a view
-     without it.
+     window that shows views: there a view's shortcuts take Return, Esc and plain letters from it under any matcher,
+     the one in rule 2 included. The view cannot confirm anything that way, but it can block the keyboard.
+  2. **Every Qt host installs the combined shortcut matcher before it loads a view.** A QML `Shortcut`, of
+     either context, matches only if Qt Quick's own context matcher and QtQuick.Templates' matcher both match it as a
+     window shortcut, whatever context it declares:
+     `quick(o, Qt::WindowShortcut) && templates(o, Qt::WindowShortcut)`. A view's `Qt.ApplicationShortcut` then
+     works like an ordinary one: only while the view's window has the focus.
+     - **The order.** The host reads Qt Quick's matcher (`qt_quick_shortcut_context_matcher()`) in `main()` before
+       any QML, loads QtQuick.Templates itself, reads Templates' matcher, and sets the rule with
+       `qt_quick_set_shortcut_context_matcher` before the first view. The first load of QtQuick.Templates replaces
+       whatever matcher is installed, so if a view loaded it later the rule would be undone. Both functions are
+       exported by Qt Quick, though no header declares them. A startup check refuses to load a view without the rule
+       in place.
      - Qt Quick's matcher alone lets a view's `Shortcut` with `context: Qt.ApplicationShortcut` take Return and Esc
        from a modal dialog of the embedder, and the characters typed with a modifier go to the view and are missing
        from the field. Qt's widget shortcuts check for a modal dialog; QML's do not.
@@ -271,15 +277,26 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        view's window `isActive()` (`qquickshortcutcontext.cpp` l.104), and `QWindow::isActive()` is also true when
        the focus is in a transient child (`qwindow.cpp` l.1343-1362), which a dialog parented to the embedder's
        window is.
-     - Accepting every `QEvent::ShortcutOverride` in the dialog, the rule before this one, stops both, but costs the
-       application's menu keys (Cmd+Q, Cmd+M) and the mnemonics. The combined matcher keeps the dialog's own
-       shortcuts and leaves the view's working while no dialog is open.
-  3. **A test in the shared form (form B)** opens a trusted dialog of the embedder over a view whose `Shortcut`s use
-     both contexts, `Qt.ApplicationShortcut` and the default `Qt.WindowShortcut`, for Return, Esc, a key typed with a
-     modifier and plain letters. While the dialog is open none of them reaches the view: every key goes to the
-     dialog. With no dialog open, the view's shortcuts work. Qt Quick's matcher alone is the control for the
-     `Qt.ApplicationShortcut` rows, Templates' alone for the `Qt.WindowShortcut` rows. Fable's tests did not cover
-     the embedder's menu keys and mnemonics under the combined matcher, so the test adds a row for each [IMPL].
+     - Both matchers asked about the shortcut's own context (the first fix, `basecamp-stack-review.md` §1) is safe
+       only for a view in a `QQuickWidget`. For an application shortcut Templates asks only whether the view's
+       window is visible. A `QQuickWidget`'s window never is, so there the view's application shortcuts never work,
+       with or without a dialog. Any other view window is (a `QQuickView` in a window container or as its own
+       window), and there an application shortcut still takes Esc, Ctrl+Q and the dialog's mnemonic.
+     - Accepting every `QEvent::ShortcutOverride` in the dialog, the rule before these, stops both contexts but
+       costs the application's menu keys (Cmd+Q, Cmd+M) and the mnemonics.
+  3. **A test in the shared form (form B)**, for each kind of view window the host uses, opens a window-modal
+     trusted dialog of the embedder over a view whose `Shortcut`s use both contexts, `Qt.ApplicationShortcut` and the
+     default `Qt.WindowShortcut`, for Return, Esc, a key typed with a modifier and a plain letter:
+     - **With the dialog open,** none of them reaches the view; every key goes to the dialog. The plain-letter row
+       puts the focus on a button of the dialog: a text field claims a plain letter first under every matcher, so
+       with the focus there the row would pass without the rule. The dialog's own mnemonic works.
+     - **With no dialog open,** the view's shortcuts of both contexts work while the view's window has the focus.
+     - **The controls** show that each row can fail: in a `QQuickWidget`, Qt Quick's matcher alone for the
+       application rows and Templates' alone for the window rows; in a `QQuickView` window, the first fix for the
+       application rows.
+     - **The embedder's menu keys** behave as with no view at all. A menu key of the embedder's main window does
+       nothing while a window-modal dialog of that window is open, which is Qt's own rule for widgets. Cmd+Q and
+       Cmd+M in the native macOS menu are not yet tested: they need a real window system [IMPL].
 - **A secret is typed into a control whose buffer can be erased.** `QLineEdit` keeps typed characters in its undo
   history, and its `clear()` records them there again.
 - The dialog shows authenticated identifiers apart from caller- and publisher-supplied text [SPEC BCP l.386].
