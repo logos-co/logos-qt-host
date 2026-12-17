@@ -14,8 +14,8 @@
 # each written stub's digest with b3sum's.
 set -eu
 
-# The platforms whose stubs a release freezes. windows-x86_64 waits until Smart App Control is
-# answered (G1155): nothing loads a Windows stub yet, and adding a platform later changes no other
+# The platforms whose stubs a release freezes. windows-x86_64 waits until Smart App Control has
+# been tested (G1155): nothing loads a Windows stub yet, and adding a platform later changes no other
 # platform's bytes (docs/STUB-FORMAT.md §6). Adding it here is a reviewed change.
 release_platforms="darwin-arm64 linux-x86_64 linux-aarch64"
 
@@ -76,15 +76,23 @@ check)
   n=$(grep -vc '^#' "$tmp/format1.txt")
   for r in "$vectors"/released/*.txt; do
     [ -e "$r" ] || continue
+    # The format is the file's name: released/format<N>.txt.
+    fmt=$(basename "$r" .txt)
+    fmt=${fmt#format}
+    case $fmt in '' | *[!0-9]*)
+      echo "regen-vectors: $(basename "$r"): a released file is named format<N>.txt" >&2
+      exit 1
+      ;;
+    esac
     # A released vector must still be produced, for every name it lists, byte for byte.
     grep -v '^#' "$r" | while IFS=' ' read -r p m size d; do
       [ -n "$p" ] || continue
-      f=$tmp/released.$p.$m
+      f=$tmp/released.$fmt.$p.$m
       rm -f "$f"
-      "$viewstub" emit --format 1 --platform "$p" "$m" -o "$f"
+      "$viewstub" emit --format "$fmt" --platform "$p" "$m" -o "$f"
       s2=$(wc -c <"$f" | tr -d ' ')
-      d2=$("$viewstub" digest --format 1 --platform "$p" "$m")
-      [ "$s2 $d2" = "$size $d" ] || { echo "regen-vectors: released $p $m changed" >&2; exit 1; }
+      d2=$("$viewstub" digest --format "$fmt" --platform "$p" "$m")
+      [ "$s2 $d2" = "$size $d" ] || { echo "regen-vectors: released format $fmt $p $m changed" >&2; exit 1; }
     done
     echo "released: $(basename "$r") holds"
   done

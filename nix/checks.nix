@@ -109,8 +109,31 @@ in
   '';
 
   # The emitter against tests/vectors/format1.txt and every released file; b3sum on each stub.
+  # Then a release in a scratch copy: windows-x86_64 is left out, the file's name gives the format,
+  # and a misnamed released file or a changed released line is refused.
   vectors = pkgs.runCommand "lcn-qt-host-vectors" { nativeBuildInputs = [ pkgs.b3sum ]; } ''
     B3SUM=b3sum sh ${src}/tools/regen-vectors --root ${src} --check ${viewstub} | tee $out
+    rv() { sh ${src}/tools/regen-vectors --root $r "$@" ${viewstub}; }
+    r=$TMPDIR/rel
+    mkdir -p $r/tests
+    cp -r ${src}/tests/vectors $r/tests/
+    chmod -R u+w $r
+    rel=$r/tests/vectors/released/format1.txt
+    rm -rf $r/tests/vectors/released
+    rv --release >/dev/null
+    if grep -q '^windows-x86_64 ' $rel; then echo "--release froze windows-x86_64"; exit 1; fi
+    want=$(grep -v '^#' ${src}/tests/vectors/format1.txt | grep -vc '^windows-x86_64 ')
+    [ "$(grep -vc '^#' $rel)" = "$want" ] || { echo "--release did not freeze the $want released lines"; exit 1; }
+    rv --check >$TMPDIR/o
+    grep -qx 'released: format1.txt holds' $TMPDIR/o
+    cp $rel $r/tests/vectors/released/v1.txt
+    if rv --check >/dev/null 2>$TMPDIR/e; then echo "a misnamed released file passed"; exit 1; fi
+    grep -q 'named format<N>.txt' $TMPDIR/e
+    rm $r/tests/vectors/released/v1.txt
+    sed -i '2s/ [0-9a-f]*$/ 0000000000000000000000000000000000000000000000000000000000000000/' $rel
+    if rv --check >/dev/null 2>$TMPDIR/e; then echo "a changed released line passed"; exit 1; fi
+    grep -q '^regen-vectors: released format 1 .* changed$' $TMPDIR/e
+    echo "released: $want lines frozen without windows-x86_64; held under the format of the file's name; a misnamed file and a changed line refused" | tee -a $out
   '';
 
   # The check [G1152]: the units (test build); the list's names against common's, through the

@@ -85,18 +85,20 @@ for the names that are still valid: `spike_shell`, `spike_view`, `spike_block` a
 
 | Load command | Contents |
 |---|---|
-| `__TEXT` | vm and file `0..0x4000`, r-x; sections `__text` (40 bytes of code) and `__cstring` (the name) |
-| `__DATA_CONST` | `0x4000..0x8000`, rw-, `SG_READ_ONLY`; section `__got`, 16 bytes, `S_NON_LAZY_SYMBOL_POINTERS`, indirect symbols 3 and 4 |
+| `__TEXT` | vm and file `0..0x4000`, r-x; sections `__text` (40 bytes of code; align 2^2; `S_ATTR_PURE_INSTRUCTIONS \| S_ATTR_SOME_INSTRUCTIONS`) and `__cstring` (the name; align 2^0; `S_CSTRING_LITERALS`) |
+| `__DATA_CONST` | `0x4000..0x8000`, rw-, `SG_READ_ONLY`; section `__got`, 16 bytes, align 2^3, `S_NON_LAZY_SYMBOL_POINTERS`, indirect symbols 3 and 4 (`reserved1` 0) |
 | `__LINKEDIT` | from `0x8000`, r-- |
 | `LC_DYLD_INFO_ONLY` | bind opcodes and the export trie; no rebase, weak or lazy binds |
 | `LC_ID_DYLIB` | `@rpath/lib<module>.view.dylib`, current and compatibility version 1.0.0 |
-| `LC_LOAD_DYLIB` | `@rpath/liblcn_qml_adapter.dylib` (ordinal 1) |
-| `LC_LOAD_DYLIB` | `/usr/lib/libSystem.B.dylib` (ordinal 2) |
+| `LC_LOAD_DYLIB` | `@rpath/liblcn_qml_adapter.dylib` (ordinal 1), current and compatibility version 0 |
+| `LC_LOAD_DYLIB` | `/usr/lib/libSystem.B.dylib` (ordinal 2), current version 1345.0.0, compatibility version 1.0.0 |
 | `LC_SYMTAB` | 5 symbols |
 | `LC_DYSYMTAB` | 3 external defined symbols, 2 undefined ones, 2 indirect symbols |
 | `LC_UUID` | the first 16 bytes of BLAKE3(`"logos.view-stub\0" module "\0" "1\0" "darwin-arm64"`), with RFC 9562 version 8 and variant bits |
 | `LC_BUILD_VERSION` | macOS, minos and sdk 12.0, no tools |
 | `LC_CODE_SIGNATURE` | covers the whole file before the signature |
+
+Each segment's `maxprot` equals its `initprot`. Each of the three dylib commands has timestamp 2.
 
 **Code.** The code starts at the first 16-byte boundary after the load commands, with the name right after it:
 - `name`: `adr x0, name; ret`
@@ -107,12 +109,15 @@ for the names that are still valid: `spike_shell`, `spike_view`, `spike_block` a
 load.
 
 **`__LINKEDIT`**, in this order:
-1. The bind opcodes, padded to 8.
+1. The bind opcodes, padded to 8: dylib ordinal 1, type pointer, segment 1 at offset 0; then for
+   `_lcn_qml_adapter_destroy` and `_lcn_qml_adapter_init` in turn, the symbol (no flags) and a bind; then done.
 2. The export trie: a root with one edge, `_logos_<C>_MODULE_`, to a node with three edges, `destroy`, `init`
    and `name`. Offsets are ULEB128, laid out until they are stable. Padded to 8.
-3. The symbol table: the three exports, then the two imports.
+3. The symbol table: the three exports in the trie's order (`destroy`, `init`, `name`), each `N_SECT | N_EXT`
+   in section 1 with `n_desc` 0; then the two imports, `destroy` then `init`, each `N_UNDF | N_EXT` with
+   `n_desc` naming library ordinal 1.
 4. The indirect symbol table, padded to 8.
-5. The string table: `" \0"`, then the names. Padded to 8.
+5. The string table: `" \0"`, then the names in the symbol table's order. Padded to 8.
 6. The signature, at the next 16-byte boundary.
 
 **The signature** is ad hoc and written by the emitter, so no `codesign` runs at install or load:
@@ -129,22 +134,25 @@ There is no marking for branch-target or pointer authentication, since arm64e is
 
 ## 3. linux-x86_64 and linux-aarch64: ELF (G1147, G1148)
 
-**Header.** An ELF64 little-endian `ET_DYN` with no entry point, for `EM_X86_64` or `EM_AARCH64`. The page `P`
-is 4 KiB on x86-64 and **64 KiB on aarch64**, so code and data never share a page on 16 or 64 KiB kernels.
+**Header.** An ELF64 little-endian `ET_DYN` with no entry point, for `EM_X86_64` or `EM_AARCH64`: OS/ABI 0 (System
+V), ABI version 0, `e_flags` 0, `e_shstrndx` 10. The page `P` is 4 KiB on x86-64 and **64 KiB on aarch64**, so
+code and data never share a page on 16 or 64 KiB kernels.
 
 **File order:**
 1. The ELF header.
 2. Seven program headers.
-3. `.note.gnu.property` (32 bytes).
+3. `.note.gnu.property` (32 bytes): name size 4, descriptor size 16, `NT_GNU_PROPERTY_TYPE_0`, `"GNU\0"`, then
+   one property (the mark of §5, 4 bytes of data) padded to 8.
 4. `.hash` at the next 8-byte boundary.
 5. `.dynsym` (6 symbols).
-6. `.dynstr`.
+6. `.dynstr`: NUL, the stub's soname, `liblcn_qml_adapter.so`, the three exports (`destroy`, `init`, `name`),
+   then the two imports (`destroy`, `init`), each NUL-terminated.
 7. `.rela.dyn` at the next 8-byte boundary.
 8. `.text` (68 bytes) at the next 16-byte boundary.
 9. The name.
 10. `.dynamic` (13 entries) at the next 8-byte boundary.
 11. `.got` (16 bytes).
-12. `.shstrtab`.
+12. `.shstrtab`: NUL, then the section names in section order.
 13. Eleven section headers at the next 8-byte boundary.
 
 Up to and including the name, file offset equals address.
@@ -178,8 +186,11 @@ page, so a shorter one would silently not protect the GOT.
 
 There is no `DT_RUNPATH` and no `DT_RPATH`.
 
-**Symbols.** In order: the null symbol; `…_destroy`, `…_init` and `…_name` (global functions in `.text`); then
-`lcn_qml_adapter_destroy` and `lcn_qml_adapter_init` (global, undefined).
+**Symbols.** In order: the null symbol (all zero); `…_destroy`, `…_init` and `…_name`; then
+`lcn_qml_adapter_destroy` and `lcn_qml_adapter_init`. All five are `STB_GLOBAL`, `STT_FUNC`, `STV_DEFAULT`.
+- The exports are in `.text` (section 6), with the function's address and its size: `name` 12 bytes, `init` and
+  `destroy` 17 bytes on x86-64 and 20 on aarch64.
+- The imports are `SHN_UNDF`, with value and size 0.
 
 **Code.** Offsets within `.text`: `name` at 0, `init` at 16, `destroy` at 48. Padding is `int3` on x86-64 and
 zero on aarch64.
@@ -192,8 +203,24 @@ zero on aarch64.
   - `init`: `bti c; adr x2, name; adrp x16, got1; ldr x16, [x16, #lo12]; br x16`
   - `destroy`: the same with `x1` and `got0`
 
-**Section headers** are kept so that `readelf`, `nm -D` and `objdump -T` work: null, `.note.gnu.property`,
-`.hash`, `.dynsym`, `.dynstr`, `.rela.dyn`, `.text`, `.rodata` (the name), `.dynamic`, `.got`, `.shstrtab`.
+**Section headers** are kept so that `readelf`, `nm -D` and `objdump -T` work. Each has its section's address,
+file offset and exact size; `.shstrtab`, which is not loaded, has address 0, and the null header is all zero:
+
+| # | Name | Type | Flags | Link | Info | Align | Entry size |
+|---|---|---|---|---|---|---|---|
+| 0 | (null) | `SHT_NULL` | | 0 | 0 | 0 | 0 |
+| 1 | `.note.gnu.property` | `SHT_NOTE` | A | 0 | 0 | 8 | 0 |
+| 2 | `.hash` | `SHT_HASH` | A | 3 | 0 | 8 | 4 |
+| 3 | `.dynsym` | `SHT_DYNSYM` | A | 4 | 1 | 8 | 24 |
+| 4 | `.dynstr` | `SHT_STRTAB` | A | 0 | 0 | 1 | 0 |
+| 5 | `.rela.dyn` | `SHT_RELA` | A | 3 | 0 | 8 | 24 |
+| 6 | `.text` | `SHT_PROGBITS` | AX | 0 | 0 | 16 | 0 |
+| 7 | `.rodata` (the name) | `SHT_PROGBITS` | AMS | 0 | 0 | 1 | 1 |
+| 8 | `.dynamic` | `SHT_DYNAMIC` | WA | 4 | 0 | 8 | 16 |
+| 9 | `.got` | `SHT_PROGBITS` | WA | 0 | 0 | 8 | 8 |
+| 10 | `.shstrtab` | `SHT_STRTAB` | | 0 | 0 | 1 | 0 |
+
+The `.rela.dyn` relocations have addend 0 and name symbols 4 and 5.
 
 ## 4. windows-x86_64: PE32+ DLL (G1149)
 
@@ -203,14 +230,21 @@ zero on aarch64.
 - the COFF header: AMD64, 2 sections, timestamp 0, characteristics `EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE | DLL`
   (`RELOCS_STRIPPED` clear);
 - the PE32+ optional header:
+  - linker version 0.0;
+  - size of code 0x200, of initialized data the raw size of `.rdata`, of uninitialized data 0;
+  - **no entry point** (no `DllMain`); base of code 0x1000;
   - image base 0x180000000;
   - section alignment 0x1000, file alignment 0x200;
-  - OS and subsystem version 6.0, subsystem `WINDOWS_GUI`;
-  - **no entry point** (no `DllMain`);
+  - OS and subsystem version 6.0, image version 0.0, `Win32VersionValue` 0, subsystem `WINDOWS_GUI`;
+  - size of image 0x2000 plus `.rdata` rounded up to 0x1000; size of headers 0x200;
   - checksum 0;
   - DLL characteristics `HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT`;
-  - 16 data directories, of which only export, import, debug and IAT are used;
-- the two section headers.
+  - stack reserve 0x100000 and commit 0x1000, heap reserve 0x100000 and commit 0x1000, loader flags 0;
+  - 16 data directories, of which only these are used: export (its size runs from the directory to the end of
+    the last export name), import (40 bytes: the descriptor and the null one), debug (28 bytes, one entry) and
+    IAT (24 bytes);
+- the two section headers. `.text` has virtual size 65 and raw size 0x200; `.rdata` has its exact size as virtual
+  size and that rounded up to 0x200 as raw size. Relocation and line-number fields are 0.
 
 **`.text`**: RVA 0x1000, raw offset 0x200, 65 bytes, `CNT_CODE | MEM_EXECUTE | MEM_READ`.
 - `name` (at 0): `endbr64; lea rax, [rip+name]; ret`
@@ -220,16 +254,17 @@ zero on aarch64.
 
 **`.rdata`**: RVA 0x2000, raw offset 0x400, `CNT_INITIALIZED_DATA | MEM_READ`. In order:
 1. The IAT: 3 slots. Slot 0 is `lcn_qml_adapter_destroy`, slot 1 `lcn_qml_adapter_init`, slot 2 the terminator.
-2. The import directory: one descriptor, then the null one.
+2. The import directory: one descriptor (lookup table, name and IAT; timestamp and forwarder chain 0), then the
+   null one.
 3. The lookup table, the same as the IAT before binding.
 4. The two hint/name entries (hint 0, each at a 2-byte boundary).
 5. `lcn_qml_adapter.dll`.
 6. The module name.
-7. At a 4-byte boundary, the export directory (timestamp 0, base 1, 3 functions, 3 names), its address, name
-   pointer and ordinal tables, the export DLL name `lib<module>.view.dll`, and the three export names, sorted:
+7. At a 4-byte boundary, the export directory (characteristics, timestamp and version 0, base 1, 3 functions,
+   3 names), its address, name pointer and ordinal tables (ordinals 0, 1, 2), the export DLL name `lib<module>.view.dll`, and the three export names, sorted:
    `destroy`, `init`, `name`.
-8. At a 4-byte boundary, the debug directory, with one `IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS` (20) entry, and
-   its 4 bytes of data: `CETCOMPAT`.
+8. At a 4-byte boundary, the debug directory, with one `IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS` (20) entry
+   (characteristics, timestamp and version 0), and its 4 bytes of data: `CETCOMPAT`.
 
 **No base relocations.** All code is RIP-relative and every table holds RVAs, so a stub needs no fix-up when it
 moves. W1 loaded 50 stubs, which share one preferred base, into one process at once on Windows 11. With
@@ -283,10 +318,12 @@ format 2. A host keeps checking format 1 for as long as an installed view uses i
 
 Adding a platform, such as darwin-x86_64 (platform value 5 is kept for it), changes no other platform's bytes,
 so it is not a new format. **windows-x86_64 is not released yet** (`tools/regen-vectors`'s released platforms):
-nothing loads a Windows stub before the kit is published there, and Smart App Control is unanswered (G1155).
+nothing loads a Windows stub before the kit is published there, and Smart App Control has not been tested
+(G1155).
 
 **Tested loaders.** Format 1 is tested with glibc (Linux), dyld (macOS) and Windows' loader. musl is not
-tested: by reading, it would not match the adapter loaded by full path to the stub's `DT_NEEDED` name.
+tested. It is expected, not checked, not to match an adapter loaded by full path to the stub's `DT_NEEDED`
+name.
 
 ## 6.1 Rules for whoever builds with stubs
 

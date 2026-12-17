@@ -52,6 +52,10 @@ set_target_properties(lcn_viewstub PROPERTIES C_VISIBILITY_PRESET hidden POSITIO
 add_executable(lcn-viewstub stub/cli/lcn-viewstub.c)
 target_link_libraries(lcn-viewstub PRIVATE lcn_viewstub lcn_blake3)
 target_compile_options(lcn-viewstub PRIVATE ${LCN_WARNINGS})
+if(MINGW)
+  # wmain: the command reads its arguments, and so its output path, as UTF-16.
+  target_link_options(lcn-viewstub PRIVATE -municode)
+endif()
 
 # The before-load check and the trusted-native list [G1152-G1154]. The shipped library reads the list
 # only from beside the program; the test build adds a path loader and the parser (LCN_STUBCHECK_TESTING).

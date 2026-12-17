@@ -126,4 +126,4 @@ and a loaded list is never written.
 | `sanitizers` | The units, the name tests, the check, malformed lists through the file loader (each must answer, with no sanitizer report) and the loader under ASan and UBSan (Linux x86-64). |
 | `fuzz` | libFuzzer on the parser and the check for 60 seconds (Linux x86-64). |
 | `tidy` | clang-tidy on the library code, as errors (Linux). |
-| W1 bundle | `sc-units`, the check on Windows stubs and `plain.dll`, and the `beside` cases on Windows 11 (`run-w1.ps1`). |
+| W1 bundle | `sc-units`, the check on Windows stubs and `plain.dll`, and the `beside` cases on Windows 11 (`run-w1.ps1`): a missing list, a valid one, CRLF, a folder, a file over 1 MiB, a link in the list's place and a link to nothing (these two only where the run may make a symbolic link, and say so when skipped). |

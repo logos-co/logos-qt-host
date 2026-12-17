@@ -27,9 +27,10 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
   - Each release names the core revision it was built with. `tools/release-info` prints it from `flake.lock`
     (read from data, never typed), and RELEASING.md requires it in the tag message and the CHANGELOG entry.
   - At a release, `tools/regen-vectors --release` adds the vectors to `tests/vectors/released/format1.txt`, a
-    file that is only ever added to. A check holds the emitter to every line in it.
+    file that is only ever added to. A check holds the emitter to every line in it, under the format the file's
+    name gives (`format<N>.txt`).
   - **The released platforms are darwin-arm64, linux-x86_64 and linux-aarch64** (Fable). windows-x86_64 waits
-    until Smart App Control is answered (G1155): a signature would change a stub's bytes and the check would
+    until Smart App Control has been tested (G1155): a signature would change a stub's bytes and the check would
     refuse it, and nothing loads a Windows stub before the kit is published there. Adding it later changes no
     other platform's bytes. Freezing it now would cost a format 2 for Windows if SAC forces a change.
   - The default package holds the libraries, the headers, the command and the licences (BLAKE3's included);
@@ -214,10 +215,20 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
     came one after another over 59 seconds, 1.5 to 5.8 seconds apart, as `stubhost` loaded the stubs in order:
     so a new stub with the mark probably waits about that long at its first load. That is far below the
     Runtime's startup deadline, and still a reason for the installer to write stubs without the mark.
+  - Two later runs loaded the same 50 marked files. Defender uploaded none in the first and 14 in the second
+    (over 58.5 seconds, 1.6 to 11.3 seconds apart). No file was uploaded twice: 35 different files over three
+    runs. So the uploads look like Defender sampling files it does not know, not a cost at every load.
   - Loading stubs leaves the process's and the window's AppUserModelID unset, before and after.
-  - Smart App Control: not run, waiting for the owner. Each app's stub is a new unsigned file, which SAC is
-    expected to block where it is on.
-- **Status:** recorded; the SAC part is open with the owner.
+  - **Smart App Control: not testable on this machine.** With the owner's yes, SAC was switched on for this
+    test only (`VerifiedAndReputablePolicyState` 1, then a restart). Windows put it back to off during the boot:
+    this install's SAC evaluation had ended, and this Windows build does not turn SAC on again after that. So no
+    case ran. Testing it needs a fresh Windows 11 install. The runner and the cases are
+    kept with the W1 evidence for that day: the stubs (seen and never seen), `plain.dll` and the adapter, with and
+    without the mark, loaded by our own programs and by signed hosts (`regsvr32`, PowerShell).
+  - What SAC is expected to do: each app's stub is a new unsigned file, which SAC is expected to block where it
+    is on. If it blocks a stub and an ordinary unsigned library alike, that is a limit of Basecamp on Windows
+    in general, and format 1 does not change (Fable).
+- **Status:** recorded. Smart App Control: not testable here; needs a fresh Windows 11 install.
 
 ### G1156: The loader tests
 - **Kind:** IMPL · **Specs:** none.

@@ -72,6 +72,15 @@ foreach ($m in $names) {
 }
 Copy-Item (Join-Path $root 'plain\plain.dll') $stubs
 Say "wrote $($names.Count) stubs and plain.dll into $stubs"
+# A folder whose name is outside the machine's code page (Greek omega, CJK): the command reads UTF-16.
+$uDir = Join-Path $root ('stubs-' + [string][char]0x03A9 + [char]0x8996)
+Fresh $uDir
+$uf = Join-Path $uDir 'libview_01.view.dll'
+& $vs emit --format 1 --platform windows-x86_64 view_01 -o $uf
+if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $uf) -and
+    (Get-FileHash -LiteralPath $uf).Hash -eq (Get-FileHash (Join-Path $stubs 'libview_01.view.dll')).Hash) {
+  Say 'emit into a folder outside the code page: the same bytes'
+} else { Say 'emit into a folder outside the code page failed'; $fail++ }
 
 # Every vector, every platform: the Windows-built emitter must give the same bytes.
 $vec = Join-Path $root 'vec'
@@ -152,6 +161,19 @@ Remove-Item $l
 [IO.File]::WriteAllBytes($l, [byte[]]::new(1048577))
 $fail += Expect 'beside: over 1 MiB' $sb @() 1 '^error: .*at most'
 Remove-Item $l
+# A symbolic link in the list's place: followed while its target is there, an error once it is gone.
+# Making one needs the right to (an elevated shell, or Developer Mode); without it these two are skipped.
+$target = Join-Path $work 'elsewhere.list'
+ListFile $target @("wallet $z")
+$linked = $false
+try { New-Item -ItemType SymbolicLink -Path $l -Target $target -ErrorAction Stop | Out-Null; $linked = $true }
+catch { Say "[beside: links] skipped: cannot make a symbolic link here ($($_.Exception.Message))" }
+if ($linked) {
+  $fail += Expect 'beside: a link in its place' $sb @() 0 '^entries: 1$'
+  Remove-Item $target
+  $fail += Expect 'beside: a link to nothing' $sb @() 1 '^error: .*a link to nothing'
+  Remove-Item $l
+}
 Remove-Item Env:TRUSTED_NATIVE_LIST
 
 if ($CiOnly) {
