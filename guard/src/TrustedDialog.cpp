@@ -42,6 +42,7 @@ constexpr int kBouncesBeforeHiding = 5;
 constexpr qint64 kBounceWindowMs = 1000;
 
 class ActivationGuard;
+void tellSecretCaret();
 
 // The process's trusted dialogs and what the guard changed while one is open. One per process (the
 // library is linked once per process, README).
@@ -257,23 +258,7 @@ public:
         });
         connect(qApp, &QGuiApplication::focusObjectChanged, this, [] {
             updateInputMethodBlock();
-            // IBus places the candidate window only when cursorRectangleChanged is emitted
-            // (qibusplatforminputcontext.cpp l.122), which is blocked while a secret field has the focus: it
-            // would keep the caret of the field or window that had the focus before. So the signal goes out
-            // once more as the focus enters a secret field, with the fixed answer; a view learns no more
-            // from it. Queued: the field's place in the window is set after this signal [Fable's review
-            // of ff6a4b0].
-            QMetaObject::invokeMethod(
-                state().guard,
-                [] {
-                    State& s = state();
-                    if (!s.active || !isSecretField(QGuiApplication::focusObject())) return;
-                    QInputMethod* im = QGuiApplication::inputMethod();
-                    im->blockSignals(s.inputMethodWasBlocked);
-                    emit im->cursorRectangleChanged();
-                    updateInputMethodBlock();
-                },
-                Qt::QueuedConnection);
+            tellSecretCaret();
         });
     }
 
@@ -295,6 +280,10 @@ public:
         }
         case QEvent::InputMethodQuery:
             return answerForSecretField(obj, static_cast<QInputMethodQueryEvent*>(e));
+        case QEvent::Move:
+            // A secret field with the focus moved (an error line shown above it): IBus is told its new place.
+            if (engaged() && obj == QGuiApplication::focusObject() && isSecretField(obj)) tellSecretCaret();
+            return false;
         case QEvent::Show:
             // A view window the host shows while a dialog is open takes no focus either, and one hidden
             // for bouncing stays hidden until the last dialog closes.
@@ -480,6 +469,27 @@ private:
     // qobject_cast.
     QObject* const m_dialog;
 };
+
+// IBus places the candidate window only when cursorRectangleChanged is emitted (qibusplatforminputcontext.cpp
+// l.122), which is blocked while a secret field has the focus: it would keep the caret of the field or window
+// that had the focus before, or the field's old place. So the signal goes out once more as the focus enters a
+// secret field and as that field moves, with the fixed answer; a view learns no more from it. Queued: the
+// field's place in the window is set after the focus change or the move [Fable's reviews of ff6a4b0 and
+// 44faf9e].
+void tellSecretCaret()
+{
+    QMetaObject::invokeMethod(
+        state().guard,
+        [] {
+            State& s = state();
+            if (!s.active || !isSecretField(QGuiApplication::focusObject())) return;
+            QInputMethod* im = QGuiApplication::inputMethod();
+            im->blockSignals(s.inputMethodWasBlocked);
+            emit im->cursorRectangleChanged();
+            updateInputMethodBlock();
+        },
+        Qt::QueuedConnection);
+}
 
 }  // namespace
 

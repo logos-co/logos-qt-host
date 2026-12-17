@@ -329,10 +329,11 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        field of an open trusted dialog has the focus (a `QLineEdit` in a password echo mode, or one switched from it
        to show its text, also after the dialog is minimised and restored), the signals of
        `QGuiApplication::inputMethod()` are blocked, and the field answers the cursor, anchor, position and text
-       queries with fixed values. Each alone still leaks; together a view sees no signal and one value. As the
-       focus enters such a field the signal goes out once more, with the fixed answer: IBus places the candidate
-       window only by it (`qibusplatforminputcontext.cpp` l.122), and would keep the caret of the field the focus
-       came from (`anInputMethodIsToldWhereASecretFieldIs`; Fable's review of `ff6a4b0`). Any other
+       queries with fixed values. Each alone still leaks; together a view sees no signal while typing and one
+       value. As the focus enters such a field, and as the field moves, the signal goes out once more, with the
+       fixed answer: IBus places the candidate window only by it (`qibusplatforminputcontext.cpp` l.122), and would
+       keep the caret of the field the focus came from, or the field's old place
+       (`anInputMethodIsToldWhereASecretFieldIs`; Fable's reviews of `ff6a4b0` and `44faf9e`). Any other
        field of the dialog keeps the signals, which the platform's input context needs too (on Windows and with IBus
        it places the candidate window by them), and there a view sees the caret as it could by asking (Fable's code
        review §2). `Qt.inputMethod.queryFocusObject` is not callable from QML at 6.12.1, so a view cannot ask the
@@ -347,7 +348,8 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        and does not follow it (macOS places it by `QInputMethod::cursorRectangle()`, `qnsview_complextext.mm`
        l.503). In an ordinary field it follows the caret, and so it does in the shown field without the helper
        (the probe's `--no-guard`). That cost, a shown password typed with an input method, is kept for the fix.
-       Japanese typed into a password field goes in as the keys' kana, uncomposed, with or without the helper.
+       Japanese typed into a password field goes in as the keys' kana, uncomposed, with the helper (run by hand);
+       without it the same, by Qt's code (`qnsview_keys.mm` l.95).
        Not checked by hand: Windows, where Qt places the candidate window itself as a composition starts, by the
        fixed answer (`qwindowsinputcontext.cpp` l.438), so at the field's left edge as on macOS; and IBus, told the
        fixed answer as the focus enters the field (above), so the same.

@@ -15,6 +15,7 @@
 #include <QFile>
 #include <QInputMethod>
 #include <QInputMethodQueryEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
 #include <QPushButton>
@@ -702,6 +703,12 @@ private slots:
         field->setFocus();
         QTRY_COMPARE(told, answer(field));
         if (guarded) QCOMPARE(told.width(), 1.0);  // the fixed answer
+        // An error line shown above the field moves it while it keeps the focus [Fable's review of 44faf9e].
+        const QRectF unmoved = told;
+        auto* error = new QLabel(QStringLiteral("Wrong password.\nTry again."), dialog.get());
+        static_cast<QBoxLayout*>(dialog->layout())->insertWidget(0, error);
+        QTRY_VERIFY(answer(field) != unmoved);
+        QTRY_COMPARE(told, answer(field));
 
         const int atTyping = tellings;
         typeInto(dialog->windowHandle(), QStringLiteral("abcdefgh"));

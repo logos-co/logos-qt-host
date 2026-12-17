@@ -36,9 +36,10 @@
 //   QGuiApplication::inputMethod() are blocked (only then: the platform's own input context listens to
 //   them too, and places the candidate window by them on Windows and with IBus), and the field answers
 //   the caret, anchor, position and text queries of QInputMethodQueryEvent with fixed values. As the focus
-//   enters such a field the signal goes out once more, with the fixed answer: IBus places the candidate
-//   window only by it, and would keep the caret of the field the focus came from. A field stays secret
-//   while its dialog is open once it was, through a "show password" switch.
+//   enters such a field, and as the field moves, the signal goes out once more, with the fixed answer:
+//   IBus places the candidate window only by it, and would keep the caret of the field the focus came
+//   from, or the field's old place. A field stays secret while its dialog is open once it was, through a
+//   "show password" switch.
 //
 // What a view can still do: Qt.inputMethod's commit(), reset(), hide() and show() act on the dialog's
 // input method, so a view can disturb an input method in use in the dialog, though it learns nothing from

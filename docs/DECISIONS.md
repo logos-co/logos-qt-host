@@ -449,9 +449,10 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     dialog deletes its window, or it is shown again;
   - while a secret field of a dialog has the focus, the input method's signals are blocked (only then: Windows'
     and IBus's input contexts place the candidate window by them, code review §2), and the field answers caret,
-    anchor, position and text queries with fixed values; as the focus enters such a field the signal goes out
-    once more, with the fixed answer, for IBus, which places the candidate window only by it and would keep the
-    caret of the field the focus came from (Fable's review of `ff6a4b0`); a field stays secret while its dialog is open once it
+    anchor, position and text queries with fixed values; as the focus enters such a field, and as the field moves,
+    the signal goes out once more, with the fixed answer, for IBus, which places the candidate window only by it
+    and would keep the caret of the field the focus came from, or the field's old place (Fable's reviews of
+    `ff6a4b0` and `44faf9e`); a field stays secret while its dialog is open once it
     was (code review §6), also when the dialog is minimised and restored (a spontaneous `Hide`; second code
     review §3). `Qt.inputMethod.queryFocusObject` is not callable from QML at 6.12.1.
   - The mnemonic of a dialog's own button (off macOS): Qt hands each press of a key two shortcuts share to the
