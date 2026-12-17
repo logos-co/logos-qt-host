@@ -329,6 +329,17 @@ static int cmd_load(int argc, char **argv) {
     }
     if (i < 3 || i + 1 == n) printf("ok %s\n", s->module);
   }
+  /* The same module from two files (a view restarted while its old copy is still mapped): both work,
+   * checked above; say whether the loader made two images or gave back the first. */
+  for (size_t i = 0; i < n; i++)
+    for (size_t j = i + 1; j < n; j++) {
+      if (strcmp(stubs[i].module, stubs[j].module) != 0 || stubs[i].name == NULL || stubs[j].name == NULL)
+        continue;
+      uintptr_t a = image_base(fn_addr(&stubs[i].name, sizeof stubs[i].name));
+      uintptr_t b = image_base(fn_addr(&stubs[j].name, sizeof stubs[j].name));
+      printf("%s from two files: %s\n", stubs[i].module,
+             a != b ? "two images, both work" : "one image, both work");
+    }
   printf("%zu stubs loaded at once, %d failures\n", n, failures);
 #if defined(__linux__)
   /* Whether the calls ran under a shadow stack (x86-64, Linux 6.6+), for the record. */

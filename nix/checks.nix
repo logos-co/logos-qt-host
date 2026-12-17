@@ -5,6 +5,7 @@
   hostPkgs,
   src,
   native,
+  release,
   aarch64Tests,
   cetTests,
   sanTests,
@@ -27,8 +28,9 @@ let
       "linux-aarch64";
   ext = if platform.isDarwin then "dylib" else "so";
 
-  # Emits the 50 stubs of the loader cases, plus the edge names, for platform $1 into ./stubs;
-  # sets $args to "MODULE PATH ..." for `stubhost load`.
+  # Emits the 50 stubs of the loader cases, plus the edge names, for platform $1 into ./stubs, and a
+  # second copy of view_01 in ./again (the same module from two files); sets $args to
+  # "MODULE PATH ..." for `stubhost load`.
   emitStubs = ''
     emit_stubs() {
       mkdir -p stubs
@@ -39,11 +41,28 @@ let
         ${viewstub} emit --format 1 --platform "$1" "$m" -o "$f"
         args="$args $m $f"
       done
+      mkdir -p again
+      cp stubs/libview_01.view.$2 again/
+      args="$args view_01 $PWD/again/libview_01.view.$2"
     }
   '';
 in
 {
   build = native;
+
+  # The default package: libraries, headers, the command and the licences; no test program, so
+  # nothing in it is named like the real adapter.
+  package = pkgs.runCommand "lcn-qt-host-package" { } ''
+    for f in lib/liblcn_viewstub.a lib/liblcn_stubcheck.a bin/lcn-viewstub include/lcn/viewstub.h \
+      include/lcn/stubcheck.h include/lcn/qml_adapter.h; do
+      [ -e ${release}/$f ] || { echo "missing $f"; exit 1; }
+    done
+    ls ${release}/share/doc/*/LICENSE-MIT ${release}/share/doc/*/BLAKE3-LICENSE_A2 ${release}/share/doc/*/THIRD-PARTY.md
+    if [ -e ${release}/libexec ] || find ${release} -name '*lcn_qml_adapter*.so' -o -name '*lcn_qml_adapter*.dylib' | grep -q .; then
+      echo "the package holds test programs"; exit 1
+    fi
+    echo "package: libraries, headers, command and licences; no test program" | tee $out
+  '';
 
   # The emitter's own SHA-256 and BLAKE3 against coreutils' sha256sum and b3sum.
   hashes =
@@ -106,13 +125,18 @@ in
     echo "list names: $(wc -l <list) candidates, the list accepts exactly the valid system names"
 
     # A stub: yes, with no list; under another name: no; a plain library: no, until listed.
-    refused() { if "$@"; then echo "accepted: $*"; exit 1; fi; }
+    # refused CMD...: exit 1 exactly, and the answer starts with "no:" (a crash is not a refusal).
+    refused() {
+      rc=0; o=$("$@") || rc=$?
+      [ $rc = 1 ] && [ "''${o#no: }" != "$o" ] || { echo "not refused (exit $rc): $* -> $o"; exit 1; }
+      echo "$o"
+    }
     ${viewstub} emit --format 1 --platform ${stubPlatform} chat_view -o chat.stub
     ${tests}/sc-tool check chat_view chat.stub | grep -qx 'yes: stub'
     refused ${tests}/sc-tool check chat_vie chat.stub
     p=${tests}/adapter/libplain.${ext}
     refused ${tests}/sc-tool check wallet $p >no.txt
-    grep -q "^no: wallet: digest $(b3sum --no-names $p) is not a view stub" no.txt
+    grep -q "^no: wallet: digest $(b3sum --no-names $p) is not on the trusted-native list (0 entries) and is not a view stub (format 1 for ${stubPlatform} is [0-9a-f]\{64\})$" no.txt
     echo "wallet $(b3sum --no-names $p)" >tn.list
     ${tests}/sc-tool check wallet $p tn.list | grep -qx 'yes: trusted-native'
     refused ${tests}/sc-tool check chat $p tn.list
@@ -180,7 +204,17 @@ in
     rm $l && mkdir target && printf 'one 0000000000000000000000000000000000000000000000000000000000000000\n' >target/l
     ln -s $PWD/target/l $l
     loads $p "entries: 1"
-    echo "beside: missing, valid, through a link to the program, malformed, a folder, a FIFO, too large, a link in its place: as documented" | tee $out
+    # A link to nothing in its place is a broken install, not a missing list.
+    rm $l && ln -s $PWD/target/gone $l
+    fails $p '^error: .*a link to nothing'
+    # A file the program cannot read.
+    rm $l && printf 'one 0000000000000000000000000000000000000000000000000000000000000000\n' >$l && chmod 000 $l
+    if [ -r $l ]; then
+      echo "unreadable file: not run (the builder reads mode 000 files)"
+    else
+      fails $p '^error: .*Permission denied'
+    fi
+    echo "beside: missing, valid, through a link to the program, malformed, a folder, a FIFO, too large, a link in its place, a link to nothing, unreadable: as documented" | tee $out
   '';
 
   # The stubs on this platform's own loader: 50 and the edge names loaded at once, a stub refused
@@ -193,6 +227,11 @@ in
     ${tests}/stubhost noadapter $PWD/stubs/libview_01.view.${ext}
     ${tests}/stubhost load $PWD/adapter/liblcn_qml_adapter.${ext} $args | tee log
     ${tests}/stubhost plain ${tests}/adapter/libplain.${ext}
+    ${lib.optionalString (platform.isLinux && platform.isAarch64) ''
+      # BTI on a native kernel: enforced where the CPU has it; 77 where it does not.
+      rc=0; ${tests}/stubhost bti $PWD/adapter/liblcn_qml_adapter.so view_01 $PWD/stubs/libview_01.view.so | tee -a log || rc=$?
+      [ $rc = 0 ] || [ $rc = 77 ] || exit 1
+    ''}
     cp log $out
   '';
 }
@@ -210,9 +249,13 @@ in
     $t/sc-tool names list >/dev/null
     ${viewstub} emit --format 1 --platform linux-x86_64 chat_view -o chat.stub
     $t/sc-tool check chat_view chat.stub
-    for l in "" "x" "wallet 00\n" "# c\n\nwallet 0000000000000000000000000000000000000000000000000000000000000000\n"; do
+    # Malformed and valid lists through the file loader: an answer ("entries:" or "error:") and no
+    # sanitizer report, whatever the exit code (UBSan's is 1 too).
+    for l in "" "x" "wallet 00\n" "w\0x\n" "# c\n\nwallet 0000000000000000000000000000000000000000000000000000000000000000\n"; do
       printf "$l" >l
-      $t/sc-tool parse l || true
+      $t/sc-tool parse l >o 2>e || true
+      grep -Eq '^(entries|error): ' o || { echo "no answer for list '$l'"; cat o e; exit 1; }
+      if grep -Eq 'runtime error|AddressSanitizer|LeakSanitizer' e; then cat e; exit 1; fi
     done
     ${emitStubs}
     emit_stubs linux-x86_64 so
@@ -275,8 +318,15 @@ in
             if grep -Eq 'GNU_STACK .* RWE ' $f.txt; then echo "$f: executable stack"; exit 1; fi
           done
         done
+        # RELRO ends on a page boundary: 0x1000 on x86-64, 0x10000 on aarch64 (G1147, G1148).
+        for p in linux-x86_64:4096 linux-aarch64:65536; do
+          f=''${p%%:*}.a__b_.so.txt
+          end=$(awk '$1 == "GNU_RELRO" { printf "%d", strtonum($3) + strtonum($6) }' $f)
+          [ -n "$end" ] && [ $((end % ''${p##*:})) = 0 ] || { echo "$f: RELRO ends at $end"; exit 1; }
+          echo "''${p%%:*}: RELRO ends at $(printf 0x%x $end)"
+        done
         grep -E "x86 feature: IBT, SHSTK" linux-x86_64.a__b_.so.txt
-        grep -E "AArch64 feature: BTI" linux-aarch64.a__b_.so.txt
+        grep -E "AArch64 feature: BTI, GCS" linux-aarch64.a__b_.so.txt
         grep -E "LOAD .* 0x10000$" linux-aarch64.a__b_.so.txt
         grep -E "LOAD .* 0x1000$" linux-x86_64.a__b_.so.txt
         cat *.txt >$out

@@ -3,6 +3,8 @@
   hostPkgs,
   src,
   version,
+  # The checkout's revision, written into the Windows bundle for its report.
+  revision,
   # logos-sdk-common's source tree: its vendored BLAKE3 and its logos_types.h.
   commonSrc,
 }:
@@ -15,25 +17,30 @@ let
   # cross sets). The units run where the build can run them.
   build =
     pkgs: pname:
+    buildWith { tests = true; } pkgs pname;
+  buildWith =
+    { tests }:
+    pkgs: pname:
     pkgs.stdenv.mkDerivation {
       inherit pname version src;
       nativeBuildInputs = [ pkgs.buildPackages.cmake ];
       cmakeFlags = [
         "-DBLAKE3_DIR=${blake3Dir}"
         "-DLCN_TYPES_DIR=${typesDir}"
-        "-DLCN_BUILD_TESTS=ON"
+        "-DLCN_BUILD_TESTS=${if tests then "ON" else "OFF"}"
       ];
-      doCheck = pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform;
+      doCheck = tests && pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform;
       # The test adapter's install name stays @rpath/liblcn_qml_adapter.dylib.
       dontFixDarwinDylibNames = true;
     };
 
-  native = build hostPkgs "lcn-qt-host";
+  native = build hostPkgs "lcn-qt-host-tests";
+  release = buildWith { tests = false; } hostPkgs "lcn-qt-host";
 
   linux = hostPkgs.stdenv.hostPlatform.isLinux;
 in
 {
-  inherit native build;
+  inherit native release build;
 
   # W1's programs for Windows 11 (plan §2.2), cross-built from Linux, laid out so that the adapter
   # is neither beside the hosts nor beside the stubs.
@@ -53,6 +60,9 @@ in
         cp ${t}/adapter/lcn_qml_adapter.dll $out/adapter/
         cp ${t}/adapter/plain.dll $out/plain/
         cp ${src}/tests/windows/run-w1.ps1 ${src}/tests/vectors/format1.txt $out/
+        echo "${version} ${revision}" >$out/REVISION
+        mkdir $out/licences
+        cp ${w}/share/doc/*/* $out/licences/
         chmod -R u+w $out
       '';
 

@@ -118,6 +118,10 @@ int tn_load_file(FILE *f, int open_errno, const char *shown, lcn_tn_list **out, 
   *out = NULL;
   if (f == NULL) {
     if (open_errno == ENOENT) return tn_parse("", 0, out, err, errlen);
+    if (open_errno == TN_DANGLING) {
+      tn_err(err, errlen, "trusted-native list %s: a link to nothing", shown);
+      return -1;
+    }
     if (open_errno == TN_NOT_REGULAR) {
       tn_err(err, errlen, "trusted-native list %s: not a regular file of at most %u bytes", shown,
              LCN_TN_MAX_BYTES);

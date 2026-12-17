@@ -91,14 +91,6 @@ void vb_uleb(vs_buf *b, uint64_t v) {
   } while (v != 0);
 }
 
-void vb_put_u32(vs_buf *b, size_t at, uint32_t v) {
-  if (b->oom || at > b->len || b->len - at < 4) {
-    b->oom = 1;
-    return;
-  }
-  for (int i = 0; i < 4; i++) b->p[at + (size_t)i] = (uint8_t)((v >> (8 * i)) & 0xff);
-}
-
 size_t vs_uleb_len(uint64_t v) {
   size_t n = 1;
   while (v >= 0x80) {

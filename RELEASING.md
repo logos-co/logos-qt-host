@@ -13,10 +13,16 @@
 
 **The stub vectors.**
 1. Before tagging, run `nix run .#regen-vectors -- --release`.
-2. It adds every line of `tests/vectors/format1.txt` to `tests/vectors/released/format1.txt`, a file that is only
-   ever added to. It refuses if a released line is no longer produced.
+2. It adds the lines of `tests/vectors/format1.txt` for the released platforms (darwin-arm64, linux-x86_64,
+   linux-aarch64; windows-x86_64 waits for Smart App Control, G1141) to `tests/vectors/released/format1.txt`, a
+   file that is only ever added to. It refuses if a released line is no longer produced.
 3. Commit the result before the tag. A check (`checks.<system>.vectors`) holds every later emitter to every
    released line. Another stub layout is format 2 (docs/STUB-FORMAT.md §6), never a change to format 1.
+
+**What the package holds.** `nix build .#lcn-qt-host` (the default) has the libraries, the headers, the
+command and the licences, BLAKE3's included, in `share/doc`. The test programs are `.#lcn-qt-host-tests`:
+never ship them, since their test adapter has the real adapter's name. A product that ships stubs or the
+trusted-native list follows docs/STUB-FORMAT.md §6.1.
 
 **Before a release:**
 - `nix flake check` on Linux x86-64 and the Mac.

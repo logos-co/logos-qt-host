@@ -22,7 +22,8 @@ The repository's name is provisional (RELEASING.md lists where it appears).
 Everything builds through the flake:
 
 ```sh
-nix build .#lcn-qt-host        # the emitter, its command and the test programs
+nix build .#lcn-qt-host        # the libraries, headers, command and licences
+nix build .#lcn-qt-host-tests  # the same with the test programs (never shipped)
 nix flake check                # every check for this system
 nix build .#w1-windows         # (Linux) the Windows bundle; run run-w1.ps1 on Windows 11
 nix run .#apple-checks         # (macOS) the stubs read by Apple's own tools

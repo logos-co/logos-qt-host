@@ -9,8 +9,11 @@
 
 #include "lcn/stubcheck.h"
 
-/* tn_open's errno for a file that is not a regular file of at most LCN_TN_MAX_BYTES. */
+/* tn_open's errno for a file that is not a regular file of at most LCN_TN_MAX_BYTES, and for a
+ * name that exists but opens as "no such file" (a link to nothing): a broken install, not a
+ * missing list. */
 #define TN_NOT_REGULAR (-1000)
+#define TN_DANGLING (-1001)
 
 typedef struct {
   char module[65];

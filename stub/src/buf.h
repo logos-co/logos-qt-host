@@ -35,8 +35,6 @@ void vb_pad_to(vs_buf *b, size_t n);
 /* Zero bytes until the length is a multiple of `a`. */
 void vb_align(vs_buf *b, size_t a);
 void vb_uleb(vs_buf *b, uint64_t v);
-/* Overwrites four bytes at `at` (little-endian); `at + 4` must be within the length. */
-void vb_put_u32(vs_buf *b, size_t at, uint32_t v);
 
 size_t vs_uleb_len(uint64_t v);
 size_t vs_align_up(size_t n, size_t a);

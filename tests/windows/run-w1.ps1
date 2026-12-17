@@ -40,6 +40,9 @@ function Fresh([string]$dir) {
 
 $t0 = Get-Date
 Say "W1 started $($t0.ToString('o')) in $root"
+# The revision the bundle was built from (nix build .#w1-windows writes it).
+$revFile = Join-Path $root 'REVISION'
+Say "bundle: logos-qt-host $(if (Test-Path $revFile) { (Get-Content $revFile -Raw).Trim() } else { 'revision unknown' })"
 
 # ---- the machine, read only ----
 $os = Get-CimInstance Win32_OperatingSystem
@@ -91,8 +94,13 @@ $sh = Join-Path $root 'bin\stubhost.exe'
 $adapter = Join-Path $root 'adapter\lcn_qml_adapter.dll'
 if ((Run 'units' (Join-Path $root 'bin\vs-units.exe') @()) -ne 0) { $fail++ }
 if ((Run 'no adapter in the process' $sh @('noadapter', (Join-Path $stubs 'libview_01.view.dll'))) -ne 0) { $fail++ }
+# The same module from a second file too (a view restarted while its old copy is still mapped).
+$again = Join-Path $root 'again'
+Fresh $again
+Copy-Item (Join-Path $stubs 'libview_01.view.dll') $again
 $pairs = foreach ($m in $names) { $m; (Join-Path $stubs "lib$m.view.dll") }
-if ((Run '50 stubs at once' $sh (@('load', $adapter) + $pairs)) -ne 0) { $fail++ }
+$pairs += @('view_01', (Join-Path $again 'libview_01.view.dll'))
+if ((Run '50 stubs at once, view_01 from two files' $sh (@('load', $adapter) + $pairs)) -ne 0) { $fail++ }
 if ((Run 'plain.dll' $sh @('plain', (Join-Path $stubs 'plain.dll'))) -ne 0) { $fail++ }
 
 # ---- the before-load check and the trusted-native list (docs/TRUSTED-NATIVE.md) ----
@@ -208,8 +216,11 @@ $dev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows D
   Where-Object { $_.Message -match $ours })
 Say "Defender events naming this folder: $($dev.Count)"
 foreach ($e in $dev) {
-  $file = ($e.Message -split "`n" | Where-Object { $_ -match $ours } | Select-Object -First 1)
-  Say "  $($e.Id) $($e.TimeCreated.ToString('o')) $(($e.Message -split "`n")[0].Trim()) $($file.Trim())"
+  # The event's own fields carry the file and, for uploads (2050), its SHA-256.
+  $vals = @($e.Properties | ForEach-Object { "$($_.Value)" })
+  $file = $vals | Where-Object { $_ -match $ours } | Select-Object -First 1
+  $sha = $vals | Where-Object { $_ -match '^[0-9a-fA-F]{64}$' } | Select-Object -First 1
+  Say "  $($e.Id) $($e.TimeCreated.ToString('o')) $(($e.Message -split "`n")[0].Trim()) $file $sha"
 }
 $cie = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; StartTime = $t0 } -ErrorAction SilentlyContinue)
 $ciOurs = @($cie | Where-Object { $_.Message -match $ours -or $_.Message -match 'lcn_qml_adapter|plain\.dll|\.view\.dll|stubhost|stubwin' })

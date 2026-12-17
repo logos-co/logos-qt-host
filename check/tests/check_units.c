@@ -167,15 +167,22 @@ static void answers(void) {
   CHECK(lcn_sc_check(l, "wallet", LCN_SC_HASH_SUITE, NULL, 32, &kind, reason, sizeof reason) != 0,
         "no digest");
 
-  /* The kit's hook form, with the list as host_data, and a short reason buffer. */
+  /* A short reason buffer: cut, NUL-terminated. The reason's order: the list (with its size) first,
+   * the stub digests last, where the kit's 512-byte clip would cut. */
   char small[8];
-  CHECK(lcn_sc_before_load(l, "wallet", LCN_SC_HASH_SUITE, DIGEST_A, 32, "/ignored", small, sizeof small) ==
-            0,
-        "the hook refused a listed pair");
-  CHECK(lcn_sc_before_load(l, "other", LCN_SC_HASH_SUITE, DIGEST_A, 32, "/ignored", small, sizeof small) !=
-                0 &&
+  CHECK(lcn_sc_check(l, "wallet", LCN_SC_HASH_SUITE, DIGEST_A, 32, NULL, small, sizeof small) == 0,
+        "a listed pair refused with a short buffer");
+  CHECK(lcn_sc_check(l, "other", LCN_SC_HASH_SUITE, DIGEST_A, 32, NULL, small, sizeof small) != 0 &&
             strlen(small) == sizeof small - 1,
-        "the hook's reason is not cut to its buffer");
+        "the reason is not cut to its buffer");
+  CHECK(lcn_sc_check(l, "other", LCN_SC_HASH_SUITE, DIGEST_A, 32, NULL, reason, sizeof reason) != 0 &&
+            strstr(reason,
+                   "not on the trusted-native list (2 entries) and is not a view stub (format 1 for ") !=
+                NULL,
+        "the reason's order: %s", reason);
+  CHECK(lcn_sc_check(NULL, "other", LCN_SC_HASH_SUITE, DIGEST_A, 32, NULL, reason, sizeof reason) != 0 &&
+            strstr(reason, "(0 entries)") != NULL,
+        "no list: %s", reason);
   CHECK(lcn_sc_check(l, "other", LCN_SC_HASH_SUITE, DIGEST_A, 32, NULL, NULL, 0) != 0, "no reason buffer");
   lcn_tn_free(l);
 }

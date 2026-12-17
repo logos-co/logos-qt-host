@@ -4,15 +4,20 @@
 #   tools/regen-vectors [--root DIR] VIEWSTUB             writes tests/vectors/format1.txt
 #   tools/regen-vectors [--root DIR] --check VIEWSTUB     compares the emitter with format1.txt and
 #                                                         with every file in tests/vectors/released/
-#   tools/regen-vectors [--root DIR] --release VIEWSTUB   adds format1.txt's lines to
-#                                                         tests/vectors/released/format1.txt, which
-#                                                         is only ever added to
+#   tools/regen-vectors [--root DIR] --release VIEWSTUB   adds format1.txt's lines of the released
+#                                                         platforms to tests/vectors/released/format1.txt,
+#                                                         which is only ever added to
 #
 # VIEWSTUB is the `lcn-viewstub` command (`nix run .#regen-vectors` passes the flake's). A line is
 # "<platform> <module> <size> <blake3-256>", for every platform of `lcn-viewstub platforms` and
 # every name of tests/vectors/names.txt. With B3SUM set to a b3sum command, --check also compares
 # each written stub's digest with b3sum's.
 set -eu
+
+# The platforms whose stubs a release freezes. windows-x86_64 waits until Smart App Control is
+# answered (G1155): nothing loads a Windows stub yet, and adding a platform later changes no other
+# platform's bytes (docs/STUB-FORMAT.md §6). Adding it here is a reviewed change.
+release_platforms="darwin-arm64 linux-x86_64 linux-aarch64"
 
 root=.
 mode=write
@@ -51,6 +56,13 @@ generate() {
 
 generate >"$tmp/format1.txt"
 
+# format1.txt's lines for the released platforms only.
+released_lines() {
+  grep -v '^#' "$tmp/format1.txt" | while IFS=' ' read -r p rest; do
+    case " $release_platforms " in *" $p "*) echo "$p $rest" ;; esac
+  done
+}
+
 case $mode in
 write)
   cp "$tmp/format1.txt" "$vectors/format1.txt"
@@ -88,13 +100,13 @@ release)
         exit 1
       }
     done
-    grep -v '^#' "$tmp/format1.txt" | while IFS= read -r line; do
+    released_lines | while IFS= read -r line; do
       grep -qxF "$line" "$rel" || echo "$line" >>"$rel"
     done
   else
     {
       echo "# View-stub format 1, as released: only ever added to (tools/regen-vectors --release)."
-      grep -v '^#' "$tmp/format1.txt"
+      released_lines
     } >"$rel"
   fi
   echo "released vectors: $rel"

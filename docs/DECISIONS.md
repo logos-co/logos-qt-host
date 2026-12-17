@@ -28,6 +28,12 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
     (read from data, never typed), and RELEASING.md requires it in the tag message and the CHANGELOG entry.
   - At a release, `tools/regen-vectors --release` adds the vectors to `tests/vectors/released/format1.txt`, a
     file that is only ever added to. A check holds the emitter to every line in it.
+  - **The released platforms are darwin-arm64, linux-x86_64 and linux-aarch64** (Fable). windows-x86_64 waits
+    until Smart App Control is answered (G1155): a signature would change a stub's bytes and the check would
+    refuse it, and nothing loads a Windows stub before the kit is published there. Adding it later changes no
+    other platform's bytes. Freezing it now would cost a format 2 for Windows if SAC forces a change.
+  - The default package holds the libraries, the headers, the command and the licences (BLAKE3's included);
+    the test programs, whose test adapter has the real adapter's name, are `lcn-qt-host-tests`.
 - **Status:** built; no release yet.
 
 ### G1142: `hostPkgs`, one nixpkgs for the Qt host's process
@@ -128,9 +134,13 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
     strict mode would refuse a stub without one.
   - Mach-O carries no mark.
 - **Status:** built.
-  - BTI is enforced under `qemu-aarch64 -cpu max`: a call past `bti c` traps.
+  - BTI is enforced under `qemu-aarch64 -cpu max`: a call past `bti c` traps. The native aarch64 run does the
+    same where the CPU has BTI.
   - x86-64 ran with a shadow stack on, under a host built with `-fcf-protection=full` and glibc's tunables.
-  - No Windows host with CET's strict mode was run.
+  - IBT: by reading only. Linux does not enforce IBT for user programs, so no run has.
+  - GCS: the mark is checked; no run had GCS on.
+  - Windows: no run had CET on, strict or not (the test host is not marked CET-compatible). The stub never
+    touches the return address.
 
 ### G1151: darwin-x86_64 is not in v0.1.0
 - **Kind:** IMPL (Fable; the design session confirmed, 2026-12-16) · **Specs:** none.
@@ -148,14 +158,17 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
     format this build knows, for its own platform;
   - the (name, digest) pair is on the trusted-native list.
 
-  Everything else is refused, with a reason that names the module, the digest, the stub digests that
-  would pass, and the list.
+  Everything else is refused, with a reason: "`<module>`: digest `<d>` is not on the trusted-native list
+  (`<N>` entries) and is not a view stub (format 1 for `<platform>` is `<w>`)". The count tells a missing list
+  from an old digest; the stub digests come last, where the Runtime's 512-byte clip would cut (Fable).
   - It compares digests and reads no file: the kit maps the bytes the Loader checked against the same
     digest (core's HOST-PROGRAM.md §6.1).
   - View digests are computed per load, never stored, so installing a view changes nothing in the host.
   - Only `logos.hash-suite.blake3-256` with 32 bytes is accepted.
   - It is thread-safe.
-  - `lcn_sc_before_load` has the kit's hook shape, for a host whose `host_data` is the list.
+  - There is no function of the hook's shape: the kit has one `host_data` for every hook, and the Qt host's is
+    its own. The host's wrapper calls `lcn_sc_check` and keeps a compile-time assignment to the kit's
+    `lcn_member_before_load_fn` (Fable).
 - **Status:** built as a library. The Qt host wires it in Q2, once C1's hook is merged.
 
 ### G1153: The list is found from the program's own location, only
@@ -165,13 +178,14 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
     bundle the list is `X.app/Contents/Resources/trusted-native.list`; outside one, it is beside the
     program.
   - **On Linux**, beside `realpath("/proc/self/exe")`.
-  - **On Windows**, beside `GetModuleFileNameW(NULL)`.
+  - **On Windows**, beside `GetModuleFileNameW(NULL)`, the path the program was started by (a link to it is not
+    resolved).
 
   Never from arguments, the environment, the daemon's configuration or a package: the shipped library has
   no function that takes a path, and a check holds it to that. The list is read once, at the start.
   - A missing file is an empty list.
-  - Anything else that fails stops the host (unreadable, not a regular file of at most 1 MiB, malformed),
-    so a broken install is not hidden.
+  - Anything else that fails stops the host (unreadable, a link to nothing, not a regular file of at most
+    1 MiB, malformed), so a broken install is not hidden.
   - A link to the program resolves to its real folder. A link in the list's place is followed, because
     the program's folder is the publisher's.
 - **Status:** built; checked on Linux, macOS (bundle and plain) and Windows.
@@ -195,8 +209,11 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
   behaviour and cloud protection on, automatic sample submission on. Smart App Control was off.
   - The stubs, written on Windows by `lcn-viewstub.exe`, load and run. No Defender detection, no Code Integrity
     event, and both on-demand scans are clean.
-  - On the first run, Defender uploaded 21 of 50 copies that carried a Mark of the Web for analysis, and blocked
-    none. Copies without the mark were not uploaded.
+  - On the first run, Defender uploaded 21 of 50 copies that carried a Mark of the Web for analysis (event 2050,
+    each naming its file and SHA-256), and blocked none. Copies without the mark were not uploaded. The uploads
+    came one after another over 59 seconds, 1.5 to 5.8 seconds apart, as `stubhost` loaded the stubs in order:
+    so a new stub with the mark probably waits about that long at its first load. That is far below the
+    Runtime's startup deadline, and still a reason for the installer to write stubs without the mark.
   - Loading stubs leaves the process's and the window's AppUserModelID unset, before and after.
   - Smart App Control: not run, waiting for the owner. Each app's stub is a new unsigned file, which SAC is
     expected to block where it is on.
@@ -212,6 +229,9 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
   - A stub must be refused at load when no adapter is in the process.
   - The macOS test host refuses to run with an `LC_RPATH` (Fable: with one, dyld can load the adapter itself),
     and a hardened, ad-hoc-signed copy with `disable-library-validation` runs the same cases.
+  - The same module is loaded from a second file at the same time (a view restarted while its old copy is still
+    mapped): both copies must work, and the host says whether the loader made two images.
+  - Format 1 is tested with glibc, dyld and Windows' loader, not musl.
 - **Status:** built; green on macOS arm64, Linux x86-64, Linux aarch64 (under qemu; natively in CI only) and
   Windows 11.
 

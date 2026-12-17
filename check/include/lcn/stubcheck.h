@@ -6,8 +6,9 @@
  * on the trusted-native list. Anything else is refused, with a reason.
  *
  * The answer has the direction of the kit's before-load hook (core's docs/HOST-PROGRAM.md §6.1):
- * 0 means "load it". docs/TRUSTED-NATIVE.md describes the list. Every function is safe to call from
- * several threads at once; a loaded list never changes. */
+ * 0 means "load it". The host program calls lcn_sc_check from its own hook, whose host_data is its
+ * own (the kit has one host_data for every hook). docs/TRUSTED-NATIVE.md describes the list. Every function
+ * is safe to call from several threads at once; a loaded list never changes. */
 #ifndef LCN_STUBCHECK_H
 #define LCN_STUBCHECK_H
 
@@ -48,12 +49,6 @@ size_t lcn_tn_count(const lcn_tn_list *list);
  * read: the bytes the kit maps are the bytes the Loader checked against the same digest. */
 int lcn_sc_check(const lcn_tn_list *list, const char *module, const char *hash_suite, const uint8_t *digest,
                  size_t digest_len, lcn_sc_kind *kind, char *reason, size_t reasonlen);
-
-/* The kit's before-load hook, for a host program whose hooks' `host_data` is the list itself
- * (core's docs/HOST-PROGRAM.md §6.1, `lcn_member_before_load_fn`). A host program with its own
- * host_data calls lcn_sc_check from its own hook instead. */
-int lcn_sc_before_load(void *host_data, const char *module, const char *hash_suite, const uint8_t *digest,
-                       size_t digest_len, const char *path, char *reason, size_t reason_cap);
 
 #ifdef LCN_STUBCHECK_TESTING
 /* Only in the test build (liblcn_stubcheck_testing): a list from a path, or from bytes. The shipped

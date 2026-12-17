@@ -19,7 +19,7 @@ The list is the file `trusted-native.list`. It is found from the host program's 
 |---|---|---|
 | macOS | `_NSGetExecutablePath`, then `realpath` | inside a bundle (`X.app/Contents/MacOS/<program>`): `X.app/Contents/Resources/trusted-native.list`. Otherwise beside the program. |
 | Linux | `realpath("/proc/self/exe")` | beside the program |
-| Windows | `GetModuleFileNameW(NULL)` | beside the program |
+| Windows | `GetModuleFileNameW(NULL)`, not resolved | beside the program as it was started |
 
 **Never from anywhere else.**
 - The list is never taken from `argv[0]`, arguments, the environment, the daemon's configuration or the
@@ -29,15 +29,16 @@ The list is the file `trusted-native.list`. It is found from the host program's 
   `lcn_tn_parse`. A check holds the shipped library to having neither.
 
 **Links.**
-- A link to the program is resolved first, so the program's real folder decides, not the link's.
-- A link in the list's own place is followed: the program's folder is the publisher's install, as
-  writable as the program itself.
+- On macOS and Linux, a link to the program is resolved first, so the program's real folder decides, not the
+  link's. On Windows the path is the one the program was started by; a link to it is not resolved.
+- A link in the list's own place is followed: the program's folder is the publisher's install, as writable as
+  the program itself. A link to nothing there is an error, not a missing list.
 
 **When it is read, and failures.**
 - `lcn_tn_load_beside_program` reads the list once, at the host's start. The loaded list never changes.
 - **A missing file is an empty list:** only stubs load.
-- **Any other failure stops the host:** an unreadable file, a file that is not a regular file of at
-  most 1 MiB (a folder or a FIFO in its place), or a malformed list. Loading stubs only, as if the list
+- **Any other failure stops the host:** an unreadable file, a link to nothing, a file that is not a regular
+  file of at most 1 MiB (a folder or a FIFO in its place), or a malformed list. Loading stubs only, as if the list
   were empty, would hide a broken install.
 - The file is opened without blocking (a FIFO cannot stall the start) and checked with `fstat` before
   it is read.
@@ -81,9 +82,19 @@ when either of these holds:
    `kind` is `LCN_SC_STUB`.
 2. `(module, digest)` is on the list. `kind` is `LCN_SC_TRUSTED_NATIVE`.
 
-**Refusals.** Anything else is refused (non-zero) with a reason. The reason names the module, the
-digest, each stub digest that would have been accepted, and the list. The Runtime records it, clipped
-to 512 bytes. Only `logos.hash-suite.blake3-256` with 32 bytes is accepted.
+**Refusals.** Anything else is refused (non-zero) with a reason. Only `logos.hash-suite.blake3-256` with
+32 bytes is accepted. The reason reads:
+
+```
+<module>: digest <d> is not on the trusted-native list (<N> entries) and is not a view stub (format 1 for <platform> is <w>)
+```
+
+- **The entry count** tells a missing list (0 entries) from an old digest.
+- **The stub digests that would have passed come last.** They show at once whether a stub was stripped, signed
+  or made for another version. They grow with each format a build knows, and the Runtime clips the whole
+  message to 512 bytes, so the end is the part to lose.
+- **If the emitter fails** (out of memory), its reason takes the stub digest's place, and the answer is still a
+  refusal.
 
 **What it compares.**
 - **It compares digests, not files.** The bytes the kit maps are the bytes the Loader checked against
@@ -94,9 +105,11 @@ to 512 bytes. Only `logos.hash-suite.blake3-256` with 32 bytes is accepted.
 - **Another platform's stub is refused,** and so is another name's stub.
 
 **The kit's hook.**
-- `lcn_sc_before_load` has the shape of the kit's `lcn_member_before_load_fn`, for a host program whose
-  hooks' `host_data` is the list.
-- A host program with its own `host_data` calls `lcn_sc_check` from its own hook.
+- The host program calls `lcn_sc_check` from its own `before_load` hook. The library has no function of the
+  hook's shape: the kit has one `host_data` for every hook, and the Qt host's is its own structure (it also
+  has `run_on_main`), so a `void *` hook taking the list would invite a wrong cast.
+- The host's wrapper keeps a compile-time assignment to the kit's `lcn_member_before_load_fn`, so a change to
+  the hook breaks its build.
 - The host program must have this hook: its library path reaches the adapter that stubs forward to
   (HOST-PROGRAM.md §6.1).
 
@@ -107,10 +120,10 @@ and a loaded list is never written.
 
 | Check | What |
 |---|---|
-| `sc-units` | The syntax, accepted and refused, case by case. The limits. The answers and reasons. The hook form with a short buffer. 8 threads at once. |
-| `stubcheck` | The list's names against logos-sdk-common's `checkModuleName(name, system = true)`, through the same 5,510 candidates as the emitter's name test. The check on emitted stubs and a real library, listed and unlisted. Other platforms' stubs. The shipped library's symbols. |
-| `beside` | The shipped library from a copied program: a missing list, a valid one, a link to the program from elsewhere, a malformed list, a folder, a FIFO, a file over 1 MiB, and a link in the list's place. Each case runs with arguments and an environment that name a decoy list. On macOS the bundle rule too. |
-| `sanitizers` | The units, the name tests, the check, malformed lists and the loader under ASan and UBSan (Linux x86-64). |
+| `sc-units` | The syntax, accepted and refused, case by case. The limits. The answers, and the reason's words and order, with a short buffer too. 8 threads at once. |
+| `stubcheck` | The list's names against logos-sdk-common's `checkModuleName(name, system = true)`, through the same 5,510 candidates as the emitter's name test. The check on emitted stubs and a real library, listed and unlisted, each refusal an exit of 1 with an answer. Other platforms' stubs. The shipped library's symbols. |
+| `beside` | The shipped library from a copied program: a missing list, a valid one, a link to the program from elsewhere, a malformed list, a folder, a FIFO, a file over 1 MiB, a link in the list's place, a link to nothing, and a file the program cannot read. Each case runs with arguments and an environment that name a decoy list. On macOS the bundle rule too. |
+| `sanitizers` | The units, the name tests, the check, malformed lists through the file loader (each must answer, with no sanitizer report) and the loader under ASan and UBSan (Linux x86-64). |
 | `fuzz` | libFuzzer on the parser and the check for 60 seconds (Linux x86-64). |
 | `tidy` | clang-tidy on the library code, as errors (Linux). |
-| W1 bundle | `sc-units` and the `beside` cases on Windows 11 (`run-w1.ps1`). |
+| W1 bundle | `sc-units`, the check on Windows stubs and `plain.dll`, and the `beside` cases on Windows 11 (`run-w1.ps1`). |

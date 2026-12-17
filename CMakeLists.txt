@@ -73,6 +73,10 @@ install(TARGETS lcn_viewstub lcn_blake3 lcn_stubcheck lcn-viewstub
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES stub/include/lcn/viewstub.h check/include/lcn/stubcheck.h include/lcn/qml_adapter.h
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/lcn)
+# The licences, and BLAKE3's, which the libraries and the command contain (THIRD-PARTY.md).
+install(FILES LICENSE-APACHE-v2 LICENSE-MIT THIRD-PARTY.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(FILES "${BLAKE3_DIR}/LICENSE_A2" RENAME BLAKE3-LICENSE_A2 DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(FILES "${BLAKE3_DIR}/LICENSE_CC0" RENAME BLAKE3-LICENSE_CC0 DESTINATION ${CMAKE_INSTALL_DOCDIR})
 
 if(LCN_BUILD_TESTS)
   enable_testing()

@@ -54,7 +54,13 @@ int lcn_sc_check(const lcn_tn_list *list, const char *module, const char *hash_s
     size_t at = 0;
     for (size_t i = 0; i < N_FORMATS; i++) {
       uint8_t want[32];
-      if (lcn_vs_digest(module, FORMATS[i], platform, want, why, sizeof why) != 0) continue;
+      if (lcn_vs_digest(module, FORMATS[i], platform, want, why, sizeof why) != 0) {
+        /* Refused all the same; the reason says why the stub's digest is missing. */
+        int k = snprintf(stub_note + at, sizeof stub_note - at, "%sformat %u: %s", at ? "; " : "",
+                         (unsigned)FORMATS[i], why);
+        if (k > 0) at += (size_t)k < sizeof stub_note - at ? (size_t)k : sizeof stub_note - at - 1;
+        continue;
+      }
       if (memcmp(want, digest, 32) == 0) {
         if (kind != NULL) *kind = LCN_SC_STUB;
         say(reason, reasonlen, "");
@@ -74,15 +80,10 @@ int lcn_sc_check(const lcn_tn_list *list, const char *module, const char *hash_s
     say(reason, reasonlen, "");
     return 0;
   }
-  snprintf(msg, sizeof msg, "%.64s: digest %s is not a view stub (%s) and not on the trusted-native list",
-           module, got, stub_note);
+  /* The stub digests last: with more formats they grow, and the kit clips the end (512 bytes). */
+  snprintf(msg, sizeof msg,
+           "%.64s: digest %s is not on the trusted-native list (%zu entries) and is not a view stub (%s)",
+           module, got, lcn_tn_count(list), stub_note);
   say(reason, reasonlen, msg);
   return 1;
-}
-
-int lcn_sc_before_load(void *host_data, const char *module, const char *hash_suite, const uint8_t *digest,
-                       size_t digest_len, const char *path, char *reason, size_t reason_cap) {
-  (void)path; /* the digest is what the Loader checked; the file is not read again */
-  return lcn_sc_check((const lcn_tn_list *)host_data, module, hash_suite, digest, digest_len, NULL, reason,
-                      reason_cap);
 }

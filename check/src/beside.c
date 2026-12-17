@@ -31,6 +31,8 @@ FILE *tn_open(const wchar_t *path, int *open_errno) {
   FILE *f = _wfopen(path, L"rb");
   if (f == NULL) {
     *open_errno = errno;
+    /* GetFileAttributesW does not follow a link: something is there. */
+    if (errno == ENOENT && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) *open_errno = TN_DANGLING;
     return NULL;
   }
   struct _stat64 st;
@@ -48,6 +50,9 @@ FILE *tn_open(const char *path, int *open_errno) {
   int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
   if (fd < 0) {
     *open_errno = errno;
+    /* lstat does not follow a link: something is there. */
+    struct stat lst;
+    if (errno == ENOENT && lstat(path, &lst) == 0) *open_errno = TN_DANGLING;
     return NULL;
   }
   struct stat st;

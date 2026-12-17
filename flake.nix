@@ -20,6 +20,7 @@
       inherit (logos-sdk-common.lib) systems;
       forAllSystems = lib.genAttrs systems;
       version = lib.fileContents ./VERSION;
+      revision = self.shortRev or self.dirtyShortRev or "unknown";
       hostPkgsFor = import ./nix/host-pkgs.nix { inherit nixpkgs; };
 
       # What the builds see: the C sources, the tests and the tools, without the flake files and
@@ -28,6 +29,9 @@
         root = ./.;
         fileset = lib.fileset.unions [
           ./VERSION
+          ./LICENSE-APACHE-v2
+          ./LICENSE-MIT
+          ./THIRD-PARTY.md
           ./.clang-format
           ./.clang-tidy
           ./CMakeLists.txt
@@ -44,7 +48,7 @@
         let
           hostPkgs = hostPkgsFor system;
           p = import ./nix/packages.nix {
-            inherit hostPkgs src version;
+            inherit hostPkgs src version revision;
             commonSrc = logos-sdk-common;
           };
           namesRef = import ./nix/names-ref.nix {
@@ -53,7 +57,7 @@
           };
           checks = import ./nix/checks.nix {
             inherit hostPkgs src namesRef;
-            inherit (p) native aarch64Tests cetTests sanTests fuzzList tidy;
+            inherit (p) native release aarch64Tests cetTests sanTests fuzzList tidy;
           };
         in
         {
@@ -74,8 +78,11 @@
           s = bySystem.${system};
         in
         {
-          default = s.p.native;
-          lcn-qt-host = s.p.native;
+          # The libraries, the headers and the command, with the licences; no test program.
+          default = s.p.release;
+          lcn-qt-host = s.p.release;
+          # The same with the test programs (a test adapter named like the real one among them).
+          lcn-qt-host-tests = s.p.native;
         }
         // lib.optionalAttrs (s.p.windowsBundle != null) { w1-windows = s.p.windowsBundle; }
         // lib.optionalAttrs (s.p.aarch64Tests != null) { aarch64-tests = s.p.aarch64Tests; }

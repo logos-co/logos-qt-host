@@ -170,7 +170,7 @@ page, so a shorter one would silently not protect the GOT.
 |---|---|
 | `DT_NEEDED` | `liblcn_qml_adapter.so` |
 | `DT_SONAME` | `lib<module>.view.so` |
-| `DT_HASH` | the SysV `.hash`, read by both glibc and musl: one bucket, every symbol chained from the last down to the first |
+| `DT_HASH` | the SysV `.hash`: one bucket, every symbol chained from the last down to the first |
 | `DT_STRTAB`, `DT_SYMTAB`, `DT_STRSZ`, `DT_SYMENT` | the string and symbol tables |
 | `DT_RELA`, `DT_RELASZ`, `DT_RELAENT` | two `R_X86_64_GLOB_DAT` or `R_AARCH64_GLOB_DAT` relocations: GOT slot 0 gets `lcn_qml_adapter_destroy`, slot 1 `lcn_qml_adapter_init` |
 | `DT_FLAGS` | `DF_BIND_NOW` |
@@ -255,10 +255,15 @@ marks:
 strict mode would refuse a stub without one.
 
 A wrong mark would be worse than none, because the mark turns the checks on. The tests therefore run the stub
-with the checks on:
-- aarch64 under `qemu-aarch64 -cpu max`, where glibc maps the stub `PROT_BTI` and a call that skips `bti c`
-  traps;
-- x86-64 under a host built with `-fcf-protection=full`, with glibc asked to turn the shadow stack on.
+with the checks on where a platform turns them on:
+- **BTI:** aarch64 under `qemu-aarch64 -cpu max`, where glibc maps the stub `PROT_BTI` and a call that skips
+  `bti c` traps. The native aarch64 run (CI) does the same where the CPU has BTI.
+- **Shadow stack:** x86-64 under a host built with `-fcf-protection=full`, with glibc asked to turn it on.
+- **IBT: by reading only.** Linux does not enforce IBT for user programs, so no run has. The `endbr64` at each
+  entry is checked in the bytes.
+- **GCS:** the mark is checked by `readelf`; no run had GCS on.
+- **Windows: no run had CET on,** strict or not: the test host is not marked CET-compatible. The stub never
+  touches the return address, so none is expected to matter.
 
 ## 6. Vectors and compatibility
 
@@ -277,7 +282,26 @@ with the checks on:
 format 2. A host keeps checking format 1 for as long as an installed view uses it.
 
 Adding a platform, such as darwin-x86_64 (platform value 5 is kept for it), changes no other platform's bytes,
-so it is not a new format.
+so it is not a new format. **windows-x86_64 is not released yet** (`tools/regen-vectors`'s released platforms):
+nothing loads a Windows stub before the kit is published there, and Smart App Control is unanswered (G1155).
+
+**Tested loaders.** Format 1 is tested with glibc (Linux), dyld (macOS) and Windows' loader. musl is not
+tested: by reading, it would not match the adapter loaded by full path to the stub's `DT_NEEDED` name.
+
+## 6.1 Rules for whoever builds with stubs
+
+Each of these, broken, shows up as a wrong digest or a missing library:
+- **A stub's bytes are final.** Nothing may touch a stub after the emitter writes it: no `strip`, `patchelf`,
+  `install_name_tool` or `codesign`. Nix's fixup phase runs some of these by itself, so a package that carries
+  stubs turns them off (`dontStrip`, `dontPatchELF`, `dontFixup`). On macOS a stub is ad-hoc signed by the
+  emitter, as part of its bytes.
+- **The trusted-native list is written last.** It holds whole-file digests, so each listed library is stripped
+  and signed first, then the list is written, then the macOS bundle is signed (the list is in its
+  `Resources`). docs/TRUSTED-NATIVE.md §2.
+- **The adapter's own name matches exactly.** Its ELF `SONAME` is `liblcn_qml_adapter.so`, with no version
+  suffix. Its macOS install name stays `@rpath/liblcn_qml_adapter.dylib`, which Nix's fixup would otherwise
+  rewrite (`dontFixDarwinDylibNames`). On Windows the file is `lcn_qml_adapter.dll`. The test adapter's build
+  does all three.
 
 ## 7. How format 1 is checked
 
@@ -291,5 +315,7 @@ so it is not a new format.
 | Mach-O structure: `codesign --verify --strict`, `codesign -dvvv`, `otool -l`, `nm -m`, `dyld_info` | `nix run .#apple-checks` (Apple's tools, outside Nix's builds) |
 | each platform's own loader, 50 stubs and more at once: the three exports, what the adapter receives, the 32-byte result, the import slots read-only, refusal with no adapter | `checks.<system>.loader`; aarch64 under qemu; Windows: `run-w1.ps1` |
 | a hardened, ad-hoc-signed macOS host with `disable-library-validation` | `nix run .#apple-checks` |
-| BTI enforced (aarch64) | `checks.x86_64-linux.loader-aarch64-qemu` |
+| the same module loaded from two files at once (a restarted view whose old copy is still mapped) | `checks.<system>.loader`; Windows: `run-w1.ps1` |
+| RELRO ending on a page boundary (4 KiB x86-64, 64 KiB aarch64); BTI and GCS marks | `checks.x86_64-linux.elf-structure` |
+| BTI enforced (aarch64) | `checks.x86_64-linux.loader-aarch64-qemu`; natively, `checks.aarch64-linux.loader` where the CPU has BTI |
 | shadow stack on (x86-64) | `checks.x86_64-linux.loader-shstk` (recorded as not run where the CPU or kernel has none) |
