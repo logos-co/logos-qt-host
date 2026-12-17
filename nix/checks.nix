@@ -398,9 +398,10 @@ in
     cp log $out
   '';
 }
-// lib.optionalAttrs (windowsBundle != null) {
+// lib.optionalAttrs (windowsBundle != null && platform.system == "x86_64-linux") {
   # [G1158] W1's programs and libraries import only Windows' own libraries, the UCRT (every one of
   # them), and DLLs of the bundle: never msvcrt.dll, and no compiler runtime W1 would not have.
+  # x86-64 Linux only: elsewhere it would build the same cross toolchain again to read the same files.
   w1-imports = pkgs.runCommand "lcn-qt-host-w1-imports" { nativeBuildInputs = [ pkgs.llvm ]; } ''
     b=${windowsBundle}
     windows=" kernel32.dll user32.dll gdi32.dll shell32.dll ole32.dll "
@@ -429,11 +430,14 @@ in
       n=$((n + 1))
     done
     [ $n -eq 10 ] || { echo "w1-imports: $n files, expected 10"; exit 1; }
-    # The refusal works: a view stub imports only the adapter, nothing of the UCRT.
+    # The refusals work: a view stub imports only the adapter, nothing of the UCRT; and with no
+    # library counted as Windows' own, stubwin.exe's first one is foreign.
     ${viewstub} emit --format 1 --platform windows-x86_64 a__b_ -o stub.dll
     if imports_of stub.dll >refused; then echo "a stub was not refused"; exit 1; fi
     grep -q 'not on the UCRT' refused || { cat refused; exit 1; }
-    echo "w1-imports: $n files, on the UCRT, no msvcrt.dll, nothing outside Windows and the bundle; a stub refused" | tee -a log
+    if windows=" " imports_of $b/bin/stubwin.exe >refused; then echo "a foreign DLL was not refused"; exit 1; fi
+    grep -q "imports gdi32.dll, which is neither Windows' own nor in the bundle" refused || { cat refused; exit 1; }
+    echo "w1-imports: $n files, on the UCRT, no msvcrt.dll, nothing outside Windows and the bundle; a stub and a foreign DLL refused" | tee -a log
     cp log $out
   '';
 }

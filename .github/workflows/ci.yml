@@ -1,6 +1,7 @@
 # logos-qt-host CI. Not run until the repository has a home (the owner's Q-D); the Logos Nix cache is
 # left out until then, since its keys are per repository. On release-26.11 (G1158) the two cross
-# compilers (aarch64-linux, mingw-ucrt-x86_64) are not on cache.nixos.org: without a cache that has
+# compilers (aarch64-linux, mingw-ucrt-x86_64) were not on cache.nixos.org on 2026-12-16 (nixpkgs has
+# Hydra jobs for both, so that may change): without a cache that has
 # them, the first Linux run will probably not finish within its 60 minutes.
 name: CI
 
