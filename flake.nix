@@ -2,11 +2,13 @@
   description = "logos-qt-host: the Qt host's pieces for Logos views: the view-stub emitter and the before-load check";
 
   inputs = {
-    # v0.1.12: its nixpkgs, its vendored BLAKE3, its logos_types.h, and its name rules (the name test).
+    # v0.1.12: its vendored BLAKE3, its logos_types.h, and its name rules (the name test, which builds
+    # common's code with common's own nixpkgs).
     logos-sdk-common.url = "github:logos-co/logos-sdk-common/0f4605ad1d5441dc4fafc3f3b1ad0ccb17b66483";
-    # [G1142] Qt and everything in the Qt host's process come from this nixpkgs (nix/host-pkgs.nix).
-    # Plan §6 option (c): drop this `follows` and pin a nixpkgs of this repository's own.
-    nixpkgs.follows = "logos-sdk-common/nixpkgs";
+    # [G1142, G1158] Qt and everything in the Qt host's process come from this nixpkgs
+    # (nix/host-pkgs.nix): this repository's own, the stable release-26.11 (Qt 6.12.1), its revision in
+    # flake.lock. logos-sdk-common keeps its own nixpkgs for what it builds (the name test's reference).
+    nixpkgs.url = "github:NixOS/nixpkgs/release-26.11";
   };
 
   outputs =

@@ -32,8 +32,13 @@ nix run .#regen-vectors        # rewrite tests/vectors/format1.txt from the emit
 
 **Qt and the libraries of the Qt host's process** come only from `hostPkgs`:
 `legacyPackages.<system>.hostPkgs`, or `lib.hostPkgsFor system`. A consumer that links into that process, such
-as Basecamp's shell library or the port, takes its Qt from there too. Today `hostPkgs` is logos-sdk-common's
-nixpkgs (Qt 6.10.2).
+as Basecamp's shell library or the port, takes its Qt from there too. `hostPkgs` is this repository's own nixpkgs,
+release-26.11 (Qt 6.12.1), with the revision in `flake.lock`. Its Windows set is UCRT.
+
+- **A consumer never sets `follows` on this repository's `nixpkgs`.** It may take its own `nixpkgs` from here
+  instead. `hostPkgs` asserts its Qt version, so an override that moves Qt fails at evaluation.
+- **The libraries are built with `hostPkgs`** (gcc 16 and glibc 2.44 on Linux). Link them only into code built
+  with `hostPkgs`: an older glibc may lack a symbol they use.
 
 ## Licence
 

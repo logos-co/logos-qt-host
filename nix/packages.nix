@@ -49,7 +49,7 @@ in
       null
     else
       let
-        w = build hostPkgs.pkgsCross.mingwW64 "lcn-qt-host-windows";
+        w = build hostPkgs.pkgsCross.mingw-ucrt-x86_64 "lcn-qt-host-windows";
         t = "${w}/libexec/lcn-tests";
       in
       hostPkgs.runCommand "lcn-qt-host-w1-${version}" { } ''

@@ -71,13 +71,26 @@
         "type": "github"
       }
     },
+    "nixpkgs_2": {
+      "locked": {
+        "lastModified": 1797465341,
+        "narHash": "sha256-C5ucR3WXPDea0kRuuPzntLpKWFb+kQ2QrEOPrppY8ZM=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "e4f0a1cdc464d85ad96c5597276d11acb0248ad0",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "release-26.11",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "logos-sdk-common": "logos-sdk-common",
-        "nixpkgs": [
-          "logos-sdk-common",
-          "nixpkgs"
-        ]
+        "nixpkgs": "nixpkgs_2"
       }
     }
   },

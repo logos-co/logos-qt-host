@@ -13,7 +13,9 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
 - **Decision:**
   - A new repository for the Qt pieces between Logos Core and Basecamp, because core, the SDKs and logosd hold
     no Qt code (D32).
-  - It is local only until the owner answers Q-D (its name and home).
+  - It is local only until the owner answers Q-D (its name and home). With Q-D's answer comes a Nix cache for
+    its CI: on release-26.11 the two cross compilers are not on cache.nixos.org, and building them takes longer
+    than a 60-minute CI job (G1158).
   - The libraries and commands are named `lcn_*`, not after the repository. The repository's name appears only
     in `flake.nix`'s description, `README.md`, `RELEASING.md`, the CMake project name and the CI file.
     RELEASING.md lists those places, so a rename is one commit.
@@ -40,13 +42,13 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
 ### G1142: `hostPkgs`, one nixpkgs for the Qt host's process
 - **Kind:** IMPL (plan §6) · **Specs:** none.
 - **Decision:**
-  - `nix/host-pkgs.nix` gives one nixpkgs per system, with its Windows cross set (`pkgsCross.mingwW64`).
+  - `nix/host-pkgs.nix` gives one nixpkgs per system, with its Windows cross set (`pkgsCross.mingw-ucrt-x86_64`,
+    G1158).
   - Everything that goes into the Qt host's process takes its packages from there: the check library now; the
     adapter, the host program and the guard library later.
   - The flake exports it (`lib.hostPkgsFor`, `legacyPackages.<system>.hostPkgs`). Basecamp's shell library and
     the port take Qt only from there.
-  - Today `nixpkgs` follows logos-sdk-common's, which gives Qt 6.10.2. Plan §6's option (c) is one change: drop
-    the `follows` and pin a nixpkgs of this repository's own.
+  - `nixpkgs` is this repository's own pin (G1158). Until then it followed logos-sdk-common's, with Qt 6.10.2.
 - **Status:** built; Qt is not used yet.
 
 ### G1143: One emitter, in C, with a C interface
@@ -261,6 +263,36 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
   - Both answers are compared: plain, and as a system name.
 - **Status:** built; all agree.
 
+### G1158: `hostPkgs` on this repository's own nixpkgs, release-26.11, and a UCRT Windows set
+- **Kind:** decision (the owner's Q-F answer, "Yes, move to 6.12"; plan §6 option (c), §11) · **Specs:** none.
+- **Decision:**
+  - `nixpkgs` is pinned by this repository: `github:NixOS/nixpkgs/release-26.11`, the stable branch with Qt 6.12.1
+    (`nixos-unstable` has the same Qt but is not stable). `flake.lock` holds the revision; moving it is a
+    reviewed change. Basecamp moves to 6.12 when the port switches to this repository's library, with no release
+    on 6.10.2 before then.
+  - `hostPkgs` asserts Qt 6.12.1 (Fable). A consumer never sets `follows` on this repository's `nixpkgs` (README):
+    Basecamp's flake sets `follows` on most of its inputs, and here that would bring back 6.10.2 silently. The
+    same assertion stops a lock update that moves Qt until the line moves with it. A move takes a revision the
+    `nixos-26.11` channel has reached, so that Qt is likely in the cache.
+  - logos-sdk-common keeps its own nixpkgs for what it builds (the name test's reference), so the lock has two.
+  - The Windows set is `pkgsCross.mingw-ucrt-x86_64` (UCRT, as logos-nix's Windows Qt is: one C runtime per
+    process). A stub imports nothing from the C runtime, only `lcn_qml_adapter.dll`, so no stub byte changed.
+  - **Windows Qt (phase 6):** nixpkgs' Qt does not evaluate for Windows by itself (`libglvnd`). logos-nix's
+    `lib.overlays.windows` makes it build, and phase 6 applies it to this pin from a logos-nix input, never copied.
+    Evaluated on release-26.11 at e4f0a1cd with logos-nix at 6e0f4a71 (2026-12-16): the overlay as it is fails at
+    its own `glib` override. Two fixes make `qt6.qtbase` and `qt6.qtdeclarative` evaluate as 6.12.1, UCRT, with
+    gcc 16.2.0:
+    - glib's argument `python3Packages` is now `python3`: `python3 = final.buildPackages.python3`;
+    - `graphite2 = prev.graphite2.override { python3 = final.buildPackages.python3; }`: its
+      `python3.withPackages` pulls a Windows CPython, which nixpkgs refuses.
+
+    Not built. They go upstream to logos-nix after phase 6's full build, in one text, with the owner's yes.
+  - **Nim on this pin:** logos-sdk-common v0.1.12's Nim overlay needs `nim-2_2` and `nim-unwrapped-2_2`, which
+    release-26.11 no longer has (its `nim` is 2.2.12; core requires 2.2.14). So `liblcn_member` cannot be built
+    from `hostPkgs` until common's overlay supports these names (planned for common after v0.1.13). Of 26.11's Nim
+    patches, all but `openssl.patch` (which common drops already) apply to 2.2.14.
+- **Status:** the pin and the UCRT set: built. Windows Qt and Nim: phase 6 and common's next release.
+
 ---
 
 | Row | Title | Kind | Section |
@@ -283,3 +315,4 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
 | G1155 | W1, what Windows 11 does with stubs | evidence | stub |
 | G1156 | the loader tests | IMPL | tests |
 | G1157 | the name test is exhaustive and against common | IMPL | tests |
+| G1158 | `hostPkgs` on its own nixpkgs, release-26.11; a UCRT Windows set | decision | repo |
