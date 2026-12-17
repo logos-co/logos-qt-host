@@ -225,6 +225,11 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
     definition update, then checks the marked files it does not know again. So a marked stub may be slow at its
     first load, and again after a definition update. That makes it more important that the installer writes
     stubs without the mark.
+  - **On release-26.11 (G1158), a run of its own.** The programs, the adapter and `plain.dll` were rebuilt with
+    gcc 16.2.0 for the UCRT: new files to Defender. The stubs are the same bytes. With the same definitions
+    (1.467.32.0) the full run took 15 seconds with no failure, and `-CiOnly` after it had none either. Defender
+    uploaded one file, the marked copy of `plain.dll`, and no stub. Its count is not comparable with the four
+    runs above, but it fits the reading: stubs it had seen under these definitions were not checked again.
   - Loading stubs leaves the process's and the window's AppUserModelID unset, before and after.
   - **Smart App Control: not testable on this machine.** With the owner's yes, SAC was switched on for this
     test only (`VerifiedAndReputablePolicyState` 1, then a restart). Windows put it back to off during the boot:
