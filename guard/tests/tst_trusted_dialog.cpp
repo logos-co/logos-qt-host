@@ -33,7 +33,8 @@
 using namespace lcn::qt;
 
 enum class Form { OwnWindow, Widget };
-enum class Field { Secret, ShownSecret, Ordinary };  // aViewSeesNoCaretOfASecretField's field
+// aViewSeesNoCaretOfASecretField's field.
+enum class Field { Secret, ShownSecret, ShownSecretMinimised, Ordinary };
 
 class TrustedDialogTest : public QObject {
     Q_OBJECT
@@ -499,7 +500,9 @@ private slots:
     }
 
     // While a trusted dialog is open every named view window has Qt::WindowDoesNotAcceptFocus, one
-    // named meanwhile too; after, each is as it was.
+    // named meanwhile too, shown after it is named or before (the window guard's hook into the
+    // activation guard, setViewWindowNamedHook: Fable's second code review, addendum (a)); after, each is
+    // as it was.
     void viewWindowsAcceptNoFocusOnlyWhileADialogIsOpen()
     {
         auto plain = show(Form::OwnWindow, typingView(), QStringLiteral("plain"));
@@ -512,7 +515,18 @@ private slots:
         auto later = show(Form::OwnWindow, typingView(), QStringLiteral("later"), /*activate=*/false);
         QVERIFY(later);
         QVERIFY(later->window->flags() & Qt::WindowDoesNotAcceptFocus);
+        // A host's own window that holds its views (a QQuickWidget's), named once shown.
+        QWidget shownFirst;
+        shownFirst.resize(80, 80);
+        shownFirst.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&shownFirst));
+        QWindow* const shownFirstWindow = shownFirst.windowHandle();
+        QVERIFY(shownFirstWindow && !(shownFirstWindow->flags() & Qt::WindowDoesNotAcceptFocus));
+        sandbox::detail::nameViewWindow(shownFirstWindow);
+        QVERIFY2(shownFirstWindow->flags() & Qt::WindowDoesNotAcceptFocus,
+                 "a window shown before it was named kept the focus");
         dialog->reject();
+        QVERIFY(!(shownFirstWindow->flags() & Qt::WindowDoesNotAcceptFocus));
         QVERIFY(!anyTrustedDialogOpen());
         QVERIFY(!(plain->window->flags() & Qt::WindowDoesNotAcceptFocus));
         QVERIFY(!(later->window->flags() & Qt::WindowDoesNotAcceptFocus));
@@ -540,7 +554,8 @@ private slots:
     // A secret field switched to show its text stays secret [code review §6]. An ordinary field of the
     // dialog keeps the input method's signals, which the platform's input context needs too (on Windows
     // and with IBus it places the candidate window by them), and there a view sees the caret as it
-    // would by asking [code review §2].
+    // would by asking [code review §2]. Minimising the dialog hides it (a spontaneous Hide): a shown
+    // secret field stays secret after a restore [Fable's second code review §3].
     void aViewSeesNoCaretOfASecretField_data()
     {
         QTest::addColumn<int>("which");
@@ -549,6 +564,8 @@ private slots:
         QTest::newRow("control") << int(Field::Secret) << false;
         QTest::newRow("a secret field switched to show its text") << int(Field::ShownSecret) << true;
         QTest::newRow("control: a secret field switched to show its text") << int(Field::ShownSecret) << false;
+        QTest::newRow("a shown secret field, the dialog minimised and restored")
+            << int(Field::ShownSecretMinimised) << true;
         QTest::newRow("an ordinary field keeps the signals") << int(Field::Ordinary) << true;
     }
     void aViewSeesNoCaretOfASecretField()
@@ -575,7 +592,18 @@ private slots:
         dialog->layout()->addWidget(ordinary);
         QLineEdit* field = openOn(dialog.get());
         QVERIFY(field);
-        if (Field(which) == Field::ShownSecret) field->setEchoMode(QLineEdit::Normal);
+        if (Field(which) == Field::ShownSecret || Field(which) == Field::ShownSecretMinimised)
+            field->setEchoMode(QLineEdit::Normal);
+        if (Field(which) == Field::ShownSecretMinimised) {
+            QVERIFY(QGuiApplication::inputMethod()->signalsBlocked());
+            dialog->showMinimized();
+            QTRY_VERIFY(dialog->isMinimized());
+            dialog->showNormal();
+            dialog->activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(dialog.get()));
+            field->setFocus();
+            QVERIFY(field->hasFocus());
+        }
         if (Field(which) == Field::Ordinary) {
             field = ordinary;
             field->setFocus();

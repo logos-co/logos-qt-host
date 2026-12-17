@@ -31,8 +31,10 @@ G1159–G1169.
 - **The embedder's own QML loads none of Qt's QML modules that views may not use.** Qt imports a module
   whose types the process already has without reading its qmldir, so the module list no longer holds for
   it. `refusedModulesInProcess()` checks this before each view loads, for every module under Qt's import roots
-  that is off the list (`AllowedQtModules.h`): the six path-handing ones and the rest. The embedder's own QML
-  modules are not under Qt's roots and are not counted: a view can import those, the embedder's choice.
+  that is off the list (`AllowedQtModules.h`): the six path-handing ones and the rest. Every import root outside
+  the program's own folders counts as Qt's: the embedder's own QML modules on `QML_IMPORT_PATH` are counted, and
+  then no view loads. Kept in the program's folder, the `appLibDir` given to `configure()` or `qrc:`, they are
+  not counted, and a view can import them, the embedder's choice.
 
 ## What an embedder calls
 
@@ -43,7 +45,9 @@ At start, in this order:
    application object.
 3. After the application: `QQuickStyle::setStyle("Basic")`, `lcn::qt::sandbox::installViewLog()`,
    `lcn::qt::installQmlOpenUrlRefusal()`, `lcn::qt::sandbox::installCombinedShortcutMatcher()` (before any
-   QML loads) and `lcn::qt::sandbox::refuseViewWindows()`.
+   QML loads) and `lcn::qt::sandbox::refuseViewWindows()`. The style is Basic because a view may import only
+   that one: with macOS's default style or Fusion in the embedder's QML, the process has that style's types,
+   `refusedModulesInProcess()` names it, and no view loads.
 
 For each view, before its engine loads anything:
 
@@ -58,9 +62,13 @@ For each trusted dialog (a password prompt, a confirmation), `lcn::qt::trustDial
 
 - **A view can end the process it runs in.** For one, `Component.setData` or `loadUrl` on a declared `Component`, then
   `createObject`, uses an object index of the old document: it crashes, or makes the wrong object, on Qt 6.12.1
-  (`setData` on 6.10.2 as well; `tst_qml_sandbox` pins both crashes). Another ends it at its exit: a type named
-  from a `Qt.createQmlObject` URL whose file name holds a line break (on Linux, `tst_view_windows` pins it). On Linux the process is the
-  view's own host; on macOS and Windows it is the embedder's. Only one process per view changes that.
+  (`setData` on 6.10.2 as well; `tst_qml_sandbox` pins both crashes). Another, new in Qt 6.12.1: Qt unregisters
+  the type it named after a file by a name it was not registered by, when the file's name (starting with a
+  capital) has a space next to a sign or another space, or a line break, which ends the process when the file
+  is opened a second time. `refuseViewFolders()` refuses such a file, so a package named so gets a line instead
+  of a crash; a view can still do it on purpose, with two `Qt.createQmlObject` calls on one URL that each have
+  an inline component (`tst_qml_sandbox` pins the file's case) [G1165]. On Linux the process is the view's own
+  host; on macOS and Windows it is the embedder's. Only one process per view changes that.
 - **Writes Qt hands a view** (`textDocument.saveAs`, `Canvas.save`, `grabToImage`) **and a worker's reads**
   get through in an unconfined process. A view host confined by the operating system refuses them.
 - **The activation guard** keeps keys and focus from a view while a trusted dialog is open, the mnemonic of

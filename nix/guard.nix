@@ -151,6 +151,12 @@ let
       if nm -u b/uses_view_host | grep -E "$widgetsSym"; then
         echo "uses_view_host needs a Qt Widgets symbol" >&2; exit 1
       fi
+      # Each object of LcnQt::guard's archive, not only those this program takes [Fable's second code
+      # review §7]: a later call into another object would bring it in. The control: the widgets archive.
+      nm -u ${guard}/lib/liblcn_qt_guard_widgets.a | grep -E "$widgetsSym" > /dev/null
+      if nm -u ${guard}/lib/liblcn_qt_guard.a | grep -E "$widgetsSym"; then
+        echo "an object of liblcn_qt_guard.a needs a Qt Widgets symbol" >&2; exit 1
+      fi
       echo "view host: no Qt Widgets" | tee -a out
       mkdir -p $out
       cp out out-view-host link-view-host $out/

@@ -318,8 +318,10 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     loads, and every `qrc:` address passes the URL interceptor, so a view could load Qt Widgets' style images
     there (Basecamp's `host_resources.txt` on Linux showed 248 of them while one target linked Widgets). The window
     guard reaches the activation guard through a function pointer the activation guard sets
-    (`setViewWindowNamedHook`), not a call. `guard-consumer` checks a `LcnQt::guard`-only program's link line
-    and symbols.
+    (`setViewWindowNamedHook`), not a call; it matters only for a window the host names once shown (a window
+    named, then shown, gets the flag at its `Show`), which a row now holds (Fable's second code review, addendum
+    (a): kept, with that row). `guard-consumer` checks a `LcnQt::guard`-only program's link line and symbols, and
+    every object of `liblcn_qt_guard.a` (addendum (b)), each against the widgets library as its control.
   - The one C++20 construct (a template lambda in `AllowedQtModules.h`) is two function templates with the same
     result, so a C++17 module includes it (Fable §7). On Qt 6.12, `QV4::Scope::alloc` is private: the console
     frame's call slots come from `constructUndefined`.
@@ -408,10 +410,21 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
   - **A view can still end its process:** `Component.setData` or `loadUrl` on a declared `Component`, then
     `createObject`, uses an object index of the old document: it crashes, or makes the wrong object (Fable's code
     review §4: `clear()` keeps the component's `m_start`). The crash is pinned as an expected failure, both calls
-    (`setData` 3 of 3, in Qt's own `qml` too, 6.10.2 as well). And at its end: a view's `Qt.createQmlObject` with a
-    URL whose file name holds a line break makes a type whose name Qt registers normalized and unregisters as made
-    (`qmetatype.cpp` l.144, l.180); `tst_view_windows` on Linux then died at exit after its rows passed. Pinned as
-    an expected failure on Linux, that row in a child process (`aTypeNamedByTheViewEndsTheProcessAtExit`). The enum calls that corrupted memory at 6.10.2 pass, three rows in a child process.
+    (`setData` 3 of 3, in Qt's own `qml` too, 6.10.2 as well).
+  - **A file's name can end the process, new in 6.12.1** (Fable's second code review §1): Qt names a document's type
+    after its file, registers it under the normalized form of that name and unregisters it by the name as made
+    (`qmetatype.cpp` l.144, l.180), reading past a lookup's end when the two differ. It unregisters a URL's type
+    when the URL gets a second one, so a view closed and opened again ends the process (a second engine opens the
+    file); 6.10.2 searched by the type itself. The names: a `.qml`, `.js` or `.mjs` file that starts with a capital
+    and has a space next to anything but an ASCII letter, digit or `_` (`Main - Copy.qml`, `Main (1).qml`), two
+    spaces in a row or a line break. `refuseViewFolders()` refuses such a file with a line that names it, by Qt's
+    own test (`QMetaObject::normalizedType`); `tst_view_resources` holds the names and controls, and
+    `tst_qml_sandbox` pins the crash in a child that opens such a view twice, an expected failure on every platform.
+    A view can still do it on purpose (two `Qt.createQmlObject` calls on one URL, each with an inline component,
+    or a URL whose name holds a line break, at the process's exit), a known limit like `setData`. The line-break
+    row of `tst_view_windows` runs in a child of its own, which is checked for its rows only. A report to Qt waits
+    for the owner's yes to its text.
+  - **The enum calls** that corrupted memory at 6.10.2 pass, three rows in a child process.
   - **QML debugging stays off:** a process that links the library ignores `-qmljsdebugger=…,block` and says so; the
     embedder's programs must be checked the same way (`guard/README.md`).
 - **Status:** built; the rows pass on the Mac and on Linux.
@@ -434,7 +447,8 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
   - while a secret field of a dialog has the focus, the input method's signals are blocked (only then: Windows'
     and IBus's input contexts place the candidate window by them, code review §2), and the field answers caret,
     anchor, position and text queries with fixed values; a field stays secret while its dialog is open once it
-    was (code review §6). `Qt.inputMethod.queryFocusObject` is not callable from QML at 6.12.1.
+    was (code review §6), also when the dialog is minimised and restored (a spontaneous `Hide`; second code
+    review §3). `Qt.inputMethod.queryFocusObject` is not callable from QML at 6.12.1.
   - The mnemonic of a dialog's own button (off macOS): Qt hands each press of a key two shortcuts share to the
     next of them in turn (`qshortcutmap.cpp`, `ambigCount`), so without rule 5 every other press runs the view's
     `Action` on the same key and the button only takes the focus; under rule 5 the view's turn is dropped

@@ -299,7 +299,7 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        from a modal window of the embedder (Qt's widget shortcuts check for a modal dialog; QML's do not).
        Templates' alone lets the default `Qt.WindowShortcut` do the same: it asks whether the view's window
        `isActive()` (`qquickshortcutcontext.cpp` l.104), which is also true when the focus is in a transient child
-       (`qwindow.cpp` l.1343-1362). Both asked about the shortcut's own context is safe only in a `QQuickWidget`: for
+       (`qwindow.cpp` l.1359-1378, Qt 6.12.1). Both asked about the shortcut's own context is safe only in a `QQuickWidget`: for
        an application shortcut Templates asks only whether the view's window is visible, which a `QQuickWidget`'s
        never is and any other view window is.
   5. **The rules live in the Qt host's library, and while a trusted dialog is open no view takes a key or the
@@ -319,16 +319,21 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        password prompt (Fable's probe: about 10,000 times in one second). A person's own click into a view's window
        bounces back too.
      - **View windows accept no focus.** Each view window gets `Qt::WindowDoesNotAcceptFocus` while a dialog is open
-       (a window named meanwhile too), so Qt itself refuses its `requestActivate()` (`qwindow.cpp` l.1295-1304, 6.10.2). The
+       (a window named meanwhile too, also one already shown), so Qt itself refuses its `requestActivate()` (`qwindow.cpp`
+       l.1311-1320, Qt 6.12.1). The
        flag comes off when the last dialog closes, only where the library set it. A view can clear the flag from
        QML, so this is a comfort; the drop and the bounce are the guarantee.
      - **A secret field's caret.** `Qt.inputMethod` and the `InputMethod` singleton describe the whole program's
        focused field, so a view in the process would see the caret of a password field move: the length, each
-       deletion and the timing between keys, not the characters (Fable: 8 letters gave 16 signals). While a dialog
-       is open the signals of `QGuiApplication::inputMethod()` are blocked, and a secret field in the dialog (a
-       `QLineEdit` in a password echo mode) answers the cursor, anchor, position and text queries with fixed values.
-       Each alone still leaks; together a view sees no signal and one value. `Qt.inputMethod.queryFocusObject` is
-       not callable from QML at 6.12.1, so a view cannot ask the field itself.
+       deletion and the timing between keys, not the characters (Fable: 8 letters gave 16 signals). While a secret
+       field of an open trusted dialog has the focus (a `QLineEdit` in a password echo mode, or one switched from it
+       to show its text, also after the dialog is minimised and restored), the signals of
+       `QGuiApplication::inputMethod()` are blocked, and the field answers the cursor, anchor, position and text
+       queries with fixed values. Each alone still leaks; together a view sees no signal and one value. Any other
+       field of the dialog keeps the signals, which the platform's input context needs too (on Windows and with IBus
+       it places the candidate window by them), and there a view sees the caret as it could by asking (Fable's code
+       review §2). `Qt.inputMethod.queryFocusObject` is not callable from QML at 6.12.1, so a view cannot ask the
+       field itself.
      - **Scope and cost.** The rule is process-wide: while a trusted dialog is open no view anywhere in the process
        takes a key or the focus, not only the views under the dialog (the design session's choice). Mouse events
        are not covered: a view still gets clicks, and nothing typed comes with them. Not yet checked by hand on real
@@ -337,7 +342,7 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
      - **Form B:** every view is a `QQuickWidget` in the embedder's window (§5), and the guard destroys any other
        window a view opens (§7.1). A `QQuickWidget`'s hidden window never gets a native window: Qt overrides its
        `setVisible` and never calls `create()` (`qquickwidget.cpp` l.64-76, l.192, Qt 6.12.1), and
-       `requestActivate()` does nothing without one (`qwindow.cpp` l.1302). The library holds a host that shows a view
+       `requestActivate()` does nothing without one (`qwindow.cpp` l.1318-1319, Qt 6.12.1). The library holds a host that shows a view
        in a window of its own as well.
      - **Form A:** the view's window is in another process, where no shortcut of the dialog's process runs, and its
        keyboard focus is the compositor's to give: the compositor offers no activation protocol (§4), gives a view's
@@ -354,7 +359,8 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        field the line edit claims the letter itself). Each row is typed with the focus in the dialog's field, and the
        letter rows again with the focus on a dialog button.
      - **With the dialog open,** none of them reaches the view, and every character typed reaches the field. The
-       dialog's own mnemonic works; off macOS, a view's `Action` on the same letter is the limit in §9.
+       dialog's own mnemonic works; off macOS, one a view's `Action` shares only moves the focus to the button, and
+       the view's `Action` does not run (§9).
      - **With no dialog open,** the view's shortcuts of both contexts work while the view's window has the focus.
      - **The controls** show that each row can fail: without rule 2 the row whose first key was pressed in the view
        (`W, S`); without rule 3's claim the `Action` rows and the sequences typed in the dialog (`Ctrl+J, S`,
@@ -456,17 +462,23 @@ bound and nothing after the end are the embedder's to enforce, not the view's to
   has none, so nothing can be copied out of it or pasted in.
 - **File writes the sandbox does not see** (`TextEdit`'s text document, `Canvas.save`, `grabToImage`): in form B they
   reach any file the person can write; in form A the host's confinement refuses them.
-- **A dialog's mnemonic, off macOS** (form B): a view's `Action` on the letter a trusted dialog's own button uses as
-  its mnemonic runs, and the button only gets the focus. It types nothing, and no sequence can start there, because
-  Qt prefers the button's exact match (§7.6, rule 3).
+- **A dialog's mnemonic, off macOS** (form B): when a view's `Action` uses the letter a trusted dialog's own button
+  has as its mnemonic, Qt hands each press of the key to the next of the two shortcuts, each told it is ambiguous
+  (`qshortcutmap.cpp`), so the button only gets the focus and is not pressed. Rule 5 drops the view's turn: its
+  `Action` does not run while the dialog is open (§7.6).
 - **A picked file's metadata** (form A, Linux): a view can change the mode, extended attributes and times of a file
   it was given to read (§8.2).
 - **Plain QML can end the host, or corrupt its memory.** On Qt 6.10.2 one correct call of `Qt.enumValueToString`
   followed by a garbage collection corrupts memory (fixed upstream in 6.10.3, 6.11 and 6.12). Freezing or sealing a
   `list<int>` property, `Object.assign` or `Reflect.set` with a `Qt.binding()`, and some `console` calls made without
-  a JavaScript frame (`Qt.callLater(console.count, "x")`) crash 6.12.1 as well, as does `Component.setData` on a
-  declared `Component` followed by `createObject` (a null read, 6.10.2 too; G1165). In form B every member ends with it,
-  and a corruption reaches the other members; in form A only that view's host.
+  a JavaScript frame (`Qt.callLater(console.count, "x")`) crash 6.12.1 as well, as does `Component.setData` or
+  `loadUrl` on a declared `Component` followed by `createObject`, which uses an object index of the old document (a
+  crash or the wrong object; `setData` on 6.10.2 too). New in 6.12.1, a view closed and opened again ends the
+  process when Qt cannot unregister the type it named after one of the view's files: a name starting with a capital
+  with a space next to a sign or another space, or a line break (`Main - Copy.qml`). The library refuses such a
+  package before it loads; a view can still do it on purpose, with two `Qt.createQmlObject` calls on one URL that
+  each have an inline component (G1165). In form B every member ends with it, and a corruption reaches the other
+  members; in form A only that view's host.
 - **Form A:** a confined view is drawn without the GPU, and screen readers do not see it; the embedder's Wayland
   server is what is left to attack.
 

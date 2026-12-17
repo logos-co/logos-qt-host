@@ -1934,6 +1934,49 @@ private slots:
                             + QLatin1Char('\n') + out));
     }
 
+    // [Fable's second code review §1, §4] The Qt 6.12.1 bug refuseViewFolders() keeps a package from
+    // (tst_view_resources): Qt names a document's type after its file and unregisters it by a name it was
+    // not registered by when the name is not in normalized form (qmetatype.cpp l.144, l.180), which it
+    // does when a second engine opens the file after the first is gone: a view closed and opened again
+    // ends the process. A child opens the view twice, each time as a host does (configure()); the crash
+    // is pinned on every platform, so a Qt that fixes it is noticed (XPASS). It does not depend on the
+    // order in which the process's static data goes. The controls open twice.
+    void aViewFileQtNamesBadlyEndsTheProcessWhenOpenedAgain_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("knownCrash");
+        QTest::newRow("Main - Copy.qml") << QStringLiteral("Main - Copy.qml") << true;
+        QTest::newRow("Main (1).qml") << QStringLiteral("Main (1).qml") << true;
+        QTest::newRow("control: Main.qml") << QStringLiteral("Main.qml") << false;
+        QTest::newRow("control: My View.qml") << QStringLiteral("My View.qml") << false;
+    }
+    void aViewFileQtNamesBadlyEndsTheProcessWhenOpenedAgain()
+    {
+        QFETCH(QString, name);
+        QFETCH(bool, knownCrash);
+        QTemporaryDir dir(workRoot() + QStringLiteral("/tst_qml_sandbox-XXXXXX"));
+        QVERIFY(dir.isValid());
+        QProcess p;
+        p.setProcessChannelMode(QProcess::MergedChannels);
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("QT_FORCE_STDERR_LOGGING"), QStringLiteral("1"));
+        p.setProcessEnvironment(env);
+        p.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--open-twice"), dir.path(), name});
+        const bool ended = p.waitForFinished(30000);
+        if (!ended) p.kill();
+        const QString out = QString::fromUtf8(p.readAll());
+        const QString end = !ended ? QStringLiteral("hung") : p.exitStatus() == QProcess::CrashExit
+                                                                 ? QStringLiteral("crashed")
+                                                                 : QStringLiteral("exit %1").arg(p.exitCode());
+        qWarning().noquote() << name << "->" << end;
+        QVERIFY2(out.contains(QStringLiteral("OPENED 1")), qPrintable(QStringLiteral("the first opening failed: ") + out));
+        if (knownCrash)
+            QEXPECT_FAIL("", "known issue: Qt 6.12.1 ends the process when a view named so is opened again "
+                             "(refuseViewFolders refuses such a file)", Abort);
+        QVERIFY2(end == QLatin1String("exit 0") && out.contains(QStringLiteral("OPENED 2")),
+                 qPrintable(QStringLiteral("the second opening ended the process: ") + end + QLatin1Char('\n') + out));
+    }
+
     // QML debugging stays off in a process that links the library (q1 item 5 plan, hot reload; Fable's
     // plan review): Qt's debug connector, and with it the preview service that reloads QML, starts only
     // when something in the process turns debugging on (QT_QML_DEBUG, QQmlDebuggingEnabler), and the
@@ -2668,8 +2711,33 @@ static int viewCallChild(const QString& dir, const QString& decls, const QString
     return QCoreApplication::exec();
 }
 
+// The child of aViewFileQtNamesBadlyEndsTheProcessWhenOpenedAgain: <name> in <dir>, a view of one
+// item, opened by an engine set up as a host does, then by a second one after the first is gone.
+// Prints OPENED 1 and OPENED 2; exits 0, or 2 if an opening makes no object.
+static int openTwiceChild(const QString& dir, const QString& name)
+{
+    const QString view = dir + QLatin1Char('/') + name;
+    writeFile(view, QStringLiteral("import QtQuick\nItem {}\n"));
+    for (int opening = 1; opening <= 2; ++opening) {
+        QQmlEngine engine;
+        lcn::qt::sandbox::configure(&engine, dir, view, /*appLibDir=*/QString());
+        QQmlComponent component(&engine, QUrl::fromLocalFile(view));
+        std::unique_ptr<QObject> obj(component.create());
+        if (!obj) {
+            qWarning().noquote() << component.errorString();
+            return 2;
+        }
+        qWarning().noquote() << "OPENED" << opening;
+    }
+    return 0;
+}
+
 int main(int argc, char* argv[])
 {
+    if (argc == 4 && qstrcmp(argv[1], "--open-twice") == 0) {
+        QGuiApplication app(argc, argv);
+        return openTwiceChild(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]));
+    }
     if (argc >= 5 && qstrcmp(argv[1], "--view-call") == 0) {  // a sixth: -qmljsdebugger (qmlDebuggingStaysOff)
         QGuiApplication app(argc, argv);
         return viewCallChild(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]),

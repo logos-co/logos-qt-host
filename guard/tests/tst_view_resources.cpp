@@ -281,6 +281,45 @@ private slots:
         QCOMPARE(refusedOf(big.path()), std::string("qmldir: is a qmldir larger than 1 MiB"));
     }
 
+    // [Fable's second code review §1] A file whose type Qt 6.12.1 cannot unregister ends the process
+    // when the view is opened again: refused, with a line that names it. Fable's names and controls.
+    void aNameQtCannotUnregisterATypeByIsRefused_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<bool>("refused");
+        QTest::newRow("Main - Copy.qml") << "qml/Main - Copy.qml" << true;
+        QTest::newRow("Main (1).qml") << "qml/Main (1).qml" << true;
+        QTest::newRow("Café Menu.qml") << QString::fromUtf8("qml/Caf\xc3\xa9 Menu.qml") << true;
+        QTest::newRow("two spaces") << "qml/Two  Spaces.qml" << true;
+        QTest::newRow("a line break") << "qml/Own\nline.qml" << true;
+        QTest::newRow("a script, Lib - Copy one.js") << "qml/Lib - Copy one.js" << true;
+        QTest::newRow("a module, Mod (2).mjs") << "qml/Mod (2).mjs" << true;
+        QTest::newRow("in a folder of its own") << "qml/pages/Page (2).qml" << true;
+        QTest::newRow("in a hidden folder") << "qml/.pages/Page (2).qml" << true;
+        QTest::newRow("control: My View.qml") << "qml/My View.qml" << false;
+        QTest::newRow("control: Main-old.qml") << "qml/Main-old.qml" << false;
+        QTest::newRow("control: a small letter first") << "qml/main - copy.qml" << false;
+        QTest::newRow("control: not a document") << "qml/Main - Copy.txt" << false;
+    }
+    void aNameQtCannotUnregisterATypeByIsRefused()
+    {
+        QFETCH(QString, file);
+        QFETCH(bool, refused);
+        QTemporaryDir install;
+        plantPlainView(install.path());
+        QVERIFY(write(install.path() + "/" + file, "import QtQuick\nItem {}\n"));
+        const QString entry = install.path() + "/qml/Main.qml";
+        if (refused)
+            QTest::ignoreMessage(QtWarningMsg,
+                                 QRegularExpression("^Refused the view of \"x\": .* has a name Qt 6\\.12\\.1 cannot "
+                                                    "unregister a type by .*so the view is not loaded$"));
+        const QString line = lcn::qt::sandbox::refuseViewFolders(install.path(), entry, QString(), false, "x");
+        QCOMPARE(!line.isEmpty(), refused);
+        // The same in a developer's source folder.
+        if (refused) QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^Refused the view of \"x\": "));
+        QCOMPARE(!lcn::qt::sandbox::refuseViewFolders(install.path(), entry, QString(), true, "x").isEmpty(), refused);
+    }
+
     // The Qt host's entry: exactly configure()'s untrusted roots, the developer rule on the QML
     // source's folder only, and the refusal logged with the view's label.
     void theHostChecksExactlyTheSandboxsRoots()

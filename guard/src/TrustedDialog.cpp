@@ -436,7 +436,9 @@ protected:
             opened(dialog);
             break;
         case QEvent::Hide:
-            markSecretFields(dialog, false);
+            // Minimised (a spontaneous Hide), a secret field switched to show its text stays marked, so
+            // it is still secret once restored [Fable's second code review §3].
+            if (!e->spontaneous()) markSecretFields(dialog, false);
             closed(dialog);
             break;
         case QEvent::WindowActivate:

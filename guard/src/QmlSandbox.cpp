@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QElapsedTimer>
+#include <QMetaObject>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -43,7 +44,10 @@ const QStringList& offListQtModules(const QStringList& qtRoots)
         QStringList rest;
         for (const QString& root : qtRoots) {
             const QDir base(root);
-            QDirIterator it(root, {QStringLiteral("qmldir")}, QDir::Files, QDirIterator::Subdirectories);
+            // Links followed, as configure() resolves them: a root of linked folders (Nix's buildEnv)
+            // holds its modules there [Fable's second code review §2].
+            QDirIterator it(root, {QStringLiteral("qmldir")}, QDir::Files,
+                QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
             while (it.hasNext()) {
                 const QString folder = base.relativeFilePath(QFileInfo(it.next()).path());
                 if (folder.isEmpty() || folder == QLatin1String(".") || folder.startsWith(QLatin1String(".."))
@@ -58,6 +62,28 @@ const QStringList& offListQtModules(const QStringList& qtRoots)
         return refused + rest;
     }();
     return v;
+}
+
+// [Fable's second code review §1] Qt 6.12.1 names a document's type after its file, when the file's
+// name less its last four characters starts with a capital (qqmlpropertycachecreator.cpp,
+// processUrlForClassName; four for a .js file too), registers the type under the normalized form of
+// that name and unregisters it by the name as made (qmetatype.cpp l.144, l.180), reading past the
+// lookup's end when the two differ. Qt unregisters a URL's type when the URL gets a new one: the
+// second engine that opens such a file (a view closed and opened again) ends the process. Qt 6.10.2
+// searched by the type itself. The names that differ: a space next to anything but an ASCII letter,
+// digit or `_` (`Main - Copy.qml`, `Main (1).qml`), two spaces in a row, a line break.
+bool qtEndsTheProcessOnTheTypeOf(const QString& fileName)
+{
+    static const QStringList kDocumentSuffixes
+        = {QStringLiteral(".qml"), QStringLiteral(".js"), QStringLiteral(".mjs")};
+    if (fileName.size() <= 4
+        || std::none_of(kDocumentSuffixes.cbegin(), kDocumentSuffixes.cend(),
+            [&fileName](const QString& suffix) { return fileName.endsWith(suffix, Qt::CaseInsensitive); }))
+        return false;
+    const QString base = fileName.chopped(4);
+    if (!base.at(0).isUpper()) return false;
+    const QByteArray name = base.toUtf8() + QByteArrayLiteral("_QMLTYPE_0*");
+    return QMetaObject::normalizedType(name.constData()) != name;
 }
 
 } // namespace
@@ -196,6 +222,19 @@ QString refuseViewFolders(const QString& installDir, const QString& qmlViewPath,
             const QString path = inRoot(*verdict.refusedPath);
             const QString line = QStringLiteral("Refused the view%1: %2 %3, so the view is not loaded")
                                      .arg(who, quoted(path), QString::fromStdString(verdict.reason));
+            qCWarning(lcLcnSandbox).noquote() << line;
+            return line;
+        }
+        // Every name, links' included (Qt names the type after the name in the URL), in every folder.
+        QDirIterator names(root, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
+        while (names.hasNext()) {
+            const QString path = names.next();
+            if (!qtEndsTheProcessOnTheTypeOf(names.fileName())) continue;
+            const QString line
+                = QStringLiteral("Refused the view%1: %2 has a name Qt %3 cannot unregister a type by (a space "
+                                 "next to a sign or another space, or a line break), and the process would end "
+                                 "when the view is opened again, so the view is not loaded")
+                      .arg(who, quoted(path), QString::fromLatin1(qVersion()));
             qCWarning(lcLcnSandbox).noquote() << line;
             return line;
         }

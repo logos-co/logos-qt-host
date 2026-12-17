@@ -42,8 +42,9 @@ QStringList configure(QQmlEngine* engine, const QString& installDir, const QStri
 // QtQuick.Dialogs and the rest that hand a view paths, first, then every other module under Qt's
 // import roots) a view in `engine`, set up by configure(), could import anyway: Qt imports a module
 // whose types the process already has without reading its qmldir, so the interceptor never sees it.
-// Empty when none. The surfaces load no view while this is not empty. The embedder's own QML modules
-// are not under Qt's roots and are not counted: a view can import them.
+// Empty when none. The surfaces load no view while this is not empty. Every import root outside the
+// program's own folders counts as Qt's: the embedder's own modules there (QML_IMPORT_PATH) are counted;
+// in the program's folder, configure()'s appLibDir or qrc: they are not, and a view can import them.
 QStringList refusedModulesInProcess(QQmlEngine* engine);
 
 // The folders configure() treats as untrusted for the same arguments, in its order: the install
@@ -54,8 +55,10 @@ QStringList untrustedRoots(const QString& installDir, const QString& qmlViewPath
 // [G1163]. `exemptBackend`: the backend library the app declares, relative to the install folder (not
 // refused as native code). `qmlSourceIsDevelopers`: the QML file's folder is a developer's source tree
 // (a new engine per save), where a link is skipped with one log line instead of refusing; it never
-// applies to the install folder. Returns the refusal, logged with `pluginLabel`, or an empty string
-// when the folders pass: the host then loads no view.
+// applies to the install folder. A `.qml`, `.js` or `.mjs` file whose name Qt 6.12.1 cannot unregister a
+// type by (a space next to a sign or another space, or a line break) is refused too: the process would
+// end when the view is opened again [G1165]. Returns the refusal, logged with `pluginLabel` (the host then
+// loads no view), or an empty string when the folders pass.
 QString refuseViewFolders(const QString& installDir, const QString& qmlViewPath,
     const QString& exemptBackend = QString(), bool qmlSourceIsDevelopers = false,
     const QString& pluginLabel = QString());
