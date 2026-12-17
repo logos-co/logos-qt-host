@@ -43,6 +43,15 @@ lcn_guard_test(tst_view_log)
 target_link_libraries(tst_view_log PRIVATE Qt6::QuickWidgets)
 add_test(NAME view_log COMMAND tst_view_log)
 
+# The input-method hand check [G1166]: not a test. Someone types into it, on the platform's own windows.
+add_executable(ime_probe manual/ime_probe.cpp)
+target_link_libraries(ime_probe PRIVATE LcnQt::guard_widgets Qt6::Widgets)
+target_compile_options(ime_probe PRIVATE ${LCN_CXX_WARNINGS})
+if(APPLE)
+  find_library(LCN_CARBON Carbon REQUIRED)  # the input sources (Text Input Sources)
+  target_link_libraries(ime_probe PRIVATE ${LCN_CARBON})
+endif()
+
 # The guard's rows, installed with the tests package, so they run once more on the platform's own
-# windows (cocoa, a logged-in session) outside the build's sandbox (q1 item 5 plan, §3).
-install(TARGETS tst_view_windows tst_trusted_dialog RUNTIME DESTINATION libexec/lcn-qt-guard-tests)
+# windows (cocoa, a logged-in session) outside the build's sandbox (q1 item 5 plan, §3); the probe with them.
+install(TARGETS tst_view_windows tst_trusted_dialog ime_probe RUNTIME DESTINATION libexec/lcn-qt-guard-tests)

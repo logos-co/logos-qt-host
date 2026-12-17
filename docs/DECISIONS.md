@@ -457,8 +457,11 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     `Action` on the same key and the button only takes the focus; under rule 5 the view's turn is dropped
     (`aDialogsMnemonicRunsNoViewAction`, on Linux at 6.12.1).
   - Not covered: the mouse; `Qt.inputMethod`'s `commit()`, `reset()`, `hide()` and `show()`, which act on the
-    dialog's input method (a view learns nothing from them). Not checked by hand yet: an input method's candidate
-    window and an input method in use.
+    dialog's input method (a view learns nothing from them).
+  - By hand on macOS (`ime_probe`, cocoa, Qt 6.12.1): dead keys compose in a secret field; Japanese composes and
+    commits in a field switched to show its text, its candidate list at the field's left edge (the fixed caret)
+    rather than at the caret; in an ordinary field the list follows the caret. Kept: the cost is where that list
+    shows, for a shown password typed with an input method. Not checked by hand: Windows and IBus.
 - **Status:** built; each mechanism with its control, offscreen (Mac and Linux) and on cocoa.
 
 ### G1167: Qt's own text-editing menu in a view

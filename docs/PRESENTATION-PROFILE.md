@@ -336,9 +336,16 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        field itself.
      - **Scope and cost.** The rule is process-wide: while a trusted dialog is open no view anywhere in the process
        takes a key or the focus, not only the views under the dialog (the design session's choice). Mouse events
-       are not covered: a view still gets clicks, and nothing typed comes with them. Not yet checked by hand on real
-       windows: where an input method places its candidate window while the caret answers are fixed, and an input
-       method in use; if either costs too much, the caret fix comes out and §9 states the limit.
+       are not covered: a view still gets clicks, and nothing typed comes with them.
+     - **Input methods, by hand** (macOS, cocoa, Qt 6.12.1, the library's `ime_probe`). macOS keeps an input method
+       from a password field but for a dead key (`qnsview_keys.mm` l.95): dead keys of US International – PC
+       compose in a secret field as without the helper. Japanese – Kana composes and commits in a field switched
+       to show its text; its candidate list stays at the field's left edge, where the fixed answer puts the caret,
+       and does not follow it (macOS places it by `QInputMethod::cursorRectangle()`, `qnsview_complextext.mm`
+       l.503). In an ordinary field it follows the caret. That cost, a shown password typed with an input method,
+       is kept for the fix. Not checked by hand: Windows and IBus, where a shown secret field's candidate window
+       stays where it was when the signals were blocked (Fable's code review §2), and Japanese typed into a
+       password field (which macOS does not hand the input method).
      - **Form B:** every view is a `QQuickWidget` in the embedder's window (§5), and the guard destroys any other
        window a view opens (§7.1). A `QQuickWidget`'s hidden window never gets a native window: Qt overrides its
        `setVisible` and never calls `create()` (`qquickwidget.cpp` l.64-76, l.192, Qt 6.12.1), and
@@ -367,8 +374,8 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        `Up, S`).
      - **The embedder's menu keys** behave as with no view at all: on macOS a no-text Cmd or Ctrl question passes
        the dialog; elsewhere a menu key of the main window does nothing while a window-modal dialog of it is open.
-       Cmd+Q and Cmd+M in the native macOS menu, AltGr on Windows and an input method are not yet tested: they need
-       a real window system [IMPL].
+       Cmd+Q and Cmd+M in the native macOS menu and AltGr on Windows are not yet tested: they need a real window
+       system [IMPL]. An input method was checked by hand on macOS (above).
      - **In the library** (`tst_trusted_dialog`), a view in a window of its own and a view in a `QQuickWidget` of
        another window take no key while the dialog is open, a view window that calls `requestActivate()` (after
        clearing the flag too) gets no focus, one that keeps taking it is hidden and logged once, and a view sees no
