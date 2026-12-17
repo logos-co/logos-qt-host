@@ -259,7 +259,14 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
      embedder, parented to the embedder's window and window-modal (a sheet on macOS). No trusted dialog is QML in a
      window that shows views: there a view's shortcuts take Return, Esc and plain letters from it whatever the
      dialog does. The view cannot confirm anything that way, but it can block the keyboard.
-  2. **The dialog claims its keys.** It accepts every `QEvent::ShortcutOverride` that reaches it or a control in it,
+  2. **The dialog ends a half-typed shortcut when it becomes active** (`QEvent::WindowActivate`). A shortcut can be a
+     sequence of up to four keys, and while one is half typed Qt does not ask the dialog at all
+     (`qwindowsysteminterface.cpp` l.434-445): with `Action { shortcut: "W, S" }` and W pressed in the view just
+     before the dialog opens, the view takes the S of a typed "secret", and the field shows "ecret". Qt's own reset
+     is private, so the dialog drives the shortcut map out of its partial match with at most four
+     `ShortcutOverride`s of a key no shortcut can name (`Qt::Key_Dead_Greek`), through `QGuiApplicationPrivate`'s
+     shortcut map (`Qt6::GuiPrivate`).
+  3. **The dialog claims its keys.** It accepts every `QEvent::ShortcutOverride` that reaches it or a control in it,
      so no shortcut in the process takes the key, with one exception on each platform:
      - **macOS:** an event with no text and Cmd or Ctrl held is left alone. That is how Qt's menu bar asks
        (`qcocoansmenu.mm` l.248), while a key press with Cmd or Ctrl carries text, so Cmd+Q and Cmd+M still reach
@@ -272,13 +279,6 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        (`qquickabstractbutton.cpp` l.317), register with QtQuick.Templates' matcher directly, always as a window
        shortcut, so they take a dialog's Return and letters whatever matcher is installed. Accepting every
        `ShortcutOverride` with no exception, the earliest rule, costs the menu keys and the mnemonics.
-  3. **The dialog ends a half-typed shortcut when it becomes active** (`QEvent::WindowActivate`). A shortcut can be a
-     sequence of up to four keys, and while one is half typed Qt does not ask the dialog at all
-     (`qwindowsysteminterface.cpp` l.434-445): with `Action { shortcut: "W, S" }` and W pressed in the view just
-     before the dialog opens, the view takes the S of a typed "secret", and the field shows "ecret". Qt's own reset
-     is private, so the dialog drives the shortcut map out of its partial match with at most four
-     `ShortcutOverride`s of a key no shortcut can name (`Qt::Key_Dead_Greek`), through `QGuiApplicationPrivate`'s
-     shortcut map (`Qt6::GuiPrivate`).
   4. **Every Qt host also installs the combined shortcut matcher before it loads a view.** Rules 2 and 3 protect a
      trusted dialog with or without it; the matcher keeps a view's QML `Shortcut`s to the view's own window for the
      rest of the embedder's interface. A QML `Shortcut`, of either context, matches only if Qt Quick's own context
@@ -298,31 +298,38 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        (`qwindow.cpp` l.1343-1362). Both asked about the shortcut's own context is safe only in a `QQuickWidget`: for
        an application shortcut Templates asks only whether the view's window is visible, which a `QQuickWidget`'s
        never is and any other view window is.
-  5. **No view in the dialog's process has a window that can take the focus from it.** A view with a real window of
-     its own (a `QQuickView`) can call `requestActivate()` while the dialog is open, and the letters typed next go
-     to its `Action`s and `Shortcut`s; in a `QQuickWidget` the call does nothing. So:
-     - **In form B** every view is a `QQuickWidget` in the embedder's window (§5), and the guard destroys any other
-       window a view opens (§7.1).
-     - **In form A** the view's window is in another process, where no shortcut of the dialog's process runs, and its
+  5. **The rules live in the Qt host's library, and while a trusted dialog is open the host refuses view-window
+     activation.** `logos-qt-host`'s library provides a trusted-dialog helper that the embedder's dialogs use, for
+     rules 2 and 3, so every embedder gets them. While a helper dialog is open the host refuses the activation of a
+     view's window: the helper tells the host's guard. Why: a view with a real window of its own (a `QQuickView`) can
+     call `requestActivate()` while the dialog is open, and the letters typed next go to its `Action`s and
+     `Shortcut`s; in a `QQuickWidget` the call does nothing. Q2 picks the mechanism with Fable and tests it on real
+     macOS windows. How each form meets the rule:
+     - **Form B:** every view is a `QQuickWidget` in the embedder's window (§5), and the guard destroys any other
+       window a view opens (§7.1), so no view has a window to activate.
+     - **Form A:** the view's window is in another process, where no shortcut of the dialog's process runs, and its
        keyboard focus is the compositor's to give: the compositor offers no activation protocol (§4), gives a view's
        surface the keyboard only on the person's action in the embedder, and gives it none while a trusted dialog is
        open [IMPL; not tested].
   6. **A test in the shared form (form B)** opens a window-modal trusted dialog over a view in a `QQuickWidget` and
-     types into it. Every event carries the text a real key press has, since rule 2 depends on it.
+     types into it. Every event carries the text a real key press has, since rule 3 depends on it.
      - **The view's rows:** `Shortcut`s of both contexts, `Qt.ApplicationShortcut` and the default
        `Qt.WindowShortcut`, for Return, Esc, a key typed with a modifier and a plain letter; an `Action` for Return;
        an `Action` with a two-key sequence whose first key was pressed in the view just before the dialog opened;
-       an `Action` for a chord or Up followed by a letter, the chord typed in the dialog; off macOS, a `Button` with
-       an `&` letter.
+       an `Action` for a chord or Up followed by a letter, the chord typed in the dialog (`Ctrl+J, S`, `Up, S`); off
+       macOS, a `Button` with an `&` letter. Each row is typed with the focus in the dialog's field, and the letter
+       rows again with the focus on a dialog button.
      - **With the dialog open,** none of them reaches the view, and every character typed reaches the field. The
        dialog's own mnemonic works; off macOS, a view's `Action` on the same letter is the limit in §9.
      - **With no dialog open,** the view's shortcuts of both contexts work while the view's window has the focus.
-     - **The controls** show that each row can fail: without rule 3 the two-key rows, without rule 2's claim the
+     - **The controls** show that each row can fail: without rule 2 the two-key rows, without rule 3's claim the
        `Action` rows.
      - **The embedder's menu keys** behave as with no view at all: on macOS a no-text Cmd or Ctrl question passes
        the dialog; elsewhere a menu key of the main window does nothing while a window-modal dialog of it is open.
        Cmd+Q and Cmd+M in the native macOS menu, AltGr on Windows and an input method are not yet tested: they need
        a real window system [IMPL].
+     - **In the Qt host** (Q2, on real macOS windows), a view's `requestActivate()` while the dialog is open moves no
+       key to the view (rule 5).
 - **A secret is typed into a control whose buffer can be erased.** `QLineEdit` keeps typed characters in its undo
   history, and its `clear()` records them there again.
 - The dialog shows authenticated identifiers apart from caller- and publisher-supplied text [SPEC BCP l.386].
@@ -413,7 +420,7 @@ bound and nothing after the end are the embedder's to enforce, not the view's to
   reach any file the person can write; in form A the host's confinement refuses them.
 - **A dialog's mnemonic, off macOS** (form B): a view's `Action` on the letter a trusted dialog's own button uses as
   its mnemonic runs, and the button only gets the focus. It types nothing, and no sequence can start there, because
-  Qt prefers the button's exact match (§7.6, rule 2).
+  Qt prefers the button's exact match (§7.6, rule 3).
 - **A picked file's metadata** (form A, Linux): a view can change the mode, extended attributes and times of a file
   it was given to read (§8.2).
 - **Plain QML can end the host, or corrupt its memory.** On Qt 6.10.2 one correct call of `Qt.enumValueToString`
