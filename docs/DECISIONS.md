@@ -383,16 +383,19 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
   - **Modules new in 6.12.1** (`Qt.labs.StyleKit` and its `impl`, `QtQml.DesignSupport`, `QtQuick.Controls.Native`)
     are off the list: a row imports each, refused, before its control loads it unsandboxed. In this process a module
     the process has loaded is imported without its qmldir, the documented limit.
-  - **Members that take a URL**, new in the allowed modules: `Component.setData(data, baseUrl)` compiles QML text as
-    if it were a file there, and the interceptor refuses the type beside a base outside the view's folder (the
-    control makes it); `TextSelection.linkTo(url)` puts a link in the text and loads nothing.
+  - **Members that take a URL**, new in the allowed modules: only `TextSelection.linkTo(url)`, which puts a link in
+    the text and loads nothing. Two older ones had no row and now do (Fable's addendum to the plan review, 1):
+    `Component.setData(data, baseUrl)` compiles QML text as if it were a file there, and the interceptor refuses
+    the type beside a base outside the view's folder; `Component.loadUrl` of a file outside is refused (each
+    control makes the type). `TextSelection.document`, new, is the text's own `textDocument`, whose writes are
+    the known limit: a row checks it is no other object.
   - **JS globals and `Qt`:** only `Qt.escapeHtml` is new, and the `URL` and `URLSearchParams` prototypes now have
     members; nothing loads. Types written in QML and singletons: the text-editing menu and its actions (G1167),
     `DoubleSpinBox`, `QtQuick.Color` and `QML.Easing`.
   - **A worker's `Qt.include` of an address** no longer ends the process; it is refused (status 1 or 2).
   - **A view can still end its process:** `Component.setData` on a declared `Component`, then `createObject`, is a
-    null read in `QQmlPropertyCache::defaultProperty` (3 of 3, in Qt's own `qml` too), pinned as an expected
-    failure. The enum calls that corrupted memory at 6.10.2 pass, three rows in a child process.
+    null read in `QQmlPropertyCache::defaultProperty` (3 of 3, in Qt's own `qml` too; 6.10.2 as well), pinned as
+    an expected failure. The enum calls that corrupted memory at 6.10.2 pass, three rows in a child process.
   - **QML debugging stays off:** a process that links the library ignores `-qmljsdebugger=…,block` and says so; the
     embedder's programs must be checked the same way (`guard/README.md`).
 - **Status:** built; the rows pass on the Mac.
@@ -405,21 +408,25 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
   - key, input-method and shortcut events to a view's receiver are dropped, a `ShortcutOverride` claimed (but the
     macOS menu's question);
   - view windows get `Qt::WindowDoesNotAcceptFocus` (restored only where it was set), and the focus a view's window
-    takes goes back to the dialog, queued; after five times in one second its window is hidden until the last
-    dialog closes, logged once;
+    takes goes back to the dialog, queued; after five times in one second its window is hidden, its signals blocked
+    so its own `onVisibleChanged` cannot show it again, and every later show refused (its platform window
+    destroyed) until the last dialog closes, logged once (Fable's addendum on draft 2, §9.3);
   - the input method's signals are blocked, and a secret field in the dialog answers caret, anchor, position and
     text queries with fixed values. `Qt.inputMethod.queryFocusObject` is not callable from QML at 6.12.1.
   - Not covered: the mouse. Not checked by hand yet: an input method's candidate window and an input method in use.
 - **Status:** built; each mechanism with its control, offscreen and on cocoa.
 
 ### G1167: Qt's own text-editing menu in a view
-- **Kind:** IMPL (q1 item 5 plan §9.5; Fable §6) · **Specs:** none.
+- **Kind:** IMPL (q1 item 5 plan §9.5; Fable §6 and its addendum, 3) · **Specs:** none.
 - **Decision:** Qt 6.12.1's styles give `TextField` and `TextArea` a right-click menu that is a window of its own,
-  so the window guard refuses it in a view, as any window. It is told apart by its class
-  (`TextEditingContextMenu_QMLTYPE…`) and the Controls file that made it (Qt's own `qrc:` or import folder), and
-  logged once per process at debug level; cut, copy and paste in a view are typed. A view that opens the menu itself
-  or makes one at a Controls URL is refused too and gets only that line.
-- **Status:** built; four rows.
+  so the window guard refuses it in a view, as any window; cut, copy and paste in a view are typed. A view can
+  imitate that menu (a file named `TextEditingContextMenu.qml`, or Qt's URL given to `Qt.createQmlObject`), so
+  nothing is told apart in order to keep quiet. Each view gets at most two warnings: one, worded neutrally, for a
+  window whose type is named like that menu, and one for any other window. Neither uses up the other, so an
+  innocent right click leaves the view's other line to a window it opens later. The design session's Q5 view-kit
+  step gives kit text controls a menu that is no window (`Popup.Item`).
+- **Status:** built; five rows (a right click in each field, three right clicks then a window, the menu the view
+  opens itself, a look-alike at Qt's URL then a window).
 
 ---
 

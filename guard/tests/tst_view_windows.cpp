@@ -1010,73 +1010,81 @@ private slots:
         QCOMPARE(finished, int(QDialog::Accepted));
     }
 
-    // Qt's own text-editing menu of a view's text field (plan §9.5) [G1167]: since Qt 6.11 a Controls
-    // style gives TextField, TextArea and the rest a Cut/Copy/Paste menu that is a window of its own
-    // (Popup.Window, but on Wayland), opened by a right click. The guard refuses it as any window, but it
-    // is not the view's attempt: no line names the view, and one debug line says so once per process.
-    // Qt's menu is told by its type and by the file that made it, one of Qt's own Controls. The limit,
-    // written down: a view can open that menu itself, with popup() (a row below), or make one in a
-    // context at the URL of a Controls file; it is still refused, with the quieter line. A look-alike
-    // of its own making is named as the view's.
-    void qtsOwnTextMenuIsRefusedQuietly_data()
+    // Qt's own text-editing menu of a view's text field (plan §9.5) [G1167; Fable's addendum to the item 5
+    // plan review, 3]: since Qt 6.11 a Controls style gives TextField, TextArea and the rest a
+    // Cut/Copy/Paste menu that is a window of its own (Popup.Window, but on Wayland), opened by a right
+    // click. The guard refuses it as any window. A view can imitate it (a file named
+    // TextEditingContextMenu.qml, or Qt's own URL given to Qt.createQmlObject), so nothing is told apart
+    // in order to keep quiet: a view gets at most two lines, each a warning, one worded for a window that
+    // looks like that menu and one for any other window, and neither uses up the other. So an innocent
+    // right click hides no later window from the log.
+    void aTextMenuAndAnotherWindowEachGetALine_data()
     {
         QTest::addColumn<QByteArray>("qml");
-        QTest::addColumn<bool>("rightClick");
-        QTest::addColumn<int>("debugLines");  // this row's; the line is once per process
-        QTest::addColumn<int>("warnings");    // lines naming the view
+        QTest::addColumn<int>("rightClicks");
+        QTest::addColumn<int>("menuLines");   // "Refused a window that looks like Qt's text-editing menu"
+        QTest::addColumn<int>("otherLines");  // "Refused a window a view opened"
         const QByteArray head = "import QtQuick\nimport QtQuick.Controls\nItem { id: root; width: 300; height: 300\n";
+        const QByteArray password =
+            "  function go() { Qt.createQmlObject('import QtQuick; Window { title: \"Type your password\"; "
+            "width: 100; height: 100 }', root).show() } }\n";
         QTest::newRow("a TextField's menu")
-            << (head + "  TextField { objectName: 'field'; width: 200 }\n  function go() {} }\n") << true << 1 << 0;
+            << (head + "  TextField { objectName: 'field'; width: 200 }\n  function go() {} }\n") << 1 << 1 << 0;
         QTest::newRow("a TextArea's menu")
-            << (head + "  TextArea { objectName: 'field'; width: 200; height: 100 }\n  function go() {} }\n") << true << 0 << 0;
+            << (head + "  TextArea { objectName: 'field'; width: 200; height: 100 }\n  function go() {} }\n") << 1 << 1 << 0;
+        QTest::newRow("three right clicks, then a window of the view's")
+            << (head + "  TextField { objectName: 'field'; width: 200 }\n" + password) << 3 << 1 << 1;
         QTest::newRow("a TextField's menu the view opens itself")
-            << (head + "  TextField { id: f; width: 200 }\n  function go() { f.ContextMenu.menu.popup() } }\n") << false << 0
+            << (head + "  TextField { id: f; width: 200 }\n  function go() { f.ContextMenu.menu.popup() } }\n") << 0 << 1
             << 0;
-        QTest::newRow("a view's own window that looks like it")
+        QTest::newRow("a look-alike at Qt's URL, then a window of the view's")
             << (head
                 + "  function go() {\n"
                   "    Qt.createQmlObject('import QtQuick.Controls; Menu { popupType: Popup.Window; MenuItem { text: \"x\" } }',"
-                  " root, 'file:///x/QtQuick/Controls/Basic/impl/TextEditingContextMenu.qml').popup() } }\n")
-            << false << 0 << 1;
+                  " root, 'qrc:/qt-project.org/imports/QtQuick/Controls/Basic/impl/TextEditingContextMenu.qml').popup()\n"
+                  "    Qt.createQmlObject('import QtQuick; Window { title: \"Type your password\"; width: 100; height: 100 }',"
+                  " root).show() } }\n")
+            << 0 << 1 << 1;
     }
-    void qtsOwnTextMenuIsRefusedQuietly()
+    void aTextMenuAndAnotherWindowEachGetALine()
     {
         QFETCH(QByteArray, qml);
-        QFETCH(bool, rightClick);
-        QFETCH(int, debugLines);
-        QFETCH(int, warnings);
-        static QStringList warned, quiet;
+        QFETCH(int, rightClicks);
+        QFETCH(int, menuLines);
+        QFETCH(int, otherLines);
+        static QStringList menu, other;
         static QtMessageHandler previous = nullptr;
-        warned.clear();
-        quiet.clear();
-        QLoggingCategory::setFilterRules(QStringLiteral("lcn.qt.sandbox.debug=true"));
+        menu.clear();
+        other.clear();
         previous = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& ctx, const QString& msg) {
-            if (msg.startsWith(QLatin1String("Refused a window"))) warned << msg;
-            if (msg.startsWith(QLatin1String("Refused Qt's own text-editing menu"))) quiet << msg;
+            if (type == QtWarningMsg && msg.startsWith(QLatin1String("Refused a window that looks like"))) menu << msg;
+            if (type == QtWarningMsg && msg.startsWith(QLatin1String("Refused a window a view opened"))) other << msg;
             if (previous) previous(type, ctx, msg);
         });
-        const auto unhook = qScopeGuard([] {
-            qInstallMessageHandler(previous);
-            QLoggingCategory::setFilterRules(QString());
-        });
-        bool clicked = false;
+        const auto unhook = qScopeGuard([] { qInstallMessageHandler(previous); });
+        int clicked = 0;
         const Seen seen = run(qml, /*guarded=*/true, {}, [&](QQuickItem* root) {
-            if (!rightClick) return;
+            if (!rightClicks) return;
             auto* field = root->findChild<QQuickItem*>(QStringLiteral("field"));
             QQuickWidget* view = widgetOf(root);
             QVERIFY(field && view);
             // As the platform sends it, to the view's window: Qt makes the context menu event from it.
             const QPoint at = view->mapTo(view->window(), field->mapToScene(QPointF(10, 10)).toPoint());
-            QTest::mouseClick(view->window()->windowHandle(), Qt::RightButton, Qt::NoModifier, at);
-            clicked = true;
+            for (int i = 0; i < rightClicks; ++i) {
+                QTest::mouseClick(view->window()->windowHandle(), Qt::RightButton, Qt::NoModifier, at);
+                QTest::qWait(50);
+                ++clicked;
+            }
         });
-        qWarning().noquote() << QTest::currentDataTag() << "| refused" << seen.refused << "| warned" << warned
-                             << "| quiet" << quiet;
-        QVERIFY(clicked || !rightClick);
+        qWarning().noquote() << QTest::currentDataTag() << "| refused" << seen.refused << "| menu" << menu
+                             << "| other" << other;
+        QCOMPARE(clicked, rightClicks);
         QCOMPARE(seen.shown, 0);
-        QVERIFY2(seen.refused >= 1, "no menu window was refused, so the row proves nothing");
-        QVERIFY2(warned.size() == warnings, qPrintable(warned.join(QLatin1Char('\n'))));
-        QCOMPARE(quiet.size(), debugLines);
+        QVERIFY2(seen.refused >= 1, "no window was refused, so the row proves nothing");
+        QVERIFY2(menu.size() == menuLines, qPrintable(menu.join(QLatin1Char('\n'))));
+        QVERIFY2(other.size() == otherLines, qPrintable(other.join(QLatin1Char('\n'))));
+        for (const QString& line : menu + other)
+            QVERIFY2(line.contains(QLatin1String("window_probe")), qPrintable(line));  // each names the view
     }
 
     // With no prompt open, a view's shortcut still fires under the embedder's matcher (Fable's stack review §1,

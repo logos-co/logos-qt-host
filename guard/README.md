@@ -52,16 +52,16 @@ For each trusted dialog (a password prompt, a confirmation), `lcn::qt::trustDial
 
 ## Known limits
 
-- **A view can end the process it runs in.** On Qt 6.12.1, `Component.setData` on a declared `Component`
-  followed by `createObject` crashes the process (`tst_qml_sandbox` pins it). On Linux the process is the
+- **A view can end the process it runs in.** For one, `Component.setData` on a declared `Component` followed by
+  `createObject` crashes the process, on Qt 6.12.1 as on 6.10.2 (`tst_qml_sandbox` pins it). On Linux the process is the
   view's own host; on macOS and Windows it is the embedder's. Only one process per view changes that.
 - **Writes Qt hands a view** (`textDocument.saveAs`, `Canvas.save`, `grabToImage`) **and a worker's reads**
   get through in an unconfined process. A view host confined by the operating system refuses them.
 - **The activation guard** keeps keys and focus from a view while a trusted dialog is open. It does not
   cover the mouse or an Alt mnemonic.
-- **Qt's own text-editing menu** is a window of its own, so the window guard refuses it in a view, logged
-  once at debug level [G1167]. A view that opens that menu itself, or makes one at the same URL, is refused
-  too, but gets only that quiet line, not a warning.
+- **Qt's own text-editing menu** is a window of its own, so the window guard refuses it in a view [G1167].
+  A view can imitate it, so it is not told apart to keep quiet: a view gets one warning for a window that
+  looks like that menu and one for any other, and neither uses up the other.
 - **The resource checks see a folder once.** Its files can change between the check and the engine's
   reads. Until logosd's view code goes (phase 6), the checks exist twice, here and in logosd: a fix to one
   is made in both.

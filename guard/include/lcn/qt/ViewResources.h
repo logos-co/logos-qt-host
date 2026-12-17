@@ -48,8 +48,10 @@ struct FolderRules {
     // logosd exempts its `module-binary`): not refused as native code. Empty: none.
     std::string exemptBackend;
     // A developer's source folder (a QML source given on the command line, a new engine per save): a
-    // link is skipped and named in `skippedLinks`, not refused (an editor's lock link). In an install
-    // folder a link refuses.
+    // link is skipped and named in `skippedLinks`, not refused (an editor's lock link), unless its own
+    // name is a `qmldir`'s, native code's or compiled QML's (`qmldir -> notes.txt` would else pass, its
+    // target checked as an ordinary file) [Fable's item 5 plan review, addendum to §9.11]. In an
+    // install folder a link refuses.
     bool developerFolder = false;
 };
 

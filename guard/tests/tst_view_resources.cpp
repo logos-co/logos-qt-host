@@ -199,6 +199,36 @@ private slots:
         QCOMPARE(v.skippedLinks, std::vector<std::string>{"qml/.#Main.qml"});
     }
 
+    // In a developer's folder a link is still judged by its own name: Qt reads it as the file it names
+    // (Fable's item 5 plan review, addendum to §9.11).
+    void aLinkNamedAsQtReadsItIsRefusedInADevelopersFolderToo_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("refused");
+        QTest::newRow("qmldir") << QStringLiteral("extra/qmldir") << QStringLiteral("extra/qmldir: is a link named qmldir");
+        QTest::newRow("QMLDIR") << QStringLiteral("extra/QMLDIR") << QStringLiteral("extra/QMLDIR: is a link named qmldir");
+        QTest::newRow("compiled QML") << QStringLiteral("extra/Main.qmlc")
+                                      << QStringLiteral("extra/Main.qmlc: is a link named as compiled QML");
+        QTest::newRow("a library") << QStringLiteral("extra/libx.so")
+                                   << QStringLiteral("extra/libx.so: is a link named as native code");
+        QTest::newRow("a versioned library") << QStringLiteral("extra/libx.so.1")
+                                             << QStringLiteral("extra/libx.so.1: is a link named as native code");
+        QTest::newRow("a DLL") << QStringLiteral("extra/x.DLL") << QStringLiteral("extra/x.DLL: is a link named as native code");
+    }
+    void aLinkNamedAsQtReadsItIsRefusedInADevelopersFolderToo()
+    {
+        QFETCH(QString, name);
+        QFETCH(QString, refused);
+        QTemporaryDir dir;
+        plantPlainView(dir.path());
+        QVERIFY(write(dir.path() + "/notes.txt", "module evil\nplugin evil\n"));
+        QVERIFY(QDir().mkpath(dir.path() + "/extra"));
+        QVERIFY(QFile::link(dir.path() + "/notes.txt", dir.path() + "/" + name));
+        FolderRules developer;
+        developer.developerFolder = true;
+        QCOMPARE(QString::fromStdString(refusedOf(dir.path(), developer)), refused);
+    }
+
     void aFolderThatIsALinkIsRefused()
     {
         QTemporaryDir dir;

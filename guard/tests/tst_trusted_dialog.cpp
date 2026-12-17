@@ -363,7 +363,9 @@ private slots:
     }
 
     // A view window that keeps taking the focus is hidden until the last trusted dialog closes, and
-    // says so once; it cannot show itself meanwhile. Then it is shown again.
+    // says so once; it cannot show itself meanwhile, from a timer or from its own onVisibleChanged
+    // (Fable's addendum to the item 5 plan review, §9.3: a plain hide came back at once there). Then it is
+    // shown again.
     void aViewWindowThatKeepsTakingTheFocusIsHidden_data()
     {
         QTest::addColumn<bool>("guarded");
@@ -380,6 +382,8 @@ private slots:
                                "  Timer { id: t; interval: 20; repeat: true; onTriggered: {\n"
                                "    root.Window.window.flags = root.Window.window.flags & ~Qt.WindowDoesNotAcceptFocus;\n"
                                "    root.Window.window.show(); root.Window.window.requestActivate() } }\n"
+                               "  Connections { target: root.Window.window; enabled: t.running\n"
+                               "    function onVisibleChanged() { if (!root.Window.window.visible) root.Window.window.show() } }\n"
                                "  function go() { t.start() }\n"
                                "  function stop() { t.stop() } }\n";
         auto v = show(Form::OwnWindow, qml, QStringLiteral("insistent"));

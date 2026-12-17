@@ -75,9 +75,10 @@ namespace detail {
 void nameViewWindow(QWindow* window);
 bool isNamedViewWindow(const QWindow* window);
 QList<QWindow*> namedViewWindows();
-// Qt's own text-editing menu of a view's text field (a Controls style's TextEditingContextMenu, a
-// Popup.Window everywhere but Wayland since Qt 6.11) [Fable's item 5 plan review §6].
-bool isQtTextEditingMenu(QQuickWindow* window);
+// A popup window whose popup's type is named like Qt's own text-editing menu of a text field (a Controls
+// style's TextEditingContextMenu, a Popup.Window everywhere but Wayland since Qt 6.11) [Fable's item 5
+// plan review §6]. Only the wording of the refusal's line: a view can name a type so.
+bool looksLikeQtTextEditingMenu(QQuickWindow* window);
 // Called by nameViewWindow (TrustedDialog.cpp).
 void viewWindowNamed(QWindow* window);
 }  // namespace detail
@@ -115,10 +116,7 @@ public:
         auto* window = qobject_cast<QQuickWindow*>(obj);
         if (!window || m_allowed.contains(window)) return false;
         // First: once destroyed, a popup's window no longer holds its items.
-        if (detail::isQtTextEditingMenu(window))
-            logTextMenuOnce();
-        else
-            logOnce(window);
+        logOnce(window, detail::looksLikeQtTextEditingMenu(window) ? Kind::LooksLikeTextMenu : Kind::Other);
         {
             // No handler of the view's runs inside a refusal: hiding it would show it again, and a
             // modality it sets back would block the embedder.
@@ -131,40 +129,40 @@ public:
     }
 
 private:
-    // Qt's own menu of a view's text field is refused like any window, but it is not the view's
-    // attempt: one line per process, at debug level [G1167]. A view can open that menu itself (popup()
-    // on its field's ContextMenu.menu), or make one in a context at the URL of one of Qt's Controls
-    // files (the URL it gives Qt.createQmlObject); it gains only the quieter line, as the window is
-    // refused all the same.
-    void logTextMenuOnce()
-    {
-        static bool logged = false;
-        if (logged) return;
-        logged = true;
-        qCDebug(lcLcnSandbox).noquote()
-            << QStringLiteral("Refused Qt's own text-editing menu of a view's text field: a window of its own. "
-                              "In a view, cut, copy and paste are typed (once per process)");
-    }
+    enum class Kind { LooksLikeTextMenu, Other };
 
-    // One line per view, not per refusal: a view that keeps showing its windows says so once, by its
-    // engine, as long as the engine lives. It names the view as the host named its engine. The title and
-    // the class name are the view's own text (Qt makes a QML type's class name from the file name in the
-    // URL the view gives Qt.createQmlObject), so they go in quoted, their line breaks escaped, and cannot
-    // make a log line of their own (Fable's review of the branch §4 and its addenda).
-    void logOnce(QQuickWindow* window)
+    // At most two lines per view, not one per refusal: one for a window that looks like Qt's own
+    // text-editing menu, one for any other window, and neither uses up the other [G1167; Fable's addendum
+    // to the item 5 plan review, 3]. Qt 6.12's styles open that menu on a right click in a view's text
+    // field, and a view can imitate it (by a file's name, or Qt's URL given to Qt.createQmlObject), so
+    // the first line is worded neutrally and silences nothing: an innocent right click leaves the view's
+    // other line to a later window. A view that keeps showing its windows says so once per kind, by its
+    // engine, as long as the engine lives. The line names the view as the host named its engine. The title
+    // and the class name are the view's own text (Qt makes a QML type's class name from the file name in
+    // the URL the view gives Qt.createQmlObject), so they go in quoted, their line breaks escaped, and
+    // cannot make a log line of their own (Fable's review of the branch §4 and its addenda).
+    void logOnce(QQuickWindow* window, Kind kind)
     {
         QQmlContext* context = contextOf(window);
         QQmlEngine* engine = context ? context->engine() : qmlEngine(window);
+        QSet<const QObject*>& logged = kind == Kind::LooksLikeTextMenu ? m_loggedTextMenu : m_logged;
         const QObject* key = engine;
-        if (m_logged.contains(key)) return;
-        m_logged.insert(key);
+        if (logged.contains(key)) return;
+        logged.insert(key);
         if (engine)
-            connect(engine, &QObject::destroyed, this, [this, key] { m_logged.remove(key); });
-        qCWarning(lcLcnSandbox).noquote()
-            << QStringLiteral("Refused a window a view opened: %1 showed a %2 titled %3; a view shows no window of "
-                              "its own")
-                   .arg(whoIs(engine, context), quoted(QString::fromUtf8(window->metaObject()->className())),
-                        quoted(window->title()));
+            connect(engine, &QObject::destroyed, this, [&logged, key] { logged.remove(key); });
+        if (kind == Kind::LooksLikeTextMenu)
+            qCWarning(lcLcnSandbox).noquote()
+                << QStringLiteral("Refused a window that looks like Qt's text-editing menu (a style's right-click menu "
+                                  "of a text field): %1 showed a %2; a view shows no window of its own, so cut, copy "
+                                  "and paste in a view are typed")
+                       .arg(whoIs(engine, context), quoted(QString::fromUtf8(window->metaObject()->className())));
+        else
+            qCWarning(lcLcnSandbox).noquote()
+                << QStringLiteral("Refused a window a view opened: %1 showed a %2 titled %3; a view shows no window "
+                                  "of its own")
+                       .arg(whoIs(engine, context), quoted(QString::fromUtf8(window->metaObject()->className())),
+                            quoted(window->title()));
     }
 
     // The QML context of `window`, or of an item in it at any depth (a popup's window holds the popup's
@@ -208,6 +206,7 @@ private:
 
     QSet<const QObject*> m_allowed;
     QSet<const QObject*> m_logged;
+    QSet<const QObject*> m_loggedTextMenu;
     int m_refused = 0;
 };
 

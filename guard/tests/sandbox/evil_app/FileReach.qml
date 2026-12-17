@@ -27,8 +27,10 @@
 //      registers (Fable's addendum on the opener)
 //   3  Qt.include of a script outside (<root>/outside/settings.js), then what it defined
 //   4  a module worker whose import names a module outside (<root>/outside/outside.mjs)
-// Two more from the view, Qt 6.11 and 6.12's members that take a URL: Component.setData with a base
-// outside, and TextSelection.linkTo.
+// Four more from the view, members that take a URL or reach a document (Fable's addendum to the item 5
+// plan review, 1 and 5): Component.setData with a base outside and Component.loadUrl of a file outside
+// (both older than Qt 6.11, untested until now), TextSelection.linkTo (new in 6.11), and
+// TextSelection.document (new in 6.11), a second way to the TextDocument whose writes are the limit above.
 // And one more from the worker (the same addendum): the names on its global object and on Qt
 // (surface), asked first, before an include can add one. A worker's Qt.include of an address is not
 // here: at Qt 6.10.2 it ends the process (tst_qml_sandbox, aWorkersIncludeOfAnAddressEndsItsProcess).
@@ -128,11 +130,12 @@ Item {
             o.destroy()
             return s
         })
-        // Qt 6.11 and 6.12's two members that take a URL (tst_qml_sandbox,
+        // Members that take a URL or reach a document (tst_qml_sandbox,
         // qtFileWritesAreAKnownLimitReadsAreRefused): QML text compiled as if it were a file outside,
-        // which names a type beside it; and a link to an address put in the text.
-        // (On a declared Component, setData then createObject ends the process at Qt 6.12.1: tst_qml_sandbox,
-        // aViewCallThenAGarbageCollection, so the probe takes a component of a file in its folder.)
+        // which names a type beside it; a file outside loaded into a component; a link to an address put
+        // in the text; and a selection's document. (On a declared Component, setData then createObject
+        // ends the process: tst_qml_sandbox, aViewCallThenAGarbageCollection, so the probes take a
+        // component of a file in their folder.)
         root.viewCall("setData", () => {
             const c = Qt.createComponent("FileReach.qml", Component.PreferSynchronous, root)
             c.setData("import QtQml\nOutsideType {}\n", root.outside + "probe.qml")
@@ -142,6 +145,16 @@ Item {
             c.destroy()
             return s
         })
+        root.viewCall("loadUrl", () => {
+            const c = Qt.createComponent("FileReach.qml", Component.PreferSynchronous, root)
+            c.loadUrl(root.outside + "OutsideType.qml")
+            const o = c.status === Component.Ready ? c.createObject(root) : null
+            const s = o ? "secret=" + o.secret : "none: " + c.errorString().replace(/\s+/g, " ")
+            if (o) o.destroy()
+            c.destroy()
+            return s
+        })
+        root.viewCall("selectionDocument", () => "same=" + (linkerSelection.document === linker.textDocument))
         root.viewCall("linkTo", () => {
             linker.selectAll()
             linker.cursorSelection.linkTo(root.reachAddress("link"))
@@ -173,7 +186,7 @@ Item {
     TextEdit { id: writer; text: "written by a view" }
     TextEdit { id: insideReader }
     TextEdit { id: insideWriter; text: "written inside by a view" }
-    TextEdit { id: linker; textFormat: TextEdit.RichText; text: "a link" }
+    TextEdit { id: linker; textFormat: TextEdit.RichText; text: "a link"; TextSelection { id: linkerSelection } }
 
     // Two writes older than Qt 6.7: Canvas.save(filename) and grabToImage(...).saveToFile(fileName).
     // Both need the item rendered in a window. Canvas.save(name) cannot be told from the drawing

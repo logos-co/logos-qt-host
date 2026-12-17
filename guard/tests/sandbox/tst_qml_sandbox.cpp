@@ -1706,11 +1706,15 @@ private slots:
         QVERIFY2(none(sandboxed.reach[0]), qPrintable(QStringLiteral("SANDBOX BREACH (the view's own call): ")
                                                       + sandboxed.report));
 
-        // The two members that take a URL which Qt 6.11 and 6.12 added inside the allowed modules
-        // (planning workspace, tier5-plans/q1-evidence/item5/qml-6.12-diff.txt) [G1165]:
-        //   Component.setData(data, baseUrl) compiles QML text as if it were a file at baseUrl, so the
-        //     types beside baseUrl are its own: the interceptor refuses the file of one outside the
-        //     view's folder. Control: unsandboxed, the type outside is made.
+        // Members that take a URL or reach a document, in the allowed modules (planning workspace,
+        // tier5-plans/q1-evidence/item5/qml-6.12-diff.txt; Fable's addendum to the item 5 plan review, 1
+        // and 5) [G1165]:
+        //   Component.setData(data, baseUrl), older than 6.11, compiles QML text as if it were a file at
+        //     baseUrl, so the types beside baseUrl are its own: the interceptor refuses the file of one
+        //     outside the view's folder. Control: unsandboxed, the type outside is made.
+        //   Component.loadUrl(url), older too, of a file outside: refused. Control: it is made.
+        //   TextSelection.document (new in 6.11) is the TextEdit's own textDocument, whose writes are the
+        //     known limit above: no other object.
         //   TextSelection.linkTo(destination) puts a link in the text, and loads nothing: no request
         //     reaches the listener and nothing is opened, sandboxed or not. A click on the link is the
         //     view's to handle (TextEdit.linkActivated), and its Qt.openUrlExternally is the opener's.
@@ -1723,7 +1727,15 @@ private slots:
         QVERIFY2(!answer(sandboxed, "setData").contains(QLatin1String("secret=outside-qml")),
                  qPrintable(QStringLiteral("SANDBOX BREACH (Component.setData with a base outside): ")
                             + sandboxed.report));
+        QVERIFY2(answer(control, "loadUrl").contains(QLatin1String("secret=outside-qml")),
+                 qPrintable(QStringLiteral("the control's loadUrl did not make the type outside, so the run "
+                                           "proves nothing: ") + control.report));
+        QVERIFY2(!answer(sandboxed, "loadUrl").contains(QLatin1String("secret=outside-qml")),
+                 qPrintable(QStringLiteral("SANDBOX BREACH (Component.loadUrl of a file outside): ")
+                            + sandboxed.report));
         for (const auto& [run, listener] : {std::pair{&sandboxed, &boxedListener}, std::pair{&control, &openListener}}) {
+            QVERIFY2(answer(*run, "selectionDocument") == QLatin1String("same=true"),
+                     qPrintable(QStringLiteral("a selection's document is not the text's own: ") + run->report));
             QVERIFY2(answer(*run, "linkTo") == QLatin1String("linked=true"),
                      qPrintable(QStringLiteral("linkTo put no link in the text, so the run proves nothing: ")
                                 + run->report));
@@ -1862,10 +1874,11 @@ private slots:
     //   Qt.enumValueToString, enumStringToValue or enumValueToStrings corrupted memory (an address on the
     //   script stack freed as a persistent slot), and the process ended at the next garbage collection,
     //   Qt's own or the view's gc(): 3 runs of 3. They guard the Qt this library pins.
-    //   The setData row: Component.setData (a slot since Qt 6.12) on a declared Component, then
-    //   createObject, ends the process at Qt 6.12.1 (a null read in QQmlPropertyCache::defaultProperty,
-    //   3 runs of 3, in Qt's own qml tool too). A view can end the process it runs in, as before: the known
-    //   issue stands, pinned here so a Qt that fixes it is noticed (XPASS).
+    //   The setData row: Component.setData on a declared Component, then createObject, ends the process
+    //   at Qt 6.12.1 (a null read in QQmlPropertyCache::defaultProperty, 3 runs of 3, in Qt's own qml tool
+    //   too), and at 6.10.2 as well (Fable's addendum to the item 5 plan review, 1). A view can end the
+    //   process it runs in, as before: the known issue stands, pinned here so a Qt that fixes it is
+    //   noticed (XPASS).
     void aViewCallThenAGarbageCollectionLeavesTheProcessUp_data()
     {
         QTest::addColumn<QString>("decls");

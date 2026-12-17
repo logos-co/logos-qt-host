@@ -62,7 +62,7 @@ target_link_libraries(lcn_qt_guard
 if(NOT WIN32)
   target_link_libraries(lcn_qt_guard PRIVATE ${CMAKE_DL_LIBS})
 endif()
-# Qt Quick Templates' popup window, to tell Qt's own text-editing menu from a view's window [G1167];
+# Qt Quick Templates' popup window, to word the line of a window that looks like Qt's text menu [G1167];
 # QQuickWidget, a view's first receiver of a key in an embedder's window [G1166].
 target_link_libraries(lcn_qt_guard PRIVATE Qt6::QuickPrivate Qt6::QuickTemplates2Private Qt6::QuickWidgets)
 target_compile_options(lcn_qt_guard PRIVATE ${LCN_CXX_WARNINGS})
@@ -95,7 +95,9 @@ install(EXPORT LcnQtGuardTargets NAMESPACE LcnQt:: DESTINATION ${CMAKE_INSTALL_L
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/LcnQtGuardConfig.cmake.in" [=[
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
-find_dependency(Qt6 @LCN_QT_VERSION@ EXACT COMPONENTS Core Gui Widgets Network Qml Quick GuiPrivate QmlPrivate)
+# The static library's private links too: a consumer links them ($<LINK_ONLY:...> in the targets file).
+find_dependency(Qt6 @LCN_QT_VERSION@ EXACT COMPONENTS Core Gui Widgets Network Qml Quick GuiPrivate QmlPrivate
+  QuickPrivate QuickTemplates2Private QuickWidgets)
 include("${CMAKE_CURRENT_LIST_DIR}/LcnQtGuardTargets.cmake")
 ]=])
 configure_package_config_file("${CMAKE_CURRENT_BINARY_DIR}/LcnQtGuardConfig.cmake.in"

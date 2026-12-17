@@ -464,7 +464,8 @@ bound and nothing after the end are the embedder's to enforce, not the view's to
 - **Plain QML can end the host, or corrupt its memory.** On Qt 6.10.2 one correct call of `Qt.enumValueToString`
   followed by a garbage collection corrupts memory (fixed upstream in 6.10.3, 6.11 and 6.12). Freezing or sealing a
   `list<int>` property, `Object.assign` or `Reflect.set` with a `Qt.binding()`, and some `console` calls made without
-  a JavaScript frame (`Qt.callLater(console.count, "x")`) crash 6.12.1 as well. In form B every member ends with it,
+  a JavaScript frame (`Qt.callLater(console.count, "x")`) crash 6.12.1 as well, as does `Component.setData` on a
+  declared `Component` followed by `createObject` (a null read, 6.10.2 too; G1165). In form B every member ends with it,
   and a corruption reaches the other members; in form A only that view's host.
 - **Form A:** a confined view is drawn without the GPU, and screen readers do not see it; the embedder's Wayland
   server is what is left to attack.

@@ -244,6 +244,10 @@ public:
                 return refuse(path, "cannot be read: " + errorText(errno));
             if (S_ISLNK(st.st_mode)) {
                 if (!m_rules.developerFolder) return refuse(path, "is a link");
+                // Judged by its own name: Qt reads a link as the file it names.
+                if (isQmldir(path)) return refuse(path, "is a link named qmldir");
+                if (isCompiledQml(path)) return refuse(path, "is a link named as compiled QML");
+                if (isNativeCode(path, {})) return refuse(path, "is a link named as native code");
                 verdict.skippedLinks.push_back(path);
             } else if (S_ISDIR(st.st_mode)) {
                 if (depth + 1 > kMaxDepth)
