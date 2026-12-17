@@ -101,9 +101,13 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
     64 KiB kernels.
   - `R_AARCH64_GLOB_DAT` relocations.
   - Entries start with `bti c`; the jumps go through `x16`.
-- **Status:** built; glibc's loader under `qemu-aarch64 -cpu max` with BTI enforced. Natively: CI only
-  (`ubuntu-24.04-arm`), once the repository is pushed. Not run: 64 KiB pages, since qemu-user gives the guest the
-  host's 4 KiB pages and the CI runner has 4 KiB pages too; `readelf` shows the alignment.
+- **Status:** built.
+  - Tested under glibc's loader, in `qemu-aarch64 -cpu max` with BTI enforced. A native run is CI only
+    (`ubuntu-24.04-arm`), once the repository is pushed.
+  - **Kernels with 16 KiB pages (such as Asahi Linux's) and 64 KiB pages: not run, checked by structure only.**
+    The `elf-structure` check holds `p_align` 0x10000 and RELRO ending on a 64 KiB boundary. qemu-user gives the
+    guest the host's 4 KiB pages, and the CI runner has 4 KiB pages too.
+  - A run on a real 16 or 64 KiB host would be an item of its own.
 
 ### G1149: Format 1, windows-x86_64
 - **Kind:** IMPL (Fable: `RELOCS_STRIPPED` clear) · **Specs:** none.
