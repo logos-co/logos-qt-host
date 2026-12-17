@@ -126,10 +126,12 @@ in
     [ "$(grep -vc '^#' $rel)" = "$want" ] || { echo "--release did not freeze the $want released lines"; exit 1; }
     rv --check >$TMPDIR/o
     grep -qx 'released: format1.txt holds' $TMPDIR/o
-    cp $rel $r/tests/vectors/released/v1.txt
-    if rv --check >/dev/null 2>$TMPDIR/e; then echo "a misnamed released file passed"; exit 1; fi
-    grep -q 'named format<N>.txt' $TMPDIR/e
-    rm $r/tests/vectors/released/v1.txt
+    for bad in v1.txt 1.txt format.txt; do
+      cp $rel $r/tests/vectors/released/$bad
+      if rv --check >/dev/null 2>$TMPDIR/e; then echo "a released file named $bad passed"; exit 1; fi
+      grep -q 'named format<N>.txt' $TMPDIR/e
+      rm $r/tests/vectors/released/$bad
+    done
     sed -i '2s/ [0-9a-f]*$/ 0000000000000000000000000000000000000000000000000000000000000000/' $rel
     if rv --check >/dev/null 2>$TMPDIR/e; then echo "a changed released line passed"; exit 1; fi
     grep -q '^regen-vectors: released format 1 .* changed$' $TMPDIR/e

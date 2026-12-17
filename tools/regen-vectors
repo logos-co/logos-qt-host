@@ -78,7 +78,7 @@ check)
     [ -e "$r" ] || continue
     # The format is the file's name: released/format<N>.txt.
     fmt=$(basename "$r" .txt)
-    fmt=${fmt#format}
+    case $fmt in format*) fmt=${fmt#format} ;; *) fmt= ;; esac
     case $fmt in '' | *[!0-9]*)
       echo "regen-vectors: $(basename "$r"): a released file is named format<N>.txt" >&2
       exit 1

@@ -61,7 +61,9 @@ void lcn_qml_adapter_destroy(logos_module_context_t *context, const char *module
 - Binding is eager everywhere. A process that has not loaded the adapter, and cannot find it, refuses the stub
   at load, before any of the stub's code could run.
 - Only the Qt host may have the adapter where a stub can find it. It must not be on a library path or `PATH`,
-  not beside a plain Module Host, and no other program may have an `LC_RPATH` to its folder.
+  not beside a plain Module Host, and no other program may have an `LC_RPATH` to its folder. Nor may it be in
+  `/usr/local/lib`: dyld looks there for an `@rpath` library when no `LC_RPATH` finds it (seen in the macOS
+  run, with no `LC_RPATH` at all).
 
 **The import slots are read-only after the load** on every platform:
 - Mach-O: `__DATA_CONST` with `SG_READ_ONLY`.
@@ -87,7 +89,7 @@ for the names that are still valid: `spike_shell`, `spike_view`, `spike_block` a
 |---|---|
 | `__TEXT` | vm and file `0..0x4000`, r-x; sections `__text` (40 bytes of code; align 2^2; `S_ATTR_PURE_INSTRUCTIONS \| S_ATTR_SOME_INSTRUCTIONS`) and `__cstring` (the name; align 2^0; `S_CSTRING_LITERALS`) |
 | `__DATA_CONST` | `0x4000..0x8000`, rw-, `SG_READ_ONLY`; section `__got`, 16 bytes, align 2^3, `S_NON_LAZY_SYMBOL_POINTERS`, indirect symbols 3 and 4 (`reserved1` 0) |
-| `__LINKEDIT` | from `0x8000`, r-- |
+| `__LINKEDIT` | from `0x8000`, r--; file size exact, vm size rounded up to `0x4000` |
 | `LC_DYLD_INFO_ONLY` | bind opcodes and the export trie; no rebase, weak or lazy binds |
 | `LC_ID_DYLIB` | `@rpath/lib<module>.view.dylib`, current and compatibility version 1.0.0 |
 | `LC_LOAD_DYLIB` | `@rpath/liblcn_qml_adapter.dylib` (ordinal 1), current and compatibility version 0 |
@@ -99,6 +101,8 @@ for the names that are still valid: `spike_shell`, `spike_view`, `spike_block` a
 | `LC_CODE_SIGNATURE` | covers the whole file before the signature |
 
 Each segment's `maxprot` equals its `initprot`. Each of the three dylib commands has timestamp 2.
+`LC_DYLD_INFO_ONLY` and `LC_SYMTAB` give the padded sizes of the parts they point to (below), and
+`LC_CODE_SIGNATURE`'s size includes the signature's padding to 16 bytes.
 
 **Code.** The code starts at the first 16-byte boundary after the load commands, with the name right after it:
 - `name`: `adr x0, name; ret`
@@ -126,7 +130,8 @@ load.
 - identifier `logos.view.<module>`;
 - SHA-256 over 4 KiB pages, with two special slots (requirements, then an empty Info.plist slot);
 - `execSegLimit` `0x4000`;
-- no team identifier and no CMS blob.
+- no team identifier and no CMS blob;
+- every CodeDirectory field not named here is 0.
 
 The file is padded to a 16-byte boundary.
 
@@ -169,7 +174,7 @@ Up to and including the name, file offset equals address.
 | `PT_GNU_STACK` | (none) | R W, never X | 16 |
 | `PT_GNU_RELRO` | the same range as the RW `PT_LOAD`, ending at `2P` | R | 1 |
 
-`PT_GNU_RELRO` ends on a page boundary inside the RW segment's memory. glibc rounds the end of RELRO down to a
+Each `p_paddr` equals its `p_vaddr`. `PT_GNU_RELRO` ends on a page boundary inside the RW segment's memory. glibc rounds the end of RELRO down to a
 page, so a shorter one would silently not protect the GOT.
 
 **Dynamic section.**
@@ -190,7 +195,7 @@ There is no `DT_RUNPATH` and no `DT_RPATH`.
 `lcn_qml_adapter_destroy` and `lcn_qml_adapter_init`. All five are `STB_GLOBAL`, `STT_FUNC`, `STV_DEFAULT`.
 - The exports are in `.text` (section 6), with the function's address and its size: `name` 12 bytes, `init` and
   `destroy` 17 bytes on x86-64 and 20 on aarch64.
-- The imports are `SHN_UNDF`, with value and size 0.
+- The imports are `SHN_UNDEF`, with value and size 0.
 
 **Code.** Offsets within `.text`: `name` at 0, `init` at 16, `destroy` at 48. Padding is `int3` on x86-64 and
 zero on aarch64.

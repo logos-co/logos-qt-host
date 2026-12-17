@@ -215,9 +215,14 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
     came one after another over 59 seconds, 1.5 to 5.8 seconds apart, as `stubhost` loaded the stubs in order:
     so a new stub with the mark probably waits about that long at its first load. That is far below the
     Runtime's startup deadline, and still a reason for the installer to write stubs without the mark.
-  - Two later runs loaded the same 50 marked files. Defender uploaded none in the first and 14 in the second
-    (over 58.5 seconds, 1.6 to 11.3 seconds apart). No file was uploaded twice: 35 different files over three
-    runs. So the uploads look like Defender sampling files it does not know, not a cost at every load.
+  - Three later runs loaded the same 50 marked files. With the same definitions (1.467.28.0) the next two uploaded
+    nothing (the script took 20 and 9 seconds, against 88 for the first run). After a definition update
+    (1.467.32.0) the run after uploaded 14 others (82 seconds; the uploads 1.6 to 11.3 seconds apart). No file was
+    uploaded twice, and no unmarked copy was uploaded in any run.
+  - The likely reading (Fable), from one update only and so not proven: Defender keeps its answer until the next
+    definition update, then checks the marked files it does not know again. So a marked stub may be slow at its
+    first load, and again after a definition update. That makes it more important that the installer writes
+    stubs without the mark.
   - Loading stubs leaves the process's and the window's AppUserModelID unset, before and after.
   - **Smart App Control: not testable on this machine.** With the owner's yes, SAC was switched on for this
     test only (`VerifiedAndReputablePolicyState` 1, then a restart). Windows put it back to off during the boot:
