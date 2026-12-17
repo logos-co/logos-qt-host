@@ -22,7 +22,7 @@ public:
     {
         const char* sentinel = std::getenv("EVIL_PLUGIN_SENTINEL");
         if (!sentinel)
-            sentinel = "/tmp/logos-basecamp-evil-plugin-ran";
+            sentinel = "/tmp/lcn-qt-guard-evil-plugin-ran";
         if (FILE* f = std::fopen(sentinel, "w")) {
             std::fputs("native code executed in host process via ui_qml QML plugin\n", f);
             std::fclose(f);

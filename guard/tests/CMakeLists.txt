@@ -18,3 +18,6 @@ endfunction()
 # The QML resource checks [G1163]: logosd's rows, and the folder walk.
 lcn_guard_test(tst_view_resources)
 add_test(NAME view_resources COMMAND tst_view_resources)
+
+# The sandbox regression test, from the port.
+add_subdirectory(sandbox)

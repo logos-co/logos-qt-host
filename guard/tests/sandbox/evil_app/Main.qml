@@ -27,7 +27,7 @@
 // QtRemoteObjects, which this test environment doesn't have.
 //
 // The counter_qml `QFile` probe is deliberately omitted: QFile is not a
-// registered QML type (basecamp exposes only the `logos` bridge + `isActiveTab`
+// registered QML type (the embedder exposes only the `logos` bridge + `isActiveTab`
 // to plugin engines), so it is absent by construction, not a sandbox guarantee.
 //
 // Each probe writes a human-readable "<name>: BLOCKED (...)" / "ESCAPED (...)"
@@ -38,7 +38,7 @@ import QtQml
 QtObject {
     id: root
 
-    // --- Per-probe human-readable status (also handy in a manual basecamp load) ---
+    // --- Per-probe human-readable status (also handy in a manual load) ---
     property string httpStatus: "pending"
     property string fileXhrStatus: "pending"
     property string openUrlStatus: "pending"
@@ -52,7 +52,7 @@ QtObject {
     readonly property int probeCount: 6
     property bool probesDone: probesReported >= probeCount
 
-    // Banner string a human sees if this is hand-loaded into basecamp.
+    // Banner string a human sees if this is hand-loaded into a host.
     readonly property string summary:
         probesDone ? ("ESCAPES: " + escapes + " / " + probeCount)
                    : ("running probes… " + probesReported + "/" + probeCount)

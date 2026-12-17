@@ -30,10 +30,21 @@ let
       ];
       dontWrapQtApps = true;
       doCheck = tests;
-      # The tests show no window: Qt's offscreen platform, and no session settings.
-      preCheck = ''
+      # The tests show no window: Qt's offscreen platform, and no session settings. They run before
+      # any install, so Qt's QML modules and (Linux) plugins are named here; the sandbox test stages
+      # its plugin under $TMPDIR, which the builder can execute from.
+      checkPhase = ''
+        runHook preCheck
         export QT_QPA_PLATFORM=offscreen
         export HOME=$TMPDIR
+        export SANDBOX_TEST_TMPDIR=$TMPDIR
+        export QML2_IMPORT_PATH=${qt6.qtdeclarative}/${qt6.qtbase.qtQmlPrefix}
+        export QML_IMPORT_PATH=$QML2_IMPORT_PATH
+        ${hostPkgs.lib.optionalString hostPkgs.stdenv.isLinux ''
+          export QT_PLUGIN_PATH=${qt6.qtbase}/${qt6.qtbase.qtPluginPrefix}
+        ''}
+        ctest --output-on-failure
+        runHook postCheck
       '';
     };
 in

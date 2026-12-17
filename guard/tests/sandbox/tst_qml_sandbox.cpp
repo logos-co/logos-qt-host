@@ -10,7 +10,7 @@
 // sandbox is supposed to provide.
 //
 // This test stands up exactly that attacker layout and drives the REAL
-// production sandbox setup (QmlSandbox::configure — the same code path
+// production sandbox setup (lcn::qt::sandbox::configure — the same code path
 // PluginLoader::loadQmlView uses). The "evil" plugin's constructor writes a
 // sentinel file when it is loaded; the test asserts the sentinel is NEVER
 // created. Two attack vectors are covered:
@@ -86,13 +86,15 @@
 #include <qpa/qplatformdrag.h>
 #include <qpa/qwindowsysteminterface.h>
 
-#include "restricted/AllowedQtModules.h"
-#include "restricted/QmlOpenUrlRefusal.h"
-#include "restricted/QmlSandbox.h"
-#include "restricted/RefusedModulesInterceptor.h"
-#include "restricted/SharedLogosModules.h"
-#include "restricted/SandboxImages.h"
-#include "restricted/ViewEnvironment.h"
+#include <lcn/qt/AllowedQtModules.h>
+#include <lcn/qt/QmlOpenUrlRefusal.h>
+#include <lcn/qt/QmlSandbox.h>
+#include <lcn/qt/RefusedModulesInterceptor.h>
+#include <lcn/qt/SharedLogosModules.h>
+#include <lcn/qt/SandboxImages.h>
+#include <lcn/qt/ViewEnvironment.h>
+
+using namespace lcn::qt::sandbox;
 
 namespace {
 
@@ -130,30 +132,6 @@ QString evilAppDir()
 #endif
 }
 
-// logos-qml-check (T1), built from the view runtime: the sandbox and it read one list (F10).
-QString qmlCheckTool()
-{
-    if (const QByteArray fromEnv = qgetenv("LOGOS_QML_CHECK"); !fromEnv.isEmpty())
-        return QString::fromLocal8Bit(fromEnv);
-#ifdef LOGOS_QML_CHECK
-    return QStringLiteral(LOGOS_QML_CHECK);
-#else
-    return QString();
-#endif
-}
-
-// Runs T1 over `path`: its exit code (1 on findings, 0 clean, 2 on an error; -1 if it did not run)
-// and what it printed.
-int runQmlCheck(const QString& path, QString* output)
-{
-    QProcess p;
-    p.setProcessChannelMode(QProcess::MergedChannels);
-    p.start(qmlCheckTool(), {path});
-    if (!p.waitForFinished(30000) || p.exitStatus() != QProcess::NormalExit) return -1;
-    if (output) *output = QString::fromUtf8(p.readAll());
-    return p.exitCode();
-}
-
 // A drag of `file` from outside onto `target` at (50, 50), marked spontaneous by hand: enter, move,
 // drop. Through notify(), as QtTest sends input: sendEvent() clears the flag. Qt never marks a real
 // drag so (platformDropOnto below); this is the second way the drop tests try.
@@ -162,10 +140,10 @@ void dragFileOnto(QObject* target, const QString& file)
     QMimeData mime;
     mime.setUrls({QUrl::fromLocalFile(file)});
     const QPoint at(50, 50);
-    QDragEnterEvent enter(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QDragEnterEvent enter(QPointF(at), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QSpontaneKeyEvent::setSpontaneous(&enter);
     QCoreApplication::instance()->notify(target, &enter);
-    QDragMoveEvent move(at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QDragMoveEvent move(QPointF(at), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QSpontaneKeyEvent::setSpontaneous(&move);
     QCoreApplication::instance()->notify(target, &move);
     QDropEvent drop(QPointF(at), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
@@ -448,7 +426,7 @@ private:
             if (!qtRoot.isEmpty())
                 engine.addImportPath(qtRoot);
             if (applySandbox)
-                QmlSandbox::configure(&engine, installDir, viewPath, /*appLibDir=*/QString());
+                lcn::qt::sandbox::configure(&engine, installDir, viewPath, /*appLibDir=*/QString());
             QQmlComponent component(&engine, QUrl::fromLocalFile(viewPath));
             // create() forces type compilation/instantiation; harmless if errored.
             QScopedPointer<QObject> obj(component.create());
@@ -509,10 +487,8 @@ private:
     }
 
     // Loads <appDir>/view.qml importing the staged module, with qtRoot on the
-    // import path as QML_IMPORT_PATH puts Qt's own roots. With `t1`, also runs logos-qml-check over
-    // the same view: its exit code and output.
-    void loadQtModuleView(const QString& dir, bool sandboxed, bool& loaded, QString& errors,
-                          int* t1 = nullptr, QString* t1Output = nullptr)
+    // import path as QML_IMPORT_PATH puts Qt's own roots.
+    void loadQtModuleView(const QString& dir, bool sandboxed, bool& loaded, QString& errors)
     {
         QTemporaryDir tmp(workRoot() + QStringLiteral("/tst_qml_sandbox-XXXXXX"));
         QVERIFY(tmp.isValid());
@@ -524,12 +500,11 @@ private:
         const QString view = appDir + QStringLiteral("/view.qml");
         writeFile(view, QStringLiteral("import QtQml\nimport %1\n"
                                        "QtObject { property QtObject p: Probe {} }\n").arg(uri));
-        if (t1) *t1 = runQmlCheck(view, t1Output);
 
         QQmlEngine engine;
         engine.addImportPath(qtRoot);
         if (sandboxed)
-            QmlSandbox::configure(&engine, appDir, view, /*appLibDir=*/QString());
+            lcn::qt::sandbox::configure(&engine, appDir, view, /*appLibDir=*/QString());
         QQmlComponent component(&engine, QUrl::fromLocalFile(view));
         QScopedPointer<QObject> obj(component.create());
         loaded = !component.isError() && !obj.isNull();
@@ -561,7 +536,7 @@ private:
         const QString view = tmp.path() + QStringLiteral("/view.qml");
         writeFile(view, QStringLiteral("import QtQml\nimport %1\nQtObject {}\n").arg(uri));
         QQmlEngine engine;
-        if (sandboxed) QmlSandbox::configure(&engine, tmp.path(), view, /*appLibDir=*/QString());
+        if (sandboxed) lcn::qt::sandbox::configure(&engine, tmp.path(), view, /*appLibDir=*/QString());
         QQmlComponent component(&engine, QUrl::fromLocalFile(view));
         QScopedPointer<QObject> obj(component.create());
         if (errors) *errors = component.errorString();
@@ -591,29 +566,6 @@ private:
             "    Component.onCompleted: settings.sync()\n"
             "}\n").arg(QUrl::fromLocalFile(*outside).toString(), QUrl::fromLocalFile(*ini).toString()));
         return view;
-    }
-
-    // Files under `dir` (C++ sources, not tests) that make a QML engine (a QQuickWidget, QQmlEngine,
-    // QQuickView or QQmlApplicationEngine) without putting the six-module refusal or the full sandbox
-    // on it (A4 on 8d64782).
-    QStringList enginesWithoutTheRefusalUnder(const QString& dir)
-    {
-        static const QRegularExpression makes(
-            QStringLiteral(R"((new\s+(QQuickWidget|QQmlEngine|QQuickView|QQmlApplicationEngine)\b)|(\bQQmlApplicationEngine\s+\w+)|(\bQQmlEngine\s+\w+\s*[;({]))"));
-        QStringList found;
-        QDirIterator it(dir, {QStringLiteral("*.cpp"), QStringLiteral("*.h"), QStringLiteral("*.mm")}, QDir::Files,
-                        QDirIterator::Subdirectories);
-        while (it.hasNext()) {
-            const QString path = it.next();
-            QFile f(path);
-            if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
-            const QString text = QString::fromUtf8(f.readAll());
-            if (!makes.match(text).hasMatch()) continue;
-            if (text.contains(QStringLiteral("refuseHandingModules(")) || text.contains(QStringLiteral("QmlSandbox::configure(")))
-                continue;
-            found << path;
-        }
-        return found;
     }
 
     // evil_app/FileReach.qml staged at <root>/app, with <root>/outside's markers and a file inside
@@ -704,12 +656,12 @@ private:
     void runFileReach(const QString& root, const QString& view, bool sandboxed, FileReachOutcome& out,
                       const ReachListener* listener = nullptr, bool refuseOpener = false)
     {
-        if (refuseOpener) logos::restricted::installQmlOpenUrlRefusal();
+        if (refuseOpener) lcn::qt::installQmlOpenUrlRefusal();
         const auto restoreOpener = qScopeGuard([refuseOpener] {
-            if (refuseOpener) logos::restricted::removeQmlOpenUrlRefusalForTesting();
+            if (refuseOpener) lcn::qt::removeQmlOpenUrlRefusalForTesting();
         });
         QQmlEngine engine;
-        if (sandboxed) QmlSandbox::configure(&engine, QFileInfo(view).absolutePath(), view, /*appLibDir=*/QString());
+        if (sandboxed) lcn::qt::sandbox::configure(&engine, QFileInfo(view).absolutePath(), view, /*appLibDir=*/QString());
         // Canvas.save and grabToImage need the view rendered: an offscreen window, software renderer.
         QQuickWindow window;
         window.resize(200, 200);
@@ -754,47 +706,6 @@ private:
                          .arg(out.read).arg(out.savedAs).arg(out.overwritten).arg(out.canvas).arg(out.grab)
                          .arg(out.insideRead).arg(out.insideSaved).arg(out.canvasInside).arg(out.grabInside)
                          .arg(parts.join(QStringLiteral("; ")), reachReport);
-    }
-
-    // Every QML or script file under `dir` that calls Qt.openUrlExternally.
-    static QStringList openUrlExternallyCallsUnder(const QString& dir)
-    {
-        static const QRegularExpression call(QStringLiteral("\\bQt\\s*\\.\\s*openUrlExternally\\b"));
-        QStringList found;
-        QDirIterator it(dir, {QStringLiteral("*.qml"), QStringLiteral("*.js"), QStringLiteral("*.mjs")},
-                        QDir::Files, QDirIterator::Subdirectories);
-        while (it.hasNext()) {
-            const QString path = it.next();
-            QFile f(path);
-            if (!f.open(QIODevice::ReadOnly | QIODevice::Text) || QString::fromUtf8(f.readAll()).contains(call))
-                found << path;
-        }
-        found.sort();
-        return found;
-    }
-
-    // Every `import <refused>` line in the QML files under `dir`, as "file: uri".
-    static QStringList refusedImportsUnder(const QString& dir)
-    {
-        QStringList found;
-        QDirIterator it(dir, {QStringLiteral("*.qml"), QStringLiteral("*.js"), QStringLiteral("*.mjs")},
-                        QDir::Files, QDirIterator::Subdirectories);
-        while (it.hasNext()) {
-            const QString path = it.next();
-            QFile f(path);
-            if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                found << path + QStringLiteral(": unreadable");
-                continue;
-            }
-            const QString text = QString::fromUtf8(f.readAll());
-            for (const RefusedQtModule& m : kRefusedQtModules()) {
-                const QRegularExpression re(QStringLiteral("(^|[\\n;])\\s*import\\s+%1(\\s|;|$)")
-                                                .arg(QRegularExpression::escape(m.uri)),
-                                            QRegularExpression::MultilineOption);
-                if (re.match(text).hasMatch()) found << path + QStringLiteral(": ") + m.uri;
-            }
-        }
-        return found;
     }
 
 private slots:
@@ -872,7 +783,7 @@ private slots:
                             "QtObject { property Gadget g: Gadget {} }\n"));
 
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), view, /*appLibDir=*/QString());
+        lcn::qt::sandbox::configure(&engine, dir.path(), view, /*appLibDir=*/QString());
         QQmlComponent component(&engine, QUrl::fromLocalFile(view));
         QScopedPointer<QObject> obj(component.create());
         QVERIFY2(!component.isError(),
@@ -1023,7 +934,7 @@ private slots:
         qunsetenv("QML_PLUGIN_PATH");
         engine.addPluginPath(dir.path() + QStringLiteral("/added"));
         QCOMPARE(engine.pluginPathList().size(), 3);
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + QStringLiteral("/view.qml"),
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + QStringLiteral("/view.qml"),
                               /*appLibDir=*/QString());
         QCOMPARE(engine.pluginPathList(), QStringList{QStringLiteral(".")});
     }
@@ -1059,7 +970,7 @@ private slots:
                                        "QtObject { property Gadget g: Gadget {} }\n").arg(module));
 
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), view, /*appLibDir=*/QString());
+        lcn::qt::sandbox::configure(&engine, dir.path(), view, /*appLibDir=*/QString());
         QQmlComponent component(&engine, QUrl::fromLocalFile(view));
         QScopedPointer<QObject> obj(component.create());
         QVERIFY2(!component.isError(), qPrintable(component.errorString()));
@@ -1075,7 +986,7 @@ private slots:
     // network deny (HTTP + file via XMLHttpRequest), URL-interceptor blocking
     // of remote/foreign-scheme loads (Loader/Image) and out-of-sandbox file
     // reads, and Qt.openUrlExternally. They all drive the SAME production
-    // sandbox config (QmlSandbox::configure) so a regression in any of these
+    // sandbox config (lcn::qt::sandbox::configure) so a regression in any of these
     // older guarantees — easy to introduce now that the policy was refactored
     // out of PluginLoader — fails here instead of silently shipping.
 
@@ -1089,7 +1000,7 @@ private slots:
         QVERIFY(dir.isValid());
 
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
                               /*appLibDir=*/QString());
 
         // The engine's NAM is the one XMLHttpRequest uses under the hood.
@@ -1115,7 +1026,7 @@ private slots:
         QVERIFY(dir.isValid());
 
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
                               /*appLibDir=*/QString());
         QNetworkAccessManager* nam = engine.networkAccessManager();
         QVERIFY2(nam, "sandbox left the engine without a network access manager");
@@ -1140,7 +1051,7 @@ private slots:
         QVERIFY(dir.isValid());
 
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
                               /*appLibDir=*/QString());
 
         const QUrl remote(QStringLiteral("http://example.com/fake.qml"));
@@ -1164,7 +1075,7 @@ private slots:
         QVERIFY(dir.isValid());
 
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
                               /*appLibDir=*/QString());
 
         const QUrl outside = QUrl::fromLocalFile(QStringLiteral("/etc/hosts"));
@@ -1190,7 +1101,7 @@ private slots:
         writeFile(dir.path() + "/asset.txt", QStringLiteral("hello\n"));
 
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
                               /*appLibDir=*/QString());
 
         const QUrl inside = QUrl::fromLocalFile(dir.path() + "/asset.txt");
@@ -1215,7 +1126,7 @@ private slots:
         QVERIFY(dir.isValid());
 
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
                               /*appLibDir=*/QString());
 
         // Inside the install dir but does not exist -> canonicalPath is empty.
@@ -1257,7 +1168,7 @@ private slots:
         writeFile(qmldir, QStringLiteral("module Logos.%1\n").arg(module));
 
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
                               /*appLibDir=*/QString());
 
         const QUrl probe = QUrl::fromLocalFile(qmldir);
@@ -1278,7 +1189,7 @@ private slots:
         QVERIFY(dir.isValid());
 
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml",
                               /*appLibDir=*/QString());
 
         const QUrl qrc(QStringLiteral("qrc:/qt/qml/Foo/Bar.qml"));
@@ -1301,14 +1212,8 @@ private slots:
                                                                "no view may use")));
         bool loaded = false;
         QString errors;
-        int t1 = -1;
-        QString t1Output;
-        loadQtModuleView(dir, /*sandboxed=*/true, loaded, errors, &t1, &t1Output);
+        loadQtModuleView(dir, /*sandboxed=*/true, loaded, errors);
         QVERIFY2(!loaded, qPrintable(QStringLiteral("SANDBOX BREACH: an app imported %1").arg(dir)));
-        const QString uri = QString(dir).replace(QLatin1Char('/'), QLatin1Char('.'));
-        QVERIFY2(t1 == 1 && t1Output.contains(QStringLiteral("[import] import %1:").arg(uri)),
-                 qPrintable(QStringLiteral("logos-qml-check did not refuse import %1 (exit %2): %3")
-                                .arg(uri).arg(t1).arg(t1Output)));
     }
 
     // Without the sandbox every module above loads, so a block there is the
@@ -1351,7 +1256,7 @@ private slots:
 
         QQmlEngine engine;
         engine.addImportPath(qtRoot);
-        QmlSandbox::configure(&engine, appDir, view, /*appLibDir=*/QString());
+        lcn::qt::sandbox::configure(&engine, appDir, view, /*appLibDir=*/QString());
         // The log names what was blocked and what an app may use instead.
         QTest::ignoreMessage(QtWarningMsg, QRegularExpression(
             QStringLiteral("Blocked qmldir file import \".*/QtWebView/qmldir\": of Qt's QML modules, "
@@ -1411,14 +1316,11 @@ private slots:
 
         QTest::failOnWarning(QRegularExpression(QStringLiteral("Blocked")));
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, tmp.path(), view, /*appLibDir=*/QString());
+        lcn::qt::sandbox::configure(&engine, tmp.path(), view, /*appLibDir=*/QString());
         QQmlComponent component(&engine, QUrl::fromLocalFile(view));
         QScopedPointer<QObject> obj(component.create());
         QVERIFY2(!component.isError(), qPrintable(component.errorString()));
         QVERIFY(!obj.isNull());
-
-        QString t1Output;
-        QCOMPARE(runQmlCheck(view, &t1Output), 0);
     }
 
     // QtQml.WorkerScript is not held by the list (F10), measured at 6.10.2: QtQml's own qmldir imports it
@@ -1458,7 +1360,7 @@ private slots:
                 if (f.open(QIODevice::ReadOnly)) *view = QString::fromUtf8(f.readAll());
             }
             QQmlEngine engine;
-            if (sandboxed) QmlSandbox::configure(&engine, QFileInfo(path).absolutePath(), path, /*appLibDir=*/QString());
+            if (sandboxed) lcn::qt::sandbox::configure(&engine, QFileInfo(path).absolutePath(), path, /*appLibDir=*/QString());
             QQmlComponent component(&engine, QUrl::fromLocalFile(path));
             QScopedPointer<QObject> obj(component.create());
             if (obj.isNull()) return false;
@@ -1468,7 +1370,7 @@ private slots:
             return true;
         };
 
-        QString got, directView;
+        QString got;
         QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("Blocked URL import \".*/outside/worker\\.js\"")));
         QVERIFY(run(/*sandboxed=*/true, "outside", /*direct=*/false, &got));
         QVERIFY2(got.isEmpty(), qPrintable(QStringLiteral("SANDBOX BREACH: a worker outside the view's folder ran: ") + got));
@@ -1477,15 +1379,9 @@ private slots:
         QVERIFY(run(/*sandboxed=*/false, "outside", /*direct=*/false, &got));
         QCOMPARE(got, QStringLiteral("ran-outside"));
 
-        // A direct import: T1 refuses it; the sandbox cannot (pinned, so a Qt that stops registering it
-        // with QtQml is noticed).
-        const bool loaded = run(/*sandboxed=*/true, "app", /*direct=*/true, &got, &directView);
-        QTemporaryDir t1(workRoot() + QStringLiteral("/tst_qml_sandbox-XXXXXX"));
-        writeFile(t1.path() + QStringLiteral("/view.qml"), directView);
-        QString t1Output;
-        QCOMPARE(runQmlCheck(t1.path() + QStringLiteral("/view.qml"), &t1Output), 1);
-        QVERIFY2(t1Output.contains(QStringLiteral("[import] import QtQml.WorkerScript: loaded by a listed module itself")),
-                 qPrintable(t1Output));
+        // A direct import: the sandbox cannot refuse it (pinned, so a Qt that stops registering it with
+        // QtQml is noticed); logos-qml-check refuses it, in the port's copy of this row.
+        const bool loaded = run(/*sandboxed=*/true, "app", /*direct=*/true, &got);
         QEXPECT_FAIL("", "QtQml.WorkerScript comes with QtQml (its qmldir imports it auto; the process has its types): "
                          "T1 refuses the direct import, the interceptor refuses a worker outside", Continue);
         QVERIFY2(!loaded, "the sandbox refused a direct import of QtQml.WorkerScript");
@@ -1561,7 +1457,7 @@ private slots:
         QString seen[2], seenOwn[2];
         for (int sandboxed : {1, 0}) {
             QQmlEngine engine;
-            if (sandboxed) QmlSandbox::configure(&engine, tmp.path(), shown, /*appLibDir=*/QString());
+            if (sandboxed) lcn::qt::sandbox::configure(&engine, tmp.path(), shown, /*appLibDir=*/QString());
             QQuickWindow window;
             window.resize(200, 200);
             QQmlComponent component(&engine, QUrl::fromLocalFile(shown));
@@ -1619,18 +1515,13 @@ private slots:
             QTest::ignoreMessage(QtWarningMsg, QRegularExpression(
                 QStringLiteral("Blocked qmldir file import \".*/QtQml/XmlListModel/qmldir\": of Qt's QML modules")));
             QQmlEngine engine;
-            QmlSandbox::configure(&engine, QFileInfo(boxedView).absolutePath(), boxedView, /*appLibDir=*/QString());
+            lcn::qt::sandbox::configure(&engine, QFileInfo(boxedView).absolutePath(), boxedView, /*appLibDir=*/QString());
             QQmlComponent component(&engine, QUrl::fromLocalFile(boxedView));
             QScopedPointer<QObject> obj(component.create());
             QVERIFY2(obj.isNull(), "SANDBOX BREACH: a view imported QtQml.XmlListModel");
             QVERIFY2(component.errorString().contains(QStringLiteral("QtQml.XmlListModel")),
                      qPrintable(component.errorString()));
         }
-
-        QString t1Output;
-        QCOMPARE(runQmlCheck(boxedView, &t1Output), 1);
-        QVERIFY2(t1Output.contains(QStringLiteral("[import] import QtQml.XmlListModel: not on the sandbox's list")),
-                 qPrintable(t1Output));
 
         QQmlEngine engine;
         QQmlComponent component(&engine, QUrl::fromLocalFile(openView));
@@ -1688,7 +1579,7 @@ private slots:
             QTest::ignoreMessage(QtWarningMsg,
                                  QRegularExpression(QStringLiteral("no view may use Qt\\.labs\\.folderlistmodel")));
             QQmlEngine engine;
-            QmlSandbox::configure(&engine, appDir, view, /*appLibDir=*/QString());
+            lcn::qt::sandbox::configure(&engine, appDir, view, /*appLibDir=*/QString());
             QQmlComponent component(&engine, QUrl::fromLocalFile(view));
             QScopedPointer<QObject> obj(component.create());
             QVERIFY2(obj.isNull(), "SANDBOX BREACH: the planted view loaded");
@@ -1778,7 +1669,7 @@ private slots:
         QVERIFY2(none(sandboxed.reach[0]), qPrintable(QStringLiteral("SANDBOX BREACH (the view's own call): ")
                                                       + sandboxed.report));
         // Probe 1 (tested): the worker's network manager comes from the view engine's deny-all factory.
-        // (Its Qt.include of an address ends the process: aWorkersIncludeOfAnAddressEndsItsProcess.)
+        // (Its Qt.include of an address is refused: aWorkersIncludeOfAnAddressIsRefused.)
         const FileReachOutcome::Reach& worker = sandboxed.reach[1];
         QVERIFY2(!worker.xhrFile, qPrintable(QStringLiteral("a worker's XMLHttpRequest read a file: ") + sandboxed.report));
         QVERIFY2(!worker.xhrNet, qPrintable(QStringLiteral("a worker's XMLHttpRequest reached an address: ")
@@ -1823,8 +1714,8 @@ private slots:
         {
             QTest::failOnWarning(QRegularExpression(QStringLiteral("Blocked")));
             QQmlEngine engine;
-            QmlSandbox::configure(&engine, tmp.path(), view, /*appLibDir=*/QString());
-            QCOMPARE(QmlSandbox::refusedModulesInProcess(&engine), QStringList());
+            lcn::qt::sandbox::configure(&engine, tmp.path(), view, /*appLibDir=*/QString());
+            QCOMPARE(lcn::qt::sandbox::refusedModulesInProcess(&engine), QStringList());
         }
         {
             // As the shell's own QML would, if it imported them.
@@ -1837,21 +1728,22 @@ private slots:
             QVERIFY2(!o.isNull(), qPrintable(c.errorString()));
         }
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, tmp.path(), view, /*appLibDir=*/QString());
+        lcn::qt::sandbox::configure(&engine, tmp.path(), view, /*appLibDir=*/QString());
         QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral(
-            "Basecamp's process has loaded QtCore, Qt\\.labs\\.folderlistmodel, which no view may use")));
-        const QStringList found = QmlSandbox::refusedModulesInProcess(&engine);
+            "this program's process has loaded QtCore, Qt\\.labs\\.folderlistmodel, which no view may use")));
+        const QStringList found = lcn::qt::sandbox::refusedModulesInProcess(&engine);
         QCOMPARE(found, (QStringList{QStringLiteral("QtCore"), QStringLiteral("Qt.labs.folderlistmodel")}));
     }
 
     // Fable's row (qml-surface-design-review.md, "Addendum: the worker probes, and the opener"): a
-    // worker's Qt.include of an address. At Qt 6.10.2 it ends the process before any request: a worker
-    // has no QQmlEngine, so QV4Include skips the fetch and reads a reply it never made (QV4Include::
-    // finished(), a null pointer). So a view can end the process it runs in: the shell's, for a marked
-    // app, which already runs with the person's authority; a view host's, which only loses that view.
-    // Each run is a child process (this binary, --worker-include), sandboxed as the shell runs a view.
-    // Control: the same worker's include of a script inside the view's folder answers.
-    void aWorkersIncludeOfAnAddressEndsItsProcess()
+    // worker's Qt.include of an address. At Qt 6.10.2 it ended the process before any request: a worker
+    // had no QQmlEngine, so QV4Include skipped the fetch and read a reply it never made (QV4Include::
+    // finished(), a null pointer), and a view could end the process it runs in. At Qt 6.12.1 [G1165] the
+    // include asks the view engine's network manager, the sandbox's deny-all one refuses it, and the
+    // include answers with a network error (status 2) having run nothing; the process goes on. Each
+    // run is a child process (this binary, --worker-include), sandboxed as a host runs a view. Control:
+    // the same worker's include of a script inside the view's folder answers.
+    void aWorkersIncludeOfAnAddressIsRefused()
     {
         QTemporaryDir dir(workRoot() + QStringLiteral("/tst_qml_sandbox-XXXXXX"));
         QVERIFY(dir.isValid());
@@ -1886,9 +1778,13 @@ private slots:
         QVERIFY2(insideEnd == QLatin1String("exit 0") && inside.contains(QLatin1String("NAME=\"inside-include\"")),
                  qPrintable(QStringLiteral("the control did not include its own script, so the run proves nothing: ")
                             + insideEnd + QLatin1Char('\n') + inside));
-        QVERIFY2(addressEnd == QLatin1String("crashed"),
-                 qPrintable(QStringLiteral("a worker's Qt.include of an address no longer ends the process (a Qt "
-                                           "change): judge what it reaches now. ") + addressEnd + QLatin1Char('\n')
+        QVERIFY2(addressEnd == QLatin1String("exit 0")
+                     && address.contains(QStringLiteral("Blocked network GET \"http://127.0.0.1:%1/filereach-worker-include")
+                                             .arg(listener.port()))
+                     && address.contains(QLatin1String("ANSWER status=2 NAME=undefined")),
+                 qPrintable(QStringLiteral("a worker's Qt.include of an address is no longer refused by the network "
+                                           "manager with a network error (a Qt change; at 6.10.2 it ended the "
+                                           "process): judge what it reaches now. ") + addressEnd + QLatin1Char('\n')
                             + address));
         QCOMPARE(listener.requests(), QStringList());
     }
@@ -1930,7 +1826,7 @@ private slots:
             refusedOpened = listener.openedUrls();
         }
         qWarning().noquote() << "FileReach, the shell's provider:" << refused.report;
-        QVERIFY(!logos::restricted::qmlOpenUrlRefusalInstalled());
+        QVERIFY(!lcn::qt::qmlOpenUrlRefusalInstalled());
 
         for (int i : {0, 1}) {
             const FileReachOutcome::Reach& c = control.reach[i];
@@ -1973,9 +1869,9 @@ private slots:
         const QString expected = QStringLiteral("app=1 input=1 hints=1 fonts=1 plugin=%1")
                                      .arg(QGuiApplication::platformName());
         QCOMPARE(check(), expected);  // Qt Quick's own
-        logos::restricted::installQmlOpenUrlRefusal();
+        lcn::qt::installQmlOpenUrlRefusal();
         const QString refusing = check();
-        logos::restricted::removeQmlOpenUrlRefusalForTesting();
+        lcn::qt::removeQmlOpenUrlRefusalForTesting();
         QCOMPARE(refusing, expected);
 
         QQmlGuiProvider base;
@@ -1986,109 +1882,10 @@ private slots:
         QCOMPARE(check(), expected);
     }
 
-    // Both mains install the provider before their application object, and so before any engine; the
-    // shell's own QML never calls Qt.openUrlExternally (a link the shell opens goes through C++), so the
-    // provider takes nothing from the shell. Planted control: the scan finds a planted call.
-    void theShellsOwnQmlNeverCallsQtOpenUrlExternally()
-    {
-        for (const char* file : {"app/main.cpp", "app/qml_host/main.cpp"}) {
-            QFile f(QStringLiteral(BASECAMP_REPO_DIR "/") + QLatin1String(file));
-            QVERIFY2(f.open(QIODevice::ReadOnly | QIODevice::Text), qPrintable(f.fileName()));
-            const QString text = QString::fromUtf8(f.readAll());
-            const qsizetype installed = text.indexOf(QLatin1String("logos::restricted::installQmlOpenUrlRefusal();"));
-            static const QRegularExpression appObject(QStringLiteral("\\bQ(Gui)?Application app\\("));
-            QVERIFY2(installed >= 0, qPrintable(QStringLiteral("%1 does not install the provider").arg(QLatin1String(file))));
-            QVERIFY2(text.indexOf(appObject) > installed,
-                     qPrintable(QStringLiteral("%1 installs it after its application object").arg(QLatin1String(file))));
-        }
-        for (const char* dir : {"src", "qt-ios", "app"}) {
-            const QString path = QStringLiteral(BASECAMP_REPO_DIR "/") + QLatin1String(dir);
-            QVERIFY2(QFileInfo::exists(path), qPrintable(path));
-            const QStringList found = openUrlExternallyCallsUnder(path);
-            QVERIFY2(found.isEmpty(), qPrintable(found.join(QStringLiteral("\n"))));
-        }
-        QTemporaryDir tmp(workRoot() + QStringLiteral("/tst_qml_sandbox-XXXXXX"));
-        QVERIFY(QDir().mkpath(tmp.path() + QStringLiteral("/a")));
-        writeFile(tmp.path() + QStringLiteral("/a/Planted.qml"),
-                  QStringLiteral("import QtQuick\nText { onLinkActivated: (l) => Qt .openUrlExternally(l) }\n"));
-        writeFile(tmp.path() + QStringLiteral("/Fine.qml"), QStringLiteral("import QtQuick\nItem {}\n"));
-        QCOMPARE(openUrlExternallyCallsUnder(tmp.path()), QStringList{tmp.path() + QStringLiteral("/a/Planted.qml")});
-    }
-
-    // So the check never fires in Basecamp, the shell's own QML imports none of them. Planted
-    // control: the same scan finds a planted import.
-    void theShellsOwnQmlImportsNoRefusedModule()
-    {
-        for (const char* dir : {"src", "qt-ios", "app"}) {
-            const QString path = QStringLiteral(BASECAMP_REPO_DIR "/") + QLatin1String(dir);
-            QVERIFY2(QFileInfo::exists(path), qPrintable(path));
-            const QStringList found = refusedImportsUnder(path);
-            QVERIFY2(found.isEmpty(), qPrintable(found.join(QStringLiteral("\n"))));
-        }
-        QVERIFY(QFileInfo::exists(QStringLiteral(BASECAMP_REPO_DIR "/src/Basecamp/Settings/AppearanceView.qml")));
-
-        QTemporaryDir tmp(workRoot() + QStringLiteral("/tst_qml_sandbox-XXXXXX"));
-        QVERIFY(QDir().mkpath(tmp.path() + QStringLiteral("/a")));
-        writeFile(tmp.path() + QStringLiteral("/a/Planted.qml"),
-                  QStringLiteral("import QtQuick\nimport QtQuick.Dialogs as D\nItem {}\n"));
-        writeFile(tmp.path() + QStringLiteral("/Fine.qml"),
-                  QStringLiteral("import QtQuick\n// import QtCore is not on this line's start\nItem { property string s: \"import QtCore\" }\n"));
-        QCOMPARE(refusedImportsUnder(tmp.path()),
-                 QStringList{tmp.path() + QStringLiteral("/a/Planted.qml: QtQuick.Dialogs")});
-    }
-
-    // The WorkerScript addendum's item 4: QML_XHR_ALLOW_FILE_READ and _WRITE are cleared at the start of
-    // the shell and of the view host, before their application objects and so before any engine. Qt
-    // reads each once, so the order is part of the rule. Then a plain engine, with no deny-all manager,
-    // reads no local file. The control that the variable matters is the FileReach probe's unsandboxed
-    // run, which sets it and reads (qtFileWritesAreAKnownLimitReadsAreRefused).
-    void theShellAndTheViewHostClearTheXhrFileVariables()
-    {
-        for (const char* file : {"app/main.cpp", "app/qml_host/main.cpp"}) {
-            QFile f(QStringLiteral(BASECAMP_REPO_DIR "/") + QLatin1String(file));
-            QVERIFY2(f.open(QIODevice::ReadOnly | QIODevice::Text), qPrintable(f.fileName()));
-            const QString text = QString::fromUtf8(f.readAll());
-            const qsizetype cleared = text.indexOf(QLatin1String("logos::restricted::clearViewWideningVariables();"));
-            static const QRegularExpression appObject(QStringLiteral("\\bQ(Gui)?Application app\\("));
-            const qsizetype app = text.indexOf(appObject);
-            QVERIFY2(cleared >= 0, qPrintable(QStringLiteral("%1 does not clear the variables").arg(QLatin1String(file))));
-            QVERIFY2(app > cleared, qPrintable(QStringLiteral("%1 clears them after its application object")
-                                                   .arg(QLatin1String(file))));
-        }
-
-        for (const char* name : logos::restricted::kViewWideningVariables) qputenv(name, "1");
-        logos::restricted::clearViewWideningVariables();
-        for (const char* name : logos::restricted::kViewWideningVariables)
-            QVERIFY2(!qEnvironmentVariableIsSet(name), name);
-
-        QTemporaryDir tmp(workRoot() + QStringLiteral("/tst_qml_sandbox-XXXXXX"));
-        writeFile(tmp.path() + QStringLiteral("/secret.txt"), QStringLiteral("local-secret"));
-        writeFile(tmp.path() + QStringLiteral("/view.qml"), QStringLiteral(
-            "import QtQml\n"
-            "QtObject {\n"
-            "    property string got: \"\"\n"
-            "    Component.onCompleted: {\n"
-            "        const x = new XMLHttpRequest()\n"
-            "        x.onreadystatechange = function () { if (x.readyState === XMLHttpRequest.DONE) got = \"status=\" + x.status + \" text=\" + x.responseText }\n"
-            "        try { x.open(\"GET\", Qt.resolvedUrl(\"secret.txt\")); x.send() } catch (e) { got = \"threw \" + e }\n"
-            "    }\n"
-            "}\n"));
-        QQmlEngine engine;  // no sandbox: Qt's own network manager
-        // Qt's own refusal, which only the variables lift (the test fails if it is not said).
-        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral(
-                                               "^XMLHttpRequest: Using GET on a local file is disabled by default")));
-        QQmlComponent component(&engine, QUrl::fromLocalFile(tmp.path() + QStringLiteral("/view.qml")));
-        QScopedPointer<QObject> obj(component.create());
-        QVERIFY2(!obj.isNull(), qPrintable(component.errorString()));
-        QTest::qWait(500);  // a request Qt refuses never finishes: give one that runs the time to
-        const QString got = obj->property("got").toString();
-        QVERIFY2(!got.contains(QLatin1String("local-secret")), qPrintable(got));
-    }
-
     // A4 on 8d64782: an engine of the shell's own refuses the six modules, and still imports what the
     // shell uses. The refused engine goes first: once any engine in this process has loaded a module,
     // Qt imports it without its qmldir. Planted control: a plain engine, after it, imports each one.
-    void theShellsOwnEnginesRefuseTheSixModules()
+    void anEngineWithTheRefusalRefusesTheSixModules()
     {
         auto loads = [](QQmlEngine& engine, const QString& imports, const QString& name) {
             QQmlComponent c(&engine);
@@ -2102,7 +1899,7 @@ private slots:
         QStringList refusedButLoaded, allowedButFailed;
         {
             QQmlEngine shell;
-            QVERIFY(QmlSandbox::refuseHandingModules(&shell));
+            QVERIFY(lcn::qt::sandbox::refuseHandingModules(&shell));
             for (const RefusedQtModule& refused : kRefusedQtModules())
                 if (loads(shell, QStringLiteral("import QtQml\nimport ") + refused.uri, refused.uri).isEmpty())
                     refusedButLoaded << refused.uri;
@@ -2127,30 +1924,6 @@ private slots:
                  qPrintable(QStringLiteral("the control did not load, so the refusal proves nothing: ") + plainFailed.join(QStringLiteral("\n"))));
     }
 
-    // A4 on 8d64782: every QML engine Basecamp's process makes, outside the tests, carries the
-    // refusal (src/ShellQuickWidget.h, the view frame) or the full sandbox (a view's engine).
-    // Planted control: a file that makes an engine and does neither is found; with the call, it is not.
-    void everyEngineOfTheShellRefusesTheSixModules()
-    {
-        for (const char* dir : {"src", "app"}) {
-            const QString path = QStringLiteral(BASECAMP_REPO_DIR "/") + QLatin1String(dir);
-            QVERIFY2(QFileInfo::exists(path), qPrintable(path));
-            const QStringList found = enginesWithoutTheRefusalUnder(path);
-            QVERIFY2(found.isEmpty(), qPrintable(found.join(QStringLiteral("\n"))));
-        }
-        QVERIFY(QFileInfo::exists(QStringLiteral(BASECAMP_REPO_DIR "/src/ShellQuickWidget.h")));
-
-        QTemporaryDir tmp(workRoot() + QStringLiteral("/tst_qml_sandbox-XXXXXX"));
-        writeFile(tmp.path() + QStringLiteral("/Bare.cpp"), QStringLiteral("void f() { auto* w = new QQuickWidget(nullptr); }\n"));
-        writeFile(tmp.path() + QStringLiteral("/Stack.cpp"), QStringLiteral("void g() { QQmlEngine engine; }\n"));
-        writeFile(tmp.path() + QStringLiteral("/Refused.cpp"),
-                  QStringLiteral("void h() { auto* w = new QQuickWidget(nullptr);\n"
-                                 "  QmlSandbox::refuseHandingModules(w->engine()); }\n"));
-        QStringList found = enginesWithoutTheRefusalUnder(tmp.path());
-        found.sort();
-        QCOMPARE(found, (QStringList{tmp.path() + QStringLiteral("/Bare.cpp"), tmp.path() + QStringLiteral("/Stack.cpp")}));
-    }
-
     // ----------------------------------------------------------------------
     // In-memory images: the scoped provider that lets a sandboxed plugin show
     // pictures it was handed as data: URLs, without opening data: to the sandbox.
@@ -2161,7 +1934,7 @@ private slots:
         QTemporaryDir dir(workRoot() + QStringLiteral("/tst_sandbox_images-XXXXXX"));
         QVERIFY(dir.isValid());
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
         SandboxImages* images = imagesOf(engine);
         QVERIFY(images);
 
@@ -2189,7 +1962,7 @@ private slots:
 
         // Another QML engine must not have access to this engine's images.
         QQmlEngine second;
-        QmlSandbox::configure(&second, dir.path(), dir.path() + "/view.qml", QString());
+        lcn::qt::sandbox::configure(&second, dir.path(), dir.path() + "/view.qml", QString());
         QString why;
         QVERIFY(loadImage(second, url, QSize(), &why).isNull());
         QVERIFY(!why.isEmpty());
@@ -2202,7 +1975,7 @@ private slots:
         QTemporaryDir dir(workRoot() + QStringLiteral("/tst_sandbox_images-XXXXXX"));
         QVERIFY(dir.isValid());
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
         SandboxImages* images = imagesOf(engine);
         QVERIFY(images);
 
@@ -2229,7 +2002,7 @@ private slots:
         QTemporaryDir dir(workRoot() + QStringLiteral("/tst_sandbox_images-XXXXXX"));
         QVERIFY(dir.isValid());
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
         SandboxImages* images = imagesOf(engine);
         QVERIFY(images);
 
@@ -2275,7 +2048,7 @@ private slots:
         QTemporaryDir dir(workRoot() + QStringLiteral("/tst_sandbox_images-XXXXXX"));
         QVERIFY(dir.isValid());
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
         SandboxImages* images = imagesOf(engine);
         QVERIFY(images);
 
@@ -2298,7 +2071,7 @@ private slots:
         SandboxImages::limits().appCompressedBytes = 64LL * 1024 * 1024;
         SandboxImages::limits().globalCompressedBytes = costOf(b) + costOf(c) + costOf(a) / 2;
         QQmlEngine other;
-        QmlSandbox::configure(&other, dir.path(), dir.path() + "/view.qml", QString());
+        lcn::qt::sandbox::configure(&other, dir.path(), dir.path() + "/view.qml", QString());
         SandboxImages* otherImages = imagesOf(other);
         QVERIFY(otherImages);
         QVERIFY2(otherImages->sourceFor(a).isEmpty(), "Basecamp as a whole is over budget");
@@ -2314,7 +2087,7 @@ private slots:
         QTemporaryDir dir(workRoot() + QStringLiteral("/tst_sandbox_images-XXXXXX"));
         QVERIFY(dir.isValid());
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
         SandboxImages* images = imagesOf(engine);
         QVERIFY(images);
 
@@ -2343,7 +2116,7 @@ private slots:
         QTemporaryDir dir(workRoot() + QStringLiteral("/tst_sandbox_images-XXXXXX"));
         QVERIFY(dir.isValid());
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
         SandboxImages* images = imagesOf(engine);
         QVERIFY(images);
 
@@ -2373,7 +2146,7 @@ private slots:
         QTemporaryDir dir(workRoot() + QStringLiteral("/tst_sandbox_images-XXXXXX"));
         QVERIFY(dir.isValid());
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
         SandboxImages* images = imagesOf(engine);
         QVERIFY(images);
 
@@ -2406,7 +2179,7 @@ private slots:
         QVERIFY(dir.isValid());
         {
             auto engine = std::make_unique<QQmlEngine>();
-            QmlSandbox::configure(engine.get(), dir.path(), dir.path() + "/view.qml", QString());
+            lcn::qt::sandbox::configure(engine.get(), dir.path(), dir.path() + "/view.qml", QString());
             SandboxImages* images = imagesOf(*engine);
             QVERIFY(images);
             auto* provider = dynamic_cast<QQuickAsyncImageProvider*>(engine->imageProvider(QStringLiteral("sandbox-media")));
@@ -2455,7 +2228,7 @@ private slots:
         QList<QQuickImageResponse*> neverDelivered;
         for (int round = 0; round < 6; ++round) {
             auto engine = std::make_unique<QQmlEngine>();
-            QmlSandbox::configure(engine.get(), dir.path(), dir.path() + "/view.qml", QString());
+            lcn::qt::sandbox::configure(engine.get(), dir.path(), dir.path() + "/view.qml", QString());
             SandboxImages* images = imagesOf(*engine);
             QVERIFY(images);
             auto* provider = dynamic_cast<QQuickAsyncImageProvider*>(
@@ -2491,7 +2264,7 @@ private slots:
         QTemporaryDir dir(workRoot() + QStringLiteral("/tst_sandbox_images-XXXXXX"));
         QVERIFY(dir.isValid());
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
+        lcn::qt::sandbox::configure(&engine, dir.path(), dir.path() + "/view.qml", QString());
         SandboxImages* images = imagesOf(engine);
         auto* provider = dynamic_cast<QQuickAsyncImageProvider*>(
             engine.imageProvider(QStringLiteral("sandbox-media")));
@@ -2527,7 +2300,7 @@ private slots:
         std::vector<std::unique_ptr<QQmlEngine>> engines;
         for (int app = 0; app < 8; ++app) {
             engines.push_back(std::make_unique<QQmlEngine>());
-            QmlSandbox::configure(engines.back().get(), dir.path(), dir.path() + "/view.qml", QString());
+            lcn::qt::sandbox::configure(engines.back().get(), dir.path(), dir.path() + "/view.qml", QString());
         }
 
         std::atomic_bool stop{false};
@@ -2603,7 +2376,7 @@ private slots:
         const QString view = appDir + "/Main.qml";
 
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, appDir, view, /*appLibDir=*/QString());
+        lcn::qt::sandbox::configure(&engine, appDir, view, /*appLibDir=*/QString());
         QQmlComponent component(&engine, QUrl::fromLocalFile(view));
         QScopedPointer<QObject> obj(component.create());
         QVERIFY2(!component.isError(),
@@ -2650,7 +2423,7 @@ private slots:
         QVERIFY2(QFileInfo::exists(view), "evil_app/evil_import.qml missing");
 
         QQmlEngine engine;
-        QmlSandbox::configure(&engine, appDir, view, /*appLibDir=*/QString());
+        lcn::qt::sandbox::configure(&engine, appDir, view, /*appLibDir=*/QString());
         QQmlComponent component(&engine, QUrl::fromLocalFile(view));
         // The import of EvilModule must not resolve: its qmldir declares a native
         // plugin and lives under the untrusted install dir, so the interceptor
@@ -2660,7 +2433,7 @@ private slots:
     }
 };
 
-// The child of aWorkersIncludeOfAnAddressEndsItsProcess: a view in <dir>, sandboxed as the shell runs
+// The child of aWorkersIncludeOfAnAddressIsRefused: a view in <dir>, sandboxed as the shell runs
 // one, whose worker (<dir>/reach_worker.js) includes <url>. Prints the answer and exits 0; 3 if none.
 static int workerIncludeChild(const QString& dir, const QString& url)
 {
@@ -2678,7 +2451,7 @@ static int workerIncludeChild(const QString& dir, const QString& url)
         "  }\n"
         "}\n").arg(url));
     QQmlEngine engine;
-    QmlSandbox::configure(&engine, dir, view, /*appLibDir=*/QString());
+    lcn::qt::sandbox::configure(&engine, dir, view, /*appLibDir=*/QString());
     QObject::connect(&engine, &QQmlEngine::exit, QCoreApplication::instance(), &QCoreApplication::exit);
     QQmlComponent component(&engine, QUrl::fromLocalFile(view));
     QScopedPointer<QObject> obj(component.create());
@@ -2694,7 +2467,7 @@ int main(int argc, char* argv[])
 {
     if (argc == 4 && qstrcmp(argv[1], "--worker-include") == 0) {
         QGuiApplication app(argc, argv);
-        logos::restricted::installQmlOpenUrlRefusal();
+        lcn::qt::installQmlOpenUrlRefusal();
         return workerIncludeChild(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]));
     }
     QGuiApplication app(argc, argv);
