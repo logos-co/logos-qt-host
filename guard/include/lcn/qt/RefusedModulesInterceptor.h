@@ -1,18 +1,18 @@
 #pragma once
 // A4 on 8d64782: the six Qt modules that hand a view file paths (AllowedQtModules.h
-// kRefusedQtModules) are refused on the shell's own engines too, not only on a view's.
+// kRefusedQtModules) are refused on the embedder's own engines too, not only on a view's.
 //
 // Qt imports a module whose types the process already has without reading its qmldir, so a view's
 // sandbox cannot refuse a module that another engine in the process has loaded. In a view host the
-// sandboxed engine is the only one. In the shell's process the shell's own engines have no sandbox:
-// a view loaded earlier keeps running, and if a shell engine loaded one of the six later, that view
-// could import it then. With this on every shell engine, no engine in the process loads them through
-// QML; lcn::qt::sandbox::refusedModulesInProcess(), run before each view loads, stays the check for what is
-// linked in.
+// sandboxed engine is the only one. In the embedder's process the embedder's own engines have no sandbox:
+// a view loaded earlier keeps running, and if an embedder's engine loaded one of the six later, that view
+// could import it then. With this on every engine of the embedder's, no engine in the process loads them
+// through QML; lcn::qt::sandbox::refusedModulesInProcess(), run before each view loads, stays the check for
+// what is linked in.
 //
-// Header-only, so main_ui (src/) uses it without linking the sandbox. It refuses nothing but the six
-// modules' folders under the engine's import roots: the shell's own QML and Qt's other modules load
-// as before.
+// Header-only, so an embedder's module (Basecamp's main_ui) uses it without linking the sandbox. It refuses
+// nothing but the six modules' folders under the engine's import roots: the embedder's own QML and Qt's other
+// modules load as before.
 #include <lcn/qt/AllowedQtModules.h>
 
 #include <QDebug>
@@ -55,7 +55,7 @@ public:
     // The folders of the six under `importRoots` (Qt's import paths) that exist. Roots inside the
     // program's resources (`qrc:`, `:`) are skipped (Fable's smaller point on f6fe657): every output
     // the flake builds links a shared Qt, whose modules are folders, and the resources hold only
-    // Basecamp's own static modules (src/CMakeLists.txt's qt_import_qml_plugins). A static Qt would
+    // the embedder's own static modules (Basecamp's qt_import_qml_plugins). A static Qt would
     // put the six there, out of this refusal's sight; qt-ios is the one such target, and no flake
     // output builds it. lcn::qt::sandbox::refusedModulesInProcess() still checks before each view loads.
     static QHash<QString, QString> refusedDirsUnder(const QStringList& importRoots) {

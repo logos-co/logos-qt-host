@@ -22,7 +22,7 @@ class SandboxImages final : public QObject {
 public:
     // Every number a reviewer may want to tune. The defaults are the budgets
     // asked for in review: 64 MB compressed and 64 MB decoded per app, 192 MB
-    // compressed and 128 MB decoded across all of Basecamp. Process-wide;
+    // compressed and 128 MB decoded across the process. Process-wide;
     // change them before the first engine is configured (tests do).
     struct Limits {
         qint64 appCompressedBytes    = 64LL * 1024 * 1024;
@@ -48,7 +48,7 @@ public:
 
     // Returns the image:// URL for a data:image/jpeg|png;base64 URL, or an empty
     // string if it is not a JPEG/PNG data URL, is too big, or this app (or
-    // Basecamp as a whole) is over its budget. Calling it again with the same
+    // the process as a whole) is over its budget. Calling it again with the same
     // string is cheap and returns the same URL.
     Q_INVOKABLE QString sourceFor(const QString& dataUrl);
 

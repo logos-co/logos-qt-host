@@ -16,8 +16,8 @@ namespace lcn::qt::sandbox {
 Q_DECLARE_LOGGING_CATEGORY(lcLcnSandbox)
 
 // `s` in quotes, with its quotes, backslashes, line breaks and other control characters escaped
-// (QDebug's quoting): a path, URL or title a view chose, inside one of the shell's own lines, cannot end
-// the quoted part and go on as the shell's words (Fable's log review §5).
+// (QDebug's quoting): a path, URL or title a view chose, inside one of the embedder's own lines, cannot end
+// the quoted part and go on as the embedder's words (Fable's log review §5).
 inline QString quoted(const QString& s)
 {
     QString out;
@@ -26,7 +26,7 @@ inline QString quoted(const QString& s)
 }
 
 // How many of one engine's refusals (a blocked import, a blocked network request) are logged: the first
-// kLogged, then one line saying the rest are not, so a view cannot rotate the shell's own history out of
+// kLogged, then one line saying the rest are not, so a view cannot rotate the embedder's own history out of
 // the log with refusals (Fable's log review §4.3). Shared by the engine's URL interceptor and its network
 // factory; thread-safe, as Qt asks both from its loader threads.
 class RefusalBudget {

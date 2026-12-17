@@ -8,7 +8,7 @@
 
 #include <memory>
 
-// The shell's first private Qt header (QmlOpenUrlRefusal.h): QQmlGuiProvider and QQml_setGuiProvider,
+// The library's first private Qt header (QmlOpenUrlRefusal.h): QQmlGuiProvider and QQml_setGuiProvider,
 // exported from QtQml (Qt 6.10.2, private/qqmlglobal_p.h l.248-260).
 #include <QtQml/private/qqmlglobal_p.h>
 

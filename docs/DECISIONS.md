@@ -6,7 +6,7 @@ every repository. Labels:
 - `[Gn]`: a recorded decision;
 - `IMPL`: this repository's default.
 
-The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
+The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169 unused).
 
 ### G1140: The repository, local and cheap to rename
 - **Kind:** IMPL · **Specs:** none.
@@ -302,6 +302,125 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
     patches, all but `openssl.patch` (which common drops already) apply to 2.2.14.
 - **Status:** the pin and the UCRT set: built. Windows Qt and Nim: phase 6 and common's next release.
 
+### G1159: The guard library: the port's QML sandbox, window guard and prompt keys, here
+- **Kind:** IMPL (planning's item 5 go, 2026-12-17; q1 item 5 plan §1; Fable's plan review) · **Specs:** none
+  (the presentation profile, `docs/PRESENTATION-PROFILE.md` §7).
+- **Decision:**
+  - logos-basecamp's `app/restricted/` (27 files) and `app/views/PromptKeys.h`, at eb7995ea, are `guard/`: a CMake
+    project of its own, the static library `LcnQt::guard` (C++17, `-Wall -Wextra -Werror`), exported as the CMake
+    package `LcnQtGuard`. Copied byte for byte first, so every later change shows as a diff against the port.
+  - Namespaces `lcn::qt` and `lcn::qt::sandbox`, includes `<lcn/qt/...>`; Basecamp-named identifiers renamed.
+  - Built only with `hostPkgs`' Qt (G1158): the library uses Qt's private API (QmlPrivate, GuiPrivate, QuickPrivate,
+    QuickTemplates2Private), and its CMake refuses any other version. It links QuickWidgets for the trusted-dialog
+    guard (G1166).
+  - The one C++20 construct (a template lambda in `AllowedQtModules.h`) is two function templates with the same
+    result, so a C++17 module includes it (Fable §7). On Qt 6.12, `QV4::Scope::alloc` is private: the console
+    frame's call slots come from `constructUndefined`.
+  - **One image per process** (`Embedder.h`, `guard/README.md`): the window guard, the drop refuser, the matcher,
+    the trusted-dialog guard, the image limits, the view log and the opener's provider are one per process.
+  - Basecamp's switch to the library is a branch of the port (`q1/qt-guard-lib`), unmerged until the repository's
+    name (Q-D) is settled (planning, P2).
+- **Status:** built and tested on the Mac, offscreen and on cocoa.
+
+### G1160: The list of QML modules comes from logos-view-module-runtime, a source-only input (temporary)
+- **Kind:** IMPL, temporary (planning's P1 yes) · **Specs:** none.
+- **Decision:** the flake takes logos-view-module-runtime as a source-only input (`flake = false`), for
+  `qt-sdk/include/logos/qt/view/qml_imports.hpp`: the one list of QML modules a view may load, which
+  logos-qml-check reads too. Nothing of the runtime is built or linked. When the view kit moves here (phase 6),
+  the list moves with it and the input goes.
+- **Status:** built.
+
+### G1161: The embedder names itself; the library names no program
+- **Kind:** IMPL (q1 item 5 plan §9.10; Fable's plan review, the eleven strings) · **Specs:** none.
+- **Decision:**
+  - `lcn::qt::setEmbedderNames()` takes the display name and the two log categories (the sandbox's and a view's),
+    once at start; they are frozen at the first read. Defaults: "this program", `lcn.qt.sandbox`, `lcn.qt.view`.
+    The `qrc:` names and the console frame's name are `lcn`'s.
+  - **The categories' bytes are kept in the library's own storage** (at most 127 bytes, no NUL; a longer one is
+    refused). The view log tells the embedder's lines by the module that holds a line's category name, and a name
+    on the heap is in no module: with Basecamp's names set, its own lines were read as a view's or as "other".
+    Found when the port's view-log test ran with Basecamp's names (G1164).
+- **Status:** built; `tst_view_log` runs with Basecamp's names, so every line it expects is the port's.
+
+### G1162: `LcnQt::guard_headers`, header-only
+- **Kind:** IMPL (q1 item 5 plan §9.10) · **Specs:** none.
+- **Decision:** a header-only target for a module that only refuses Qt's path-handing modules on engines of its own
+  (`RefusedModulesInterceptor.h`; Basecamp's main_ui), with no code of the library's and no private Qt API. A test
+  module links only it, with undefined symbols an error.
+- **Status:** built.
+
+### G1163: The QML resource checks, in C++, before a view's engine exists
+- **Kind:** IMPL (refactor plan §1.3; q1 item 5 plan §2, §9.11; Fable §8) · **Specs:** none.
+- **Decision:**
+  - `ViewResources.h`: logosd's pure functions (`ui_views/uiresource.nim`) line by line, plus the 64-bit fat Mach-O
+    magics, which logosd's list lacks (a logosd fix, reported to planning). A walk of a view's folder by descriptor
+    follows no link.
+  - `untrustedRoots()` is the one computation `configure()` and the folder check share; `refuseViewFolders()` runs
+    the check before a view's engine exists. The app's declared backend is exempt as native code only. In a
+    developer's QML source folder a link is skipped with one log line; in the install folder it refuses.
+  - Known limits: the files can change between the check and the engine's reads. Until phase 6 deletes logosd's view
+    code the checks exist twice; a fix to one is made in both.
+- **Status:** built; logosd's rows ported with the same inputs, plus the folder cases.
+
+### G1164: The port's tests, moved with the code
+- **Kind:** IMPL (q1 item 5 plan §9.8) · **Specs:** none.
+- **Decision:**
+  - `tst_qml_sandbox` and its fixtures (evil_app, evil_plugin), and the rows of `view_windows_test`,
+    `view_console_test` and `view_log_test` that read no source of the port's, run on the library. Each view is
+    shown as Basecamp shows one: a `QQuickWidget` under `configure()` (`tests/ViewSurface.h`). The three view tests
+    are made by scripts from the port's files, with the renames listed in them; the rows that read the port's
+    sources stay in the port.
+  - The view-log test found two bugs in the moved code: the categories on the heap (G1161), and a view's line
+    counted one byte short against its 1 MiB, its line feed (the port counted it through `sizeof`).
+  - The guard's rows (`tst_view_windows`, `tst_trusted_dialog`) are installed with the tests package, and run once
+    more on the platform's own windows in a logged-in session.
+- **Status:** on the Mac, every test offscreen; the guard's rows also on cocoa.
+
+### G1165: Qt 6.12.1: what changed for a view, and the rows that hold it
+- **Kind:** evidence and IMPL (q1 item 5 plan §3; Fable's plan review F5) · **Specs:** none.
+- **Decision:** what Qt 6.12.1 changes for a view was listed against 6.10.2, from Qt's own files and a probe run
+  with each Qt's `qml` (evidence in planning's `tier5-plans/q1-evidence/item5/`):
+  - **Modules new in 6.12.1** (`Qt.labs.StyleKit` and its `impl`, `QtQml.DesignSupport`, `QtQuick.Controls.Native`)
+    are off the list: a row imports each, refused, before its control loads it unsandboxed. In this process a module
+    the process has loaded is imported without its qmldir, the documented limit.
+  - **Members that take a URL**, new in the allowed modules: `Component.setData(data, baseUrl)` compiles QML text as
+    if it were a file there, and the interceptor refuses the type beside a base outside the view's folder (the
+    control makes it); `TextSelection.linkTo(url)` puts a link in the text and loads nothing.
+  - **JS globals and `Qt`:** only `Qt.escapeHtml` is new, and the `URL` and `URLSearchParams` prototypes now have
+    members; nothing loads. Types written in QML and singletons: the text-editing menu and its actions (G1167),
+    `DoubleSpinBox`, `QtQuick.Color` and `QML.Easing`.
+  - **A worker's `Qt.include` of an address** no longer ends the process; it is refused (status 1 or 2).
+  - **A view can still end its process:** `Component.setData` on a declared `Component`, then `createObject`, is a
+    null read in `QQmlPropertyCache::defaultProperty` (3 of 3, in Qt's own `qml` too), pinned as an expected
+    failure. The enum calls that corrupted memory at 6.10.2 pass, three rows in a child process.
+  - **QML debugging stays off:** a process that links the library ignores `-qmljsdebugger=…,block` and says so; the
+    embedder's programs must be checked the same way (`guard/README.md`).
+- **Status:** built; the rows pass on the Mac.
+
+### G1166: The trusted-dialog helper, and no view takes a key or the focus while one is open
+- **Kind:** IMPL (planning's item 5 go: the O15/Q2 rule; Fable's plan review §3.1, §3.2, mechanism (c); the design
+  session: process-wide, the bounce accepted) · **Specs:** none.
+- **Decision:** `TrustedDialog.h` replaces `PromptKeys.h`. `trustDialog()` gives a dialog profile §7.6 rules 2 and 3.
+  While any trusted dialog is shown, in the whole process (rule 5):
+  - key, input-method and shortcut events to a view's receiver are dropped, a `ShortcutOverride` claimed (but the
+    macOS menu's question);
+  - view windows get `Qt::WindowDoesNotAcceptFocus` (restored only where it was set), and the focus a view's window
+    takes goes back to the dialog, queued; after five times in one second its window is hidden until the last
+    dialog closes, logged once;
+  - the input method's signals are blocked, and a secret field in the dialog answers caret, anchor, position and
+    text queries with fixed values. `Qt.inputMethod.queryFocusObject` is not callable from QML at 6.12.1.
+  - Not covered: the mouse. Not checked by hand yet: an input method's candidate window and an input method in use.
+- **Status:** built; each mechanism with its control, offscreen and on cocoa.
+
+### G1167: Qt's own text-editing menu in a view
+- **Kind:** IMPL (q1 item 5 plan §9.5; Fable §6) · **Specs:** none.
+- **Decision:** Qt 6.12.1's styles give `TextField` and `TextArea` a right-click menu that is a window of its own,
+  so the window guard refuses it in a view, as any window. It is told apart by its class
+  (`TextEditingContextMenu_QMLTYPE…`) and the Controls file that made it (Qt's own `qrc:` or import folder), and
+  logged once per process at debug level; cut, copy and paste in a view are typed. A view that opens the menu itself
+  or makes one at a Controls URL is refused too and gets only that line.
+- **Status:** built; four rows.
+
 ---
 
 | Row | Title | Kind | Section |
@@ -325,3 +444,12 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169.
 | G1156 | the loader tests | IMPL | tests |
 | G1157 | the name test is exhaustive and against common | IMPL | tests |
 | G1158 | `hostPkgs` on its own nixpkgs, release-26.11; a UCRT Windows set | decision | repo |
+| G1159 | the guard library: the port's sandbox, window guard and prompt keys | IMPL | guard |
+| G1160 | the QML module list from logos-view-module-runtime, source only (temporary) | IMPL | guard |
+| G1161 | the embedder names itself; the library names no program | IMPL | guard |
+| G1162 | `LcnQt::guard_headers`, header-only | IMPL | guard |
+| G1163 | the QML resource checks, in C++, before a view's engine exists | IMPL | guard |
+| G1164 | the port's tests, moved with the code | IMPL | guard |
+| G1165 | Qt 6.12.1: what changed for a view, and the rows that hold it | evidence + IMPL | guard |
+| G1166 | the trusted-dialog helper; no view takes a key or the focus while one is open | IMPL | guard |
+| G1167 | Qt's own text-editing menu in a view | IMPL | guard |

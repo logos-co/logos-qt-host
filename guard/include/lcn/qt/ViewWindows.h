@@ -17,15 +17,15 @@
 
 // No window of a view's own (design note O13; Fable's covering-windows note §2, §5 item 1). A view's
 // `Window`, `ApplicationWindow`, a popup with `popupType: Popup.Window` or a window it makes with
-// `Qt.createQmlObject` could stand over the shell's confirmations (the install and uninstall dialogs, the
+// `Qt.createQmlObject` could stand over the embedder's confirmations (the install and uninstall dialogs, the
 // password prompts) and take the click meant for them. So in a process that shows views no Qt Quick
-// window is ever shown but those the host names: the shell's own windows are Qt Widgets, so it names
+// window is ever shown but those the host names: the embedder's own windows are Qt Widgets, so it names
 // none; the Linux view host names its QQuickView.
 //
 // Refusing the import does not do it: `Window` is a type of QtQuick itself. So one filter on the
 // application acts when a window is about to be shown (QEvent::Show, which Qt sends after it made the
 // native window and before it shows it): a QQuickWindow not named loses its native window, so nothing
-// is shown, and then its modality, else Qt still counts it as modal and the shell takes no input. Both
+// is shown, and then its modality, else Qt still counts it as modal and the embedder takes no input. Both
 // happen with the window's signals blocked, so none of the view's handlers runs inside a refusal: a
 // handler could set the modality back (Fable's review of the branch §1), and one that shows the window
 // again on onVisibleChanged was refused again inside its own refusal, about 725 deep, until QML's stack
@@ -35,7 +35,7 @@
 // window, nor for a window released while its view is torn down. A view's menus, combo boxes, tooltips
 // and dialogs open inside its own area (Popup.Item, the Basic style's default) and are not windows.
 // QQuickWidget's own window never gets a Show (qquickwidget.cpp keeps it invisible), so a view shown in
-// the shell, and the shell's own QML, are untouched.
+// the embedder, and the embedder's own QML, are untouched.
 //
 // It stops plain QML. Native code in a shared host is not stopped: the design accepts that already.
 //
@@ -51,9 +51,9 @@ namespace lcn::qt::sandbox {
 // Qt::AA_DontUseNativeMenuWindows such a menu is a Popup.Window, which the guard refuses. In Qt 6.10.2
 // only Qt Quick's Menu reads that attribute (qquickmenu.cpp). A menu in a view's `MenuBar` does not: the
 // bar decides, by Qt::AA_DontUseNativeMenuBar (qquickmenubar.cpp), and a native bar's menu opened with
-// popup() was an AppKit menu over the shell's window; a `MenuBar` made later also gave the view's hidden
+// popup() was an AppKit menu over the embedder's window; a `MenuBar` made later also gave the view's hidden
 // window a native window (Fable's native-menus review §1). With both attributes a view's `MenuBar` is
-// drawn inside the view and its menus open there. The shell's own menu bar stays native because
+// drawn inside the view and its menus open there. The embedder's own menu bar stays native because
 // Window::createMenuBar() sets it so before its first menu (QMenuBar::setNativeMenuBar overrides the
 // attribute; set after a menu, the bar lost that menu); its widget menus read neither attribute. Called
 // before the application object is made, in both mains, so no menu is made without them.
@@ -121,7 +121,7 @@ public:
             logOnce(window);
         {
             // No handler of the view's runs inside a refusal: hiding it would show it again, and a
-            // modality it sets back would block the shell.
+            // modality it sets back would block the embedder.
             const QSignalBlocker quiet(window);
             window->destroy();
             window->setModality(Qt::NonModal);
@@ -182,8 +182,9 @@ private:
         return nullptr;
     }
 
-    // The view as the host named its engine. An engine it did not name (none in Basecamp: configure()
-    // names each) by the folder of the outermost context below the engine's root, the view's own file.
+    // The view as the host named its engine. An engine it did not name (none when every view engine is
+    // made by configure(), which names each) by the folder of the outermost context below the engine's root,
+    // the view's own file.
     static QString whoIs(QQmlEngine* engine, QQmlContext* context)
     {
         if (engine) {
@@ -210,7 +211,7 @@ private:
     int m_refused = 0;
 };
 
-// The process's guard: installed by the first call, before the first view (the shell's main and the
+// The process's guard: installed by the first call, before the first view (the embedder's main and the
 // view host's), for as long as the application lives.
 inline WindowGuard* refuseViewWindows()
 {

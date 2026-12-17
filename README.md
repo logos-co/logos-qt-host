@@ -14,6 +14,7 @@ The repository's name is provisional (RELEASING.md lists where it appears).
 | `stub/` | `liblcn_viewstub` and `lcn-viewstub`: the view-stub emitter, the only one (the Qt host's check, the view kit and Basecamp's installer all use it) | `docs/STUB-FORMAT.md` |
 | `check/` | `liblcn_stubcheck`: the before-load check (a view stub of this platform, or a pair on the trusted-native list) and the list, found only beside the program | `docs/TRUSTED-NATIVE.md` |
 | `include/lcn/qml_adapter.h` | the QML adapter's two entry points, part of stub format 1 | `docs/STUB-FORMAT.md` §1 |
+| `guard/` | `liblcn_qt_guard` (`LcnQt::guard`, static): the QML sandbox, the window guard, the trusted-dialog helper and its activation guard, a view's log and console, the QML resource checks; `LcnQt::guard_headers` for a module that only refuses Qt's path-handing modules on its own engines | `guard/README.md`, `docs/PRESENTATION-PROFILE.md` §7 |
 | `nix/host-pkgs.nix` | `hostPkgs`: the one nixpkgs for everything in the Qt host's process, Windows cross set included | `docs/DECISIONS.md` G1142 |
 | `tests/` | units, the name test against logos-sdk-common, the vectors, loader tests on every platform, W1 for Windows | `docs/STUB-FORMAT.md` §7 |
 
@@ -28,6 +29,8 @@ nix flake check                # every check for this system
 nix build .#w1-windows         # (Linux) the Windows bundle; run run-w1.ps1 on Windows 11
 nix run .#apple-checks         # (macOS) the stubs read by Apple's own tools
 nix run .#regen-vectors        # rewrite tests/vectors/format1.txt from the emitter
+nix build .#lcn-qt-guard       # the guard library (guard/README.md)
+nix build .#lcn-qt-guard-tests # the same, its tests run, the guard's rows installed for a run on real windows
 ```
 
 **Qt and the libraries of the Qt host's process** come only from `hostPkgs`:

@@ -15,16 +15,16 @@ namespace lcn::qt::sandbox {
 
 // The QML modules a view may load are one list, the view runtime's logos/qt/view/qml_imports.hpp
 // (F10; QML surface design §2 item 3), which logos-qml-check (T1) reads too. These adapt it for the
-// sandbox. Nothing else in Basecamp lists a Qt module.
+// sandbox. Nothing else in the library lists a Qt module.
 //
 // An entry is one exact folder under each of Qt's import roots, and nothing under it: QtQml lets
 // neither QtQml/XmlListModel nor QtQml/WorkerScript in. Every other Qt module is blocked; QtWebView,
 // QtWebEngine and QtRemoteObjects, for example, open connections of their own that the deny-all
-// network manager never sees. Of QtQuick.Controls' styles only Basic's folders are on it: the shell and the
-// view host set that style (QQuickStyle::setStyle), so a platform style (macOS, Fusion) never loads.
+// network manager never sees. Of QtQuick.Controls' styles only Basic's folders are on it: the embedder and
+// the view host set that style (QQuickStyle::setStyle), so a platform style (macOS, Fusion) never loads.
 //
-// This holds only while Basecamp's own process loads none of the other Qt QML modules (linked, or
-// imported by the shell's QML): Qt imports a module whose types are already registered in the process
+// This holds only while the embedder's own process loads none of the other Qt QML modules (linked, or
+// imported by the embedder's QML): Qt imports a module whose types are already registered in the process
 // without reading its qmldir (tst_qml_sandbox's aRefusedModuleTheProcessLoadedIsCaughtAtLoad).
 // lcn::qt::sandbox::refusedModulesInProcess() checks that for kRefusedQtModules() before a view loads.
 
@@ -55,7 +55,7 @@ inline const QStringList& kViewImportableQtModules()
 
 // Qt's modules that hand a view a file path, or write a file where the view says (Fable's review of
 // the QML surface design, P1; a planted view did both through the sandbox at 70b4d0a). Refused even
-// where an allowed folder would hold them, and named so the load check and the shell's own QML
+// where an allowed folder would hold them, and named so the load check and the embedder's own QML
 // (tst_qml_sandbox) are held to the same list. What replaces them is Host.pickFile and Host.saveFile.
 struct RefusedQtModule {
     QString dir;  // under each of Qt's import roots
@@ -65,9 +65,10 @@ struct RefusedQtModule {
 
 namespace detail {
 
-// Entry I, read as a constant expression so main_ui (which includes this header via
-// RefusedModulesInterceptor.h) never ODR-uses logos::qt::view::qml_imports::kRefusedQtModules and
-// stays free of logos::qt:: symbols under symbol-gate. C++17: a function template, not a template lambda.
+// Entry I, read as a constant expression so a module that includes this header through
+// RefusedModulesInterceptor.h (Basecamp's main_ui) never ODR-uses
+// logos::qt::view::qml_imports::kRefusedQtModules and stays free of logos::qt:: symbols under symbol-gate.
+// C++17: a function template, not a template lambda.
 template <std::size_t I>
 RefusedQtModule refusedQtModuleAt()
 {

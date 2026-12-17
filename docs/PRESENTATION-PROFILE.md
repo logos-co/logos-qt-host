@@ -302,18 +302,43 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        (`qwindow.cpp` l.1343-1362). Both asked about the shortcut's own context is safe only in a `QQuickWidget`: for
        an application shortcut Templates asks only whether the view's window is visible, which a `QQuickWidget`'s
        never is and any other view window is.
-  5. **The rules live in the Qt host's library, and while a trusted dialog is open the host refuses view-window
-     activation.** `logos-qt-host`'s library provides a trusted-dialog helper that the embedder's dialogs use, for
-     rules 2 and 3, so every embedder gets them. While a helper dialog is open the host refuses the activation of a
-     view's window: the helper tells the host's guard. Why: a view with a real window of its own (a `QQuickView`) can
-     call `requestActivate()` while the dialog is open, and the letters typed next go to its `Action`s and
-     `Shortcut`s; in a `QQuickWidget` the call does nothing. How each form meets the rule:
+  5. **The rules live in the Qt host's library, and while a trusted dialog is open no view takes a key or the
+     focus** [G1166; Fable's review of the item 5 plan §3.1, mechanism (c)]. `logos-qt-host`'s library gives the
+     embedder's dialogs a helper (`lcn::qt::trustDialog`) for rules 2 and 3, so every embedder gets them. While any
+     helper dialog is shown, the library holds every view in the process:
+     - **Keys are dropped.** An application event filter drops each key press, key release, input-method event and
+       shortcut event whose receiver is a view's: a view's window, a `QQuickWidget` that shows a view, an item in
+       either, or any object of a view's engine (a `Window` the view made included). A `ShortcutOverride` to a view's
+       receiver is claimed, so no shortcut in the process takes the key; rule 3's macOS exception stays (a no-text
+       Cmd or Ctrl question is swallowed, not claimed, and Cmd+Q and Cmd+M reach the menu). Qt sends the
+       `QShortcutEvent` with `sendEvent` (`qshortcutmap.cpp` l.605-606), so the filter sees it, also when a
+       half-typed sequence completes under the dialog. A dropped `Shortcut` still consumes its key, so rule 2 stays.
+     - **The focus goes back.** When the focus moves to a view's window, the library gives it back to the dialog,
+       queued. A window that takes it more than five times in one second is hidden until the last dialog closes,
+       and that is logged once with the view's label: without the bound a view can keep the whole program busy at a
+       password prompt (Fable's probe: about 10,000 times in one second). A person's own click into a view's window
+       bounces back too.
+     - **View windows accept no focus.** Each view window gets `Qt::WindowDoesNotAcceptFocus` while a dialog is open
+       (a window named meanwhile too), so Qt itself refuses its `requestActivate()` (`qwindow.cpp` l.1295-1304, 6.10.2). The
+       flag comes off when the last dialog closes, only where the library set it. A view can clear the flag from
+       QML, so this is a comfort; the drop and the bounce are the guarantee.
+     - **A secret field's caret.** `Qt.inputMethod` and the `InputMethod` singleton describe the whole program's
+       focused field, so a view in the process would see the caret of a password field move: the length, each
+       deletion and the timing between keys, not the characters (Fable: 8 letters gave 16 signals). While a dialog
+       is open the signals of `QGuiApplication::inputMethod()` are blocked, and a secret field in the dialog (a
+       `QLineEdit` in a password echo mode) answers the cursor, anchor, position and text queries with fixed values.
+       Each alone still leaks; together a view sees no signal and one value. `Qt.inputMethod.queryFocusObject` is
+       not callable from QML at 6.12.1, so a view cannot ask the field itself.
+     - **Scope and cost.** The rule is process-wide: while a trusted dialog is open no view anywhere in the process
+       takes a key or the focus, not only the views under the dialog (the design session's choice). Mouse events
+       are not covered: a view still gets clicks, and nothing typed comes with them. Not yet checked by hand on real
+       windows: where an input method places its candidate window while the caret answers are fixed, and an input
+       method in use; if either costs too much, the caret fix comes out and §9 states the limit.
      - **Form B:** every view is a `QQuickWidget` in the embedder's window (§5), and the guard destroys any other
        window a view opens (§7.1). A `QQuickWidget`'s hidden window never gets a native window: Qt overrides its
-       `setVisible` and never calls `create()` (`qquickwidget.cpp` l.64-76, l.192, Qt 6.12.1), and `requestActivate()`
-       does nothing without one (`qwindow.cpp` l.1302, 6.10.2). So form B holds by construction, on real windows too,
-       and Q2's row is a regression test. A mechanism is needed only if a host ever shows a view in a real window of
-       its own; Q2 would pick it with Fable and test it on real macOS windows.
+       `setVisible` and never calls `create()` (`qquickwidget.cpp` l.64-76, l.192, Qt 6.12.1), and
+       `requestActivate()` does nothing without one (`qwindow.cpp` l.1302). The library holds a host that shows a view
+       in a window of its own as well.
      - **Form A:** the view's window is in another process, where no shortcut of the dialog's process runs, and its
        keyboard focus is the compositor's to give: the compositor offers no activation protocol (§4), gives a view's
        surface the keyboard only on the person's action in the embedder, takes the keyboard away from a view's
@@ -338,8 +363,11 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        the dialog; elsewhere a menu key of the main window does nothing while a window-modal dialog of it is open.
        Cmd+Q and Cmd+M in the native macOS menu, AltGr on Windows and an input method are not yet tested: they need
        a real window system [IMPL].
-     - **In the Qt host** (Q2, on real macOS windows), a view's `requestActivate()` while the dialog is open moves no
-       key to the view (rule 5).
+     - **In the library** (`tst_trusted_dialog`), a view in a window of its own and a view in a `QQuickWidget` of
+       another window take no key while the dialog is open, a view window that calls `requestActivate()` (after
+       clearing the flag too) gets no focus, one that keeps taking it is hidden and logged once, and a view sees no
+       caret of a secret field; each row has its control without the library (rule 5). They run offscreen and once
+       on macOS's own windows (cocoa).
 - **A secret is typed into a control whose buffer can be erased.** `QLineEdit` keeps typed characters in its undo
   history, and its `clear()` records them there again.
 - The dialog shows authenticated identifiers apart from caller- and publisher-supplied text [SPEC BCP l.386].

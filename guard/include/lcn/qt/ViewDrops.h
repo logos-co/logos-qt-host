@@ -11,7 +11,7 @@
 #include <QSet>
 
 // No drops on a view (QML surface design §2 item 3, step 1): a DropArea hands a view a dropped file's
-// path. Header-only so the view host's and the shell's surfaces share it without the sandbox's sources.
+// path. Header-only so the view host's and the embedder's surfaces share it without the sandbox's sources.
 //
 // One filter on the application refuses every drag event delivered to:
 //   * every window that shows a view of an engine lcn::qt::sandbox::configure() set up, or that such a view

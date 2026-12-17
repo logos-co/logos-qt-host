@@ -1,6 +1,6 @@
 #pragma once
 // Variables that would widen what a view's QML reaches, cleared at the start of every process that
-// runs a view (the shell, the view host) before any engine exists. Planning workspace
+// runs a view (the embedder, the view host) before any engine exists. Planning workspace
 // tier5-plans/fable-checks/qml-surface-design-review.md, "Addendum: WorkerScript", item 4.
 //
 // QML_XHR_ALLOW_FILE_READ and QML_XHR_ALLOW_FILE_WRITE let Qt's XMLHttpRequest read and write local
