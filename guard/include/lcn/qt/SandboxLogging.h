@@ -46,10 +46,10 @@ public:
         if (n == kLogged + 1)
             qCWarning(lcLcnSandbox).noquote()
                 << QStringLiteral("More %1 are not logged: the first %2 were")
-                       .arg(!m_what.isEmpty()   ? m_what
-                            : m_label.isEmpty() ? QStringLiteral("refusals")
-                                                : QStringLiteral("refusals for plugin=") + quoted(m_label),
-                            QString::number(kLogged));
+                       .arg(!m_what.isEmpty()      ? m_what
+                               : m_label.isEmpty() ? QStringLiteral("refusals")
+                                                   : QStringLiteral("refusals for plugin=") + quoted(m_label),
+                           QString::number(kLogged));
         return n <= kLogged;
     }
 

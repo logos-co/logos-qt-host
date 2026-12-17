@@ -69,8 +69,7 @@ namespace detail {
 // RefusedModulesInterceptor.h (Basecamp's main_ui) never ODR-uses
 // logos::qt::view::qml_imports::kRefusedQtModules and stays free of logos::qt:: symbols under symbol-gate.
 // C++17: a function template, not a template lambda.
-template <std::size_t I>
-RefusedQtModule refusedQtModuleAt()
+template <std::size_t I> RefusedQtModule refusedQtModuleAt()
 {
     constexpr std::string_view uri = logos::qt::view::qml_imports::kRefusedQtModules[I].uri;
     constexpr std::string_view why = logos::qt::view::qml_imports::kRefusedQtModules[I].why;
@@ -80,8 +79,7 @@ RefusedQtModule refusedQtModuleAt()
     return {std::move(dir), std::move(qUri), QString::fromUtf8(why.data(), static_cast<qsizetype>(why.size()))};
 }
 
-template <std::size_t... Is>
-std::vector<RefusedQtModule> refusedQtModules(std::index_sequence<Is...>)
+template <std::size_t... Is> std::vector<RefusedQtModule> refusedQtModules(std::index_sequence<Is...>)
 {
     return std::vector<RefusedQtModule>{refusedQtModuleAt<Is>()...};
 }

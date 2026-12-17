@@ -59,10 +59,7 @@ std::string_view lastElementTrimmed(std::string_view path)
 
 // Nim's Whitespace, which logosd splits a qmldir's words at: space, tab, vertical tab, carriage
 // return, line feed, form feed.
-bool isAsciiSpace(char c)
-{
-    return c == ' ' || c == '\t' || c == '\v' || c == '\r' || c == '\n' || c == '\f';
-}
+bool isAsciiSpace(char c) { return c == ' ' || c == '\t' || c == '\v' || c == '\r' || c == '\n' || c == '\f'; }
 
 std::vector<std::string_view> words(std::string_view line)
 {
@@ -113,10 +110,7 @@ bool isNativeCode(std::string_view path, std::string_view head)
     return head.size() >= 2 && head[0] == 'M' && head[1] == 'Z';
 }
 
-bool isQmldir(std::string_view path)
-{
-    return lowerAscii(std::string(lastElementTrimmed(path))) == "qmldir";
-}
+bool isQmldir(std::string_view path) { return lowerAscii(std::string(lastElementTrimmed(path))) == "qmldir"; }
 
 bool hasPluginLine(std::string_view qmldir)
 {
@@ -127,8 +121,7 @@ bool hasPluginLine(std::string_view qmldir)
         std::size_t end = i;
         while (end < qmldir.size() && qmldir[end] != '\n' && qmldir[end] != '\r') ++end;
         const std::vector<std::string_view> w = words(qmldir.substr(i, end - i));
-        if (!w.empty() && (w[0] == "plugin" || (w[0] == "optional" && w.size() > 1 && w[1] == "plugin")))
-            return true;
+        if (!w.empty() && (w[0] == "plugin" || (w[0] == "optional" && w.size() > 1 && w[1] == "plugin"))) return true;
         if (end >= qmldir.size()) break;
         i = end + ((qmldir[end] == '\r' && end + 1 < qmldir.size() && qmldir[end + 1] == '\n') ? 2 : 1);
     }
@@ -168,7 +161,8 @@ bool isCompiledQml(std::string_view path)
 std::optional<std::string> qmldirProblem(std::string_view qmldir)
 {
     for (char c : qmldir)
-        if (static_cast<unsigned char>(c) >= 0x80) return std::string("holds a byte outside ASCII, which Qt may read as a space");
+        if (static_cast<unsigned char>(c) >= 0x80)
+            return std::string("holds a byte outside ASCII, which Qt may read as a space");
     if (hasPluginLine(qmldir)) return std::string("loads a native plugin");
     return std::nullopt;
 }
@@ -177,10 +171,7 @@ std::optional<std::string> qmldirProblem(std::string_view qmldir)
 
 namespace {
 
-std::string errorText(int err)
-{
-    return std::system_category().message(err);
-}
+std::string errorText(int err) { return std::system_category().message(err); }
 
 class Fd {
 public:
@@ -239,7 +230,7 @@ public:
             const std::string path = rel.empty() ? name : rel + "/" + name;
             if (const std::optional<std::string> cp = hfsIgnoredChar(name))
                 return refuse(path, "has " + *cp + " in its name, which HFS+ ignores");
-            struct stat st {};
+            struct stat st{};
             if (::fstatat(fd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0)
                 return refuse(path, "cannot be read: " + errorText(errno));
             if (S_ISLNK(st.st_mode)) {
@@ -276,9 +267,8 @@ private:
     // Linux, with ENOTDIR on macOS when O_DIRECTORY is set too; so it is asked again.
     static std::string openError(int dirFd, const std::string& name, int err)
     {
-        struct stat st {};
-        if (::fstatat(dirFd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode))
-            return "is a link";
+        struct stat st{};
+        if (::fstatat(dirFd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode)) return "is a link";
         return "cannot be read: " + errorText(err);
     }
 
@@ -291,7 +281,7 @@ private:
         // O_NONBLOCK: a fifo put in place after fstatat does not block the open.
         const Fd fd(::openat(dirFd, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
         if (!fd.ok()) return refuse(path, openError(dirFd, name, errno));
-        struct stat st {};
+        struct stat st{};
         if (::fstat(fd.get(), &st) != 0) return refuse(path, "cannot be read: " + errorText(errno));
         if (!S_ISREG(st.st_mode)) return refuse(path, "is neither a file nor a folder");
         const std::size_t limit = qmldir ? kMaxQmldirBytes + 1 : 4;
@@ -329,12 +319,12 @@ FolderVerdict checkFolder(const std::string& folder, const FolderRules& rules)
     const Fd root(::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (!root.ok()) {
         const int err = errno;
-        struct stat st {};
+        struct stat st{};
         const bool stated = ::lstat(folder.c_str(), &st) == 0;
         walk.verdict.refusedPath = std::string();
-        walk.verdict.reason = stated && S_ISLNK(st.st_mode)    ? std::string("is a link")
-                              : stated && !S_ISDIR(st.st_mode) ? std::string("is not a folder")
-                                                               : "cannot be read: " + errorText(err);
+        walk.verdict.reason = stated && S_ISLNK(st.st_mode) ? std::string("is a link")
+            : stated && !S_ISDIR(st.st_mode)                ? std::string("is not a folder")
+                                                            : "cannot be read: " + errorText(err);
         return walk.verdict;
     }
     walk.folder(root.get(), std::string(), 0);

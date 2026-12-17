@@ -149,8 +149,7 @@ private:
         const QObject* key = engine;
         if (logged.contains(key)) return;
         logged.insert(key);
-        if (engine)
-            connect(engine, &QObject::destroyed, this, [&logged, key] { logged.remove(key); });
+        if (engine) connect(engine, &QObject::destroyed, this, [&logged, key] { logged.remove(key); });
         if (kind == Kind::LooksLikeTextMenu)
             qCWarning(lcLcnSandbox).noquote()
                 << QStringLiteral("Refused a window that looks like Qt's text-editing menu (a style's right-click menu "
@@ -162,7 +161,7 @@ private:
                 << QStringLiteral("Refused a window a view opened: %1 showed a %2 titled %3; a view shows no window "
                                   "of its own")
                        .arg(whoIs(engine, context), quoted(QString::fromUtf8(window->metaObject()->className())),
-                            quoted(window->title()));
+                           quoted(window->title()));
     }
 
     // The QML context of `window`, or of an item in it at any depth (a popup's window holds the popup's
@@ -189,9 +188,9 @@ private:
             const QString folder = engine->property(kViewFolderProperty).toString();
             const QString label = engine->property(kViewLabelProperty).toString();
             if (!folder.isEmpty())
-                return label.isEmpty() ? QStringLiteral("the view in ") + quoted(folder)
-                                       : QStringLiteral("the view ") + quoted(label) + QStringLiteral(" in ")
-                                             + quoted(folder);
+                return label.isEmpty()
+                    ? QStringLiteral("the view in ") + quoted(folder)
+                    : QStringLiteral("the view ") + quoted(label) + QStringLiteral(" in ") + quoted(folder);
         }
         if (engine && context) {
             QQmlContext* root = engine->rootContext();
@@ -199,7 +198,7 @@ private:
             const QUrl base = context->baseUrl();
             if (base.isLocalFile())
                 return QStringLiteral("the view whose QML is in ")
-                       + quoted(QFileInfo(base.toLocalFile()).absolutePath());
+                    + quoted(QFileInfo(base.toLocalFile()).absolutePath());
         }
         return QStringLiteral("a view Qt names no engine for");
     }

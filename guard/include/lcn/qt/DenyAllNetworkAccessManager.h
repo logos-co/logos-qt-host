@@ -16,14 +16,12 @@ namespace lcn::qt::sandbox {
 
 class DenyAllNetworkAccessManager : public QNetworkAccessManager {
 public:
-    explicit DenyAllNetworkAccessManager(QObject* parent = nullptr,
-                                         const QString& pluginLabel = QString(),
-                                         std::shared_ptr<lcn::qt::sandbox::RefusalBudget> budget = {});
+    explicit DenyAllNetworkAccessManager(QObject* parent = nullptr, const QString& pluginLabel = QString(),
+        std::shared_ptr<lcn::qt::sandbox::RefusalBudget> budget = {});
 
 protected:
-    QNetworkReply* createRequest(Operation op,
-                                 const QNetworkRequest& request,
-                                 QIODevice* outgoingData = nullptr) override;
+    QNetworkReply* createRequest(
+        Operation op, const QNetworkRequest& request, QIODevice* outgoingData = nullptr) override;
 
 private:
     QString m_pluginLabel;

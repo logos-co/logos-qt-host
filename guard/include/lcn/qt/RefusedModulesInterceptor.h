@@ -32,11 +32,15 @@ public:
     // `refusedDirs`: canonical folder -> the module's URI.
     // `embedder`: the program's name in the log line (Embedder.h's displayName; this header is used
     // without the library's code, so it is passed here).
-    explicit RefusedModulesInterceptor(QHash<QString, QString> refusedDirs,
-                                       QString embedder = QStringLiteral("this program"))
-        : m_refusedDirs(std::move(refusedDirs)), m_embedder(std::move(embedder)) {}
+    explicit RefusedModulesInterceptor(
+        QHash<QString, QString> refusedDirs, QString embedder = QStringLiteral("this program"))
+        : m_refusedDirs(std::move(refusedDirs)),
+          m_embedder(std::move(embedder))
+    {
+    }
 
-    QUrl intercept(const QUrl& url, DataType) override {
+    QUrl intercept(const QUrl& url, DataType) override
+    {
         if (m_refusedDirs.isEmpty() || !url.isLocalFile()) return url;
         const QString local = url.toLocalFile();
         QString path = QFileInfo(local).canonicalFilePath();
@@ -58,7 +62,8 @@ public:
     // the embedder's own static modules (Basecamp's qt_import_qml_plugins). A static Qt would
     // put the six there, out of this refusal's sight; qt-ios is the one such target, and no flake
     // output builds it. lcn::qt::sandbox::refusedModulesInProcess() still checks before each view loads.
-    static QHash<QString, QString> refusedDirsUnder(const QStringList& importRoots) {
+    static QHash<QString, QString> refusedDirsUnder(const QStringList& importRoots)
+    {
         QHash<QString, QString> dirs;
         for (const QString& p : importRoots) {
             if (p.startsWith(QStringLiteral("qrc:")) || p.startsWith(QLatin1Char(':'))) continue;
@@ -89,8 +94,9 @@ public:
 
 // Puts the refusal on `engine`. Call it before the engine loads anything. Returns the interceptor
 // (owned by the engine's lifetime), or nullptr for no engine.
-inline RefusedModulesInterceptor* refuseHandingModules(QQmlEngine* engine,
-                                                       const QString& embedder = QStringLiteral("this program")) {
+inline RefusedModulesInterceptor* refuseHandingModules(
+    QQmlEngine* engine, const QString& embedder = QStringLiteral("this program"))
+{
     if (!engine) return nullptr;
     auto* interceptor = new RefusedModulesInterceptor(
         RefusedModulesInterceptor::refusedDirsUnder(engine->importPathList()), embedder);

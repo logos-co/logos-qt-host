@@ -66,7 +66,7 @@ const void* moduleOf(const void* address)
 #ifdef Q_OS_WIN
     HMODULE module = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            reinterpret_cast<LPCWSTR>(address), &module))
+            reinterpret_cast<LPCWSTR>(address), &module))
         return nullptr;
     return module;
 #else
@@ -84,10 +84,7 @@ bool isTheEmbedders(const char* category)
     return g_embedderModules.contains(module);
 }
 
-qsizetype utf8Size(char32_t c)
-{
-    return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
-}
+qsizetype utf8Size(char32_t c) { return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; }
 
 // UTF-8 bytes of `text`, counted without making them: what QString::toUtf8 makes, but a lone surrogate
 // counts 3 bytes (U+FFFD's), where toUtf8 drops it (Qt 6.10.2 and 6.12.1). A count a little high only
@@ -129,8 +126,7 @@ ViewEngines enginesAtWork(const QMessageLogContext& context)
     ViewEngines framed;
     for (const auto& view : atWork) {
         const QV4::CppStackFrame* frame = view->engine->handle()->currentStackFrame;
-        if (frame && frame->lineNumber() == context.line && frame->source().toUtf8() == context.file)
-            framed << view;
+        if (frame && frame->lineNumber() == context.line && frame->source().toUtf8() == context.file) framed << view;
     }
     return framed.size() == 1 ? framed : atWork;
 }
@@ -162,7 +158,7 @@ void passViewLine(const ViewEngines& views, QtMsgType type, const QString& text,
     if (!chosen.isEmpty() && chosen != "qml" && chosen != "js" && chosen != "default")
         line += QStringLiteral(" (as \"%1\")")
                     .arg(oneLogLine(QString::fromUtf8(chosen), kCategoryBytes)
-                             .replace(QLatin1Char('"'), QStringLiteral("\\\"")));
+                            .replace(QLatin1Char('"'), QStringLiteral("\\\"")));
     // The whole line as the log holds it: the category, its ": ", the text and the line feed.
     const QByteArray& viewCategory = embedderNames().viewCategory;
     const qint64 bytes = qint64(viewCategory.size()) + 2 + utf8Size(line) + 1;
@@ -187,8 +183,7 @@ void passViewLine(const ViewEngines& views, QtMsgType type, const QString& text,
     }
     // No file or function: they are the view's to choose.
     const QMessageLogContext viewContext(nullptr, 0, nullptr, viewCategory.constData());
-    if (!justDropped.isEmpty())
-        pass(QtWarningMsg, viewContext, justDropped + QStringLiteral(": more output dropped"));
+    if (!justDropped.isEmpty()) pass(QtWarningMsg, viewContext, justDropped + QStringLiteral(": more output dropped"));
     if (room) pass(type, viewContext, line);
 }
 
@@ -206,7 +201,7 @@ void viewLogHandler(QtMsgType type, const QMessageLogContext& context, const QSt
     const QString category = QString::fromUtf8(context.category ? context.category : "default");
     const QMessageLogContext otherContext(context.file, context.line, context.function, kOtherCategory);
     pass(type, otherContext,
-         oneLogLine(category, kCategoryBytes) + QStringLiteral(": ") + oneLogLine(message, kOtherTextBytes));
+        oneLogLine(category, kCategoryBytes) + QStringLiteral(": ") + oneLogLine(message, kOtherTextBytes));
 }
 
 }  // namespace
@@ -224,8 +219,7 @@ QString oneLogLine(QStringView text, qsizetype maxBytes)
             c = QChar::surrogateToUcs4(text[i], text[i + 1]);
             units = 2;
         }
-        const bool shown = c == U'\t'
-                           || (QChar::isPrint(c) && c != 0x2028 && c != 0x2029 && !QChar::isSurrogate(c));
+        const bool shown = c == U'\t' || (QChar::isPrint(c) && c != 0x2028 && c != 0x2029 && !QChar::isSurrogate(c));
         QString escaped;
         if (!shown) {
             if (c == U'\n')
@@ -260,10 +254,7 @@ void installViewLog()
     g_previous = qInstallMessageHandler(viewLogHandler);
 }
 
-bool viewLogInstalled()
-{
-    return g_installed;
-}
+bool viewLogInstalled() { return g_installed; }
 
 void addEmbedderModule(const void* address)
 {
@@ -301,9 +292,9 @@ void logViewEngine(QQmlEngine* engine, const QString& label)
     view->label = label;
     {
         QMutexLocker locked(&g_lock);
-        g_engines.erase(std::remove_if(g_engines.begin(), g_engines.end(),
-                                       [](const auto& e) { return !e->engine || !e->root; }),
-                        g_engines.end());
+        g_engines.erase(
+            std::remove_if(g_engines.begin(), g_engines.end(), [](const auto& e) { return !e->engine || !e->root; }),
+            g_engines.end());
         g_engines.push_back(view);
     }
     // QML warnings and errors: named by their engine, also outside script, one line each.

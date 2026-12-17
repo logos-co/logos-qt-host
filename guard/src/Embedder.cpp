@@ -29,10 +29,7 @@ EmbedderNames& names()
     return n;
 }
 
-bool fits(const QByteArray& category)
-{
-    return category.size() <= kMaxCategoryBytes && !category.contains('\0');
-}
+bool fits(const QByteArray& category) { return category.size() <= kMaxCategoryBytes && !category.contains('\0'); }
 
 void keep(char* storage, const QByteArray& category, QByteArray& field)
 {

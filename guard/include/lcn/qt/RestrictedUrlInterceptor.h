@@ -56,12 +56,9 @@ namespace lcn::qt::sandbox {
 // apps may use (AllowedQtModules.h); they grant nothing.
 class RestrictedUrlInterceptor : public QQmlAbstractUrlInterceptor {
 public:
-    explicit RestrictedUrlInterceptor(const QStringList& allowedRoots,
-                                      const QStringList& untrustedRoots = {},
-                                      const QString& pluginLabel = QString(),
-                                      const QStringList& qtRoots = {},
-                                      const QHash<QString, QString>& refusedDirs = {},
-                                      const QStringList& exactDirs = {});
+    explicit RestrictedUrlInterceptor(const QStringList& allowedRoots, const QStringList& untrustedRoots = {},
+        const QString& pluginLabel = QString(), const QStringList& qtRoots = {},
+        const QHash<QString, QString>& refusedDirs = {}, const QStringList& exactDirs = {});
     QUrl intercept(const QUrl& url, DataType type) override;
 
     // While quiet, blocks are not logged (lcn::qt::sandbox::refusedModulesInProcess's own imports).
@@ -72,8 +69,7 @@ public:
 private:
     bool isUnder(const QString& canonicalPath, const QStringList& roots) const;
     bool qmldirPluginsAreTrusted(const QString& reachedPath, const QString& canonicalPath) const;
-    bool isReservedLogosProbeInUntrustedRoot(const QString& localPath,
-                                             QString* matchedName) const;
+    bool isReservedLogosProbeInUntrustedRoot(const QString& localPath, QString* matchedName) const;
     QString labelSuffix() const;
     bool logsThisRefusal() const;
 

@@ -18,21 +18,22 @@ namespace {
 const char* dataTypeName(QQmlAbstractUrlInterceptor::DataType type)
 {
     switch (type) {
-        case QQmlAbstractUrlInterceptor::QmlFile:        return "QML file";
-        case QQmlAbstractUrlInterceptor::JavaScriptFile: return "JavaScript file";
-        case QQmlAbstractUrlInterceptor::QmldirFile:     return "qmldir file";
-        case QQmlAbstractUrlInterceptor::UrlString:      return "URL";
+    case QQmlAbstractUrlInterceptor::QmlFile:
+        return "QML file";
+    case QQmlAbstractUrlInterceptor::JavaScriptFile:
+        return "JavaScript file";
+    case QQmlAbstractUrlInterceptor::QmldirFile:
+        return "qmldir file";
+    case QQmlAbstractUrlInterceptor::UrlString:
+        return "URL";
     }
     return "resource";
 }
-}
+}  // namespace
 
-RestrictedUrlInterceptor::RestrictedUrlInterceptor(const QStringList& allowedRoots,
-                                                   const QStringList& untrustedRoots,
-                                                   const QString& pluginLabel,
-                                                   const QStringList& qtRoots,
-                                                   const QHash<QString, QString>& refusedDirs,
-                                                   const QStringList& exactDirs)
+RestrictedUrlInterceptor::RestrictedUrlInterceptor(const QStringList& allowedRoots, const QStringList& untrustedRoots,
+    const QString& pluginLabel, const QStringList& qtRoots, const QHash<QString, QString>& refusedDirs,
+    const QStringList& exactDirs)
     : m_pluginLabel(pluginLabel)
 {
     for (const QString& dir : exactDirs) {
@@ -63,25 +64,17 @@ RestrictedUrlInterceptor::RestrictedUrlInterceptor(const QStringList& allowedRoo
     }
 }
 
-bool RestrictedUrlInterceptor::logsThisRefusal() const
-{
-    return !m_quiet && (!m_budget || m_budget->take());
-}
+bool RestrictedUrlInterceptor::logsThisRefusal() const { return !m_quiet && (!m_budget || m_budget->take()); }
 
 QString RestrictedUrlInterceptor::labelSuffix() const
 {
-    return m_pluginLabel.isEmpty()
-        ? QString()
-        : QStringLiteral(" [plugin=%1]").arg(m_pluginLabel);
+    return m_pluginLabel.isEmpty() ? QString() : QStringLiteral(" [plugin=%1]").arg(m_pluginLabel);
 }
 
-bool RestrictedUrlInterceptor::isUnder(const QString& canonicalPath,
-                                       const QStringList& roots) const
+bool RestrictedUrlInterceptor::isUnder(const QString& canonicalPath, const QStringList& roots) const
 {
     for (const QString& root : roots) {
-        if (!root.isEmpty()
-            && (canonicalPath == root
-                || canonicalPath.startsWith(root + QLatin1Char('/')))) {
+        if (!root.isEmpty() && (canonicalPath == root || canonicalPath.startsWith(root + QLatin1Char('/')))) {
             return true;
         }
     }
@@ -90,8 +83,7 @@ bool RestrictedUrlInterceptor::isUnder(const QString& canonicalPath,
 
 // `reachedPath` is the qmldir as Qt reached it, links unresolved;
 // `canonicalPath` is the file it reads.
-bool RestrictedUrlInterceptor::qmldirPluginsAreTrusted(const QString& reachedPath,
-                                                       const QString& canonicalPath) const
+bool RestrictedUrlInterceptor::qmldirPluginsAreTrusted(const QString& reachedPath, const QString& canonicalPath) const
 {
     QFile file(canonicalPath);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -105,10 +97,8 @@ bool RestrictedUrlInterceptor::qmldirPluginsAreTrusted(const QString& reachedPat
     QQmlDirParser parser;
     parser.parse(QString::fromUtf8(file.readAll()));
     const QList<QQmlDirParser::Plugin> plugins = parser.plugins();
-    if (plugins.isEmpty())
-        return true;
-    if (isUnder(canonicalPath, m_untrustedRoots))
-        return false;
+    if (plugins.isEmpty()) return true;
+    if (isUnder(canonicalPath, m_untrustedRoots)) return false;
     // A trusted qmldir's plugin must load from a trusted dir too. Qt looks for
     // it beside the qmldir as reached, links unresolved, and at its path,
     // absolute or joined onto that (QQmlPluginImporter; lcn::qt::sandbox::configure
@@ -121,16 +111,14 @@ bool RestrictedUrlInterceptor::qmldirPluginsAreTrusted(const QString& reachedPat
     QStringList dirs{reachedDir};
     for (const QQmlDirParser::Plugin& plugin : plugins) {
         if (!plugin.path.isEmpty())
-            dirs << (QDir::isAbsolutePath(plugin.path)
-                         ? plugin.path
-                         : QDir::cleanPath(reachedDir + QLatin1Char('/') + plugin.path));
+            dirs << (QDir::isAbsolutePath(plugin.path) ? plugin.path
+                                                       : QDir::cleanPath(reachedDir + QLatin1Char('/') + plugin.path));
     }
     for (const QString& dir : std::as_const(dirs)) {
         const QString real = QDir(dir).canonicalPath();
         // A dir that doesn't exist holds nothing to load.
         if (!real.isEmpty()
-            && (isUnder(real, m_untrustedRoots)
-                || !(isUnder(real, m_allowedRoots) || m_exactDirs.contains(real))))
+            && (isUnder(real, m_untrustedRoots) || !(isUnder(real, m_allowedRoots) || m_exactDirs.contains(real))))
             return false;
     }
     return true;
@@ -147,15 +135,12 @@ bool RestrictedUrlInterceptor::qmldirPluginsAreTrusted(const QString& reachedPat
 // filesystems a leftover qml/icons/ inside the plugin can be Qt's probe target
 // while looking for Logos.Icons, and that probe is what needs shadowing before
 // Qt reaches deeper into the (junk) directory tree.
-bool RestrictedUrlInterceptor::isReservedLogosProbeInUntrustedRoot(
-    const QString& localPath, QString* matchedName) const
+bool RestrictedUrlInterceptor::isReservedLogosProbeInUntrustedRoot(const QString& localPath, QString* matchedName) const
 {
     for (const QString& root : m_untrustedRoots) {
         if (root.isEmpty()) continue;
         if (localPath != root && !localPath.startsWith(root + QLatin1Char('/'))) continue;
-        const QString rel = localPath == root
-            ? QString()
-            : localPath.mid(root.size() + 1);
+        const QString rel = localPath == root ? QString() : localPath.mid(root.size() + 1);
         if (!rel.startsWith(QStringLiteral("Logos/"), Qt::CaseInsensitive)
             && rel.compare(QStringLiteral("Logos"), Qt::CaseInsensitive) != 0) {
             continue;
@@ -185,16 +170,14 @@ QUrl RestrictedUrlInterceptor::intercept(const QUrl& url, DataType type)
 
     // Only an opaque raster image ID, served by THIS engine's image provider.
     // Reject image://other, query strings, non-hex IDs and every non-URL use.
-    if (type == UrlString && url.scheme() == QLatin1String("image") &&
-        url.host() == QLatin1String("sandbox-media") &&
-        url.userInfo().isEmpty() && url.port() == -1 &&
-        !url.hasQuery() && !url.hasFragment() &&
-        QRegularExpression(QStringLiteral("^/[0-9a-f]{24}$")).match(url.path()).hasMatch()) {
+    if (type == UrlString && url.scheme() == QLatin1String("image") && url.host() == QLatin1String("sandbox-media")
+        && url.userInfo().isEmpty() && url.port() == -1 && !url.hasQuery() && !url.hasFragment()
+        && QRegularExpression(QStringLiteral("^/[0-9a-f]{24}$")).match(url.path()).hasMatch()) {
         return url;
     }
 
     if (url.isLocalFile()) {
-        const QString raw   = url.toLocalFile();
+        const QString raw = url.toLocalFile();
 
         // Keep Logos.<Reserved> from resolving in a plugin tree: it resolves from
         // the program's own resources (qrc:/qt/qml/Logos), further down the path.
@@ -207,10 +190,11 @@ QUrl RestrictedUrlInterceptor::intercept(const QUrl& url, DataType type)
         {
             QString reserved;
             if (isReservedLogosProbeInUntrustedRoot(raw, &reserved)) {
-                if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
-                    << QStringLiteral("Redirected Logos.%1 probe away from plugin tree %2%3: "
-                                      "shared Logos.* modules resolve from the program's own resources.")
-                           .arg(reserved, lcn::qt::sandbox::quoted(raw), labelSuffix());
+                if (logsThisRefusal())
+                    qCWarning(lcLcnSandbox).noquote()
+                        << QStringLiteral("Redirected Logos.%1 probe away from plugin tree %2%3: "
+                                          "shared Logos.* modules resolve from the program's own resources.")
+                               .arg(reserved, lcn::qt::sandbox::quoted(raw), labelSuffix());
                 return QUrl();
             }
         }
@@ -225,42 +209,45 @@ QUrl RestrictedUrlInterceptor::intercept(const QUrl& url, DataType type)
             if (!QFile::exists(raw)) {
                 return url;
             }
-            if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
-                << QStringLiteral("Blocked %1 import %2%3: path exists but could not "
-                                  "be canonicalised and cannot be vetted against the "
-                                  "sandbox allowed roots.")
-                       .arg(QString::fromLatin1(dataTypeName(type)), lcn::qt::sandbox::quoted(raw), labelSuffix());
+            if (logsThisRefusal())
+                qCWarning(lcLcnSandbox).noquote()
+                    << QStringLiteral("Blocked %1 import %2%3: path exists but could not "
+                                      "be canonicalised and cannot be vetted against the "
+                                      "sandbox allowed roots.")
+                           .arg(QString::fromLatin1(dataTypeName(type)), lcn::qt::sandbox::quoted(raw), labelSuffix());
             return QUrl();
         }
         // Qt's modules that hand a view paths, refused even inside QtQuick's tree.
         for (auto it = m_refusedDirs.cbegin(); it != m_refusedDirs.cend(); ++it) {
             if (local != it.key() && !local.startsWith(it.key() + QLatin1Char('/'))) continue;
-            if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
-                << QStringLiteral("Blocked %1 import %2%3: no view may use %4: it hands a view file "
-                                  "paths or writes files outside the view's folder. A view picks a file "
-                                  "through %5.")
-                       .arg(QString::fromLatin1(dataTypeName(type)), lcn::qt::sandbox::quoted(url.toLocalFile()),
-                            labelSuffix(), it.value(), embedderNames().displayName);
+            if (logsThisRefusal())
+                qCWarning(lcLcnSandbox).noquote()
+                    << QStringLiteral("Blocked %1 import %2%3: no view may use %4: it hands a view file "
+                                      "paths or writes files outside the view's folder. A view picks a file "
+                                      "through %5.")
+                           .arg(QString::fromLatin1(dataTypeName(type)), lcn::qt::sandbox::quoted(url.toLocalFile()),
+                               labelSuffix(), it.value(), embedderNames().displayName);
             return QUrl();
         }
         // A listed Qt module is its exact folder: a file in it, never one in a folder under it.
         const bool inExactDir = m_exactDirs.contains(local) || m_exactDirs.contains(QFileInfo(local).path());
         if (!inExactDir && !isUnder(local, m_allowedRoots)) {
             if (isUnder(local, m_qtRoots)) {
-                if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
-                    << QStringLiteral("Blocked %1 import %2%3: of Qt's QML modules, apps may "
-                                      "use only %4 (logos/qt/view/qml_imports.hpp).")
-                           .arg(QString::fromLatin1(dataTypeName(type)), lcn::qt::sandbox::quoted(url.toLocalFile()),
-                                labelSuffix(), kViewImportableQtModules().join(QStringLiteral(", ")));
+                if (logsThisRefusal())
+                    qCWarning(lcLcnSandbox).noquote()
+                        << QStringLiteral("Blocked %1 import %2%3: of Qt's QML modules, apps may "
+                                          "use only %4 (logos/qt/view/qml_imports.hpp).")
+                               .arg(QString::fromLatin1(dataTypeName(type)),
+                                   lcn::qt::sandbox::quoted(url.toLocalFile()), labelSuffix(),
+                                   kViewImportableQtModules().join(QStringLiteral(", ")));
                 return QUrl();
             }
-            if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
-                << QStringLiteral("Blocked %1 import %2%3: path is outside the view sandbox. "
-                                  "Allowed roots: %4")
-                       .arg(QString::fromLatin1(dataTypeName(type)),
-                            lcn::qt::sandbox::quoted(url.toLocalFile()),
-                            labelSuffix(),
-                            m_allowedRoots.join(QStringLiteral(", ")));
+            if (logsThisRefusal())
+                qCWarning(lcLcnSandbox).noquote()
+                    << QStringLiteral("Blocked %1 import %2%3: path is outside the view sandbox. "
+                                      "Allowed roots: %4")
+                           .arg(QString::fromLatin1(dataTypeName(type)), lcn::qt::sandbox::quoted(url.toLocalFile()),
+                               labelSuffix(), m_allowedRoots.join(QStringLiteral(", ")));
             return QUrl();  // Block file access outside allowed roots
         }
 
@@ -274,22 +261,22 @@ QUrl RestrictedUrlInterceptor::intercept(const QUrl& url, DataType type)
         // dirs that legitimately ship plugins like QtQuick) are exempt, as long
         // as Qt would load their plugins from a trusted dir.
         if (type == QmldirFile && !qmldirPluginsAreTrusted(raw, local)) {
-            if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
-                << QStringLiteral("Blocked qmldir %1%2: a sandboxed ui_qml module may not declare a "
-                                  "native plugin (QML-only modules cannot load C++ plugins into the host).")
-                       .arg(lcn::qt::sandbox::quoted(url.toLocalFile()), labelSuffix());
+            if (logsThisRefusal())
+                qCWarning(lcLcnSandbox).noquote()
+                    << QStringLiteral("Blocked qmldir %1%2: a sandboxed ui_qml module may not declare a "
+                                      "native plugin (QML-only modules cannot load C++ plugins into the host).")
+                           .arg(lcn::qt::sandbox::quoted(url.toLocalFile()), labelSuffix());
             return QUrl();
         }
         return url;
     }
 
-    if (logsThisRefusal()) qCWarning(lcLcnSandbox).noquote()
-        << QStringLiteral("Blocked %1 import %2%3: scheme %4 is not allowed in the view "
-                          "sandbox (only qrc: and local files inside allowed roots are permitted).")
-               .arg(QString::fromLatin1(dataTypeName(type)),
-                    lcn::qt::sandbox::quoted(url.toString()),
-                    labelSuffix(),
-                    lcn::qt::sandbox::quoted(url.scheme()));
+    if (logsThisRefusal())
+        qCWarning(lcLcnSandbox).noquote()
+            << QStringLiteral("Blocked %1 import %2%3: scheme %4 is not allowed in the view "
+                              "sandbox (only qrc: and local files inside allowed roots are permitted).")
+                   .arg(QString::fromLatin1(dataTypeName(type)), lcn::qt::sandbox::quoted(url.toString()),
+                       labelSuffix(), lcn::qt::sandbox::quoted(url.scheme()));
     return QUrl();  // Block http/https and any other scheme
 }
 

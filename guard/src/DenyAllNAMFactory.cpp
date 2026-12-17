@@ -4,10 +4,10 @@
 
 namespace lcn::qt::sandbox {
 
-DenyAllNAMFactory::DenyAllNAMFactory(const QString& pluginLabel,
-                                     std::shared_ptr<lcn::qt::sandbox::RefusalBudget> budget)
-    : m_pluginLabel(pluginLabel)
-    , m_budget(std::move(budget))
+DenyAllNAMFactory::DenyAllNAMFactory(
+    const QString& pluginLabel, std::shared_ptr<lcn::qt::sandbox::RefusalBudget> budget)
+    : m_pluginLabel(pluginLabel),
+      m_budget(std::move(budget))
 {
 }
 

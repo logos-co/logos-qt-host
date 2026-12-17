@@ -28,9 +28,8 @@ namespace {
 // Every function member of Qt 6.10.2's console (Heap::ConsoleObject::init): the five that read a
 // missing frame, and the rest, so that a line a view logs with no caller still comes from a frame of
 // that view's engine.
-constexpr std::array<const char*, 13> kMembers = {"debug", "log",   "info",    "warn",    "error",
-                                                  "exception", "assert", "count", "trace", "time",
-                                                  "timeEnd",   "profile", "profileEnd"};
+constexpr std::array<const char*, 13> kMembers = {"debug", "log", "info", "warn", "error", "exception", "assert",
+    "count", "trace", "time", "timeEnd", "profile", "profileEnd"};
 
 // The frame. Reflect.apply is Qt's, locked with the rest of the global object: a view cannot change
 // what this calls.
@@ -77,8 +76,8 @@ Frames* framesOf(const QJSEngine* engine)
     return framesByEngine().value(engine, nullptr);
 }
 
-QV4::ReturnedValue callWithAFrame(std::size_t which, const QV4::FunctionObject* self, const QV4::Value* thisObject,
-                                  const QV4::Value* argv, int argc)
+QV4::ReturnedValue callWithAFrame(
+    std::size_t which, const QV4::FunctionObject* self, const QV4::Value* thisObject, const QV4::Value* argv, int argc)
 {
     QV4::ExecutionEngine* v4 = self->engine();
     Frames* frames = framesOf(v4->jsEngine());
@@ -102,14 +101,13 @@ QV4::ReturnedValue callWithAFrame(std::size_t which, const QV4::FunctionObject* 
 }
 
 template <std::size_t I>
-QV4::ReturnedValue member(const QV4::FunctionObject* self, const QV4::Value* thisObject, const QV4::Value* argv,
-                          int argc)
+QV4::ReturnedValue member(
+    const QV4::FunctionObject* self, const QV4::Value* thisObject, const QV4::Value* argv, int argc)
 {
     return callWithAFrame(I, self, thisObject, argv, argc);
 }
 
-template <std::size_t... I>
-constexpr std::array<QV4::VTable::Call, sizeof...(I)> membersFor(std::index_sequence<I...>)
+template <std::size_t... I> constexpr std::array<QV4::VTable::Call, sizeof...(I)> membersFor(std::index_sequence<I...>)
 {
     return {&member<I>...};
 }
@@ -147,9 +145,6 @@ void giveConsoleCallsAFrame(QQmlEngine* engine)
     }
 }
 
-bool consoleCallsHaveAFrame(QQmlEngine* engine)
-{
-    return engine && framesOf(engine);
-}
+bool consoleCallsHaveAFrame(QQmlEngine* engine) { return engine && framesOf(engine); }
 
 }  // namespace lcn::qt::sandbox

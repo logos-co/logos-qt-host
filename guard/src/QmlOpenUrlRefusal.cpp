@@ -28,7 +28,8 @@ public:
 
     static std::unique_ptr<lcn::qt::sandbox::RefusalBudget> newBudget()
     {
-        return std::make_unique<lcn::qt::sandbox::RefusalBudget>(QString(), QStringLiteral("Qt.openUrlExternally refusals"));
+        return std::make_unique<lcn::qt::sandbox::RefusalBudget>(
+            QString(), QStringLiteral("Qt.openUrlExternally refusals"));
     }
 
     QQmlApplication* application(QObject* parent) override
@@ -37,18 +38,15 @@ public:
     }
     QObject* inputMethod() override { return inner ? inner->inputMethod() : QQmlGuiProvider::inputMethod(); }
     QObject* styleHints() override { return inner ? inner->styleHints() : QQmlGuiProvider::styleHints(); }
-    QStringList fontFamilies() override
-    {
-        return inner ? inner->fontFamilies() : QQmlGuiProvider::fontFamilies();
-    }
+    QStringList fontFamilies() override { return inner ? inner->fontFamilies() : QQmlGuiProvider::fontFamilies(); }
     bool openUrlExternally(const QUrl& url) override
     {
         if (!budget->take()) return false;
         // The scheme only: a mailto: or an address can carry what a view put in it.
         const QString scheme = url.scheme();
         const QString cut = scheme.size() > kSchemeShown
-                                ? QStringLiteral(" (the scheme cut, %1 bytes more)").arg(scheme.size() - kSchemeShown)
-                                : QString();
+            ? QStringLiteral(" (the scheme cut, %1 bytes more)").arg(scheme.size() - kSchemeShown)
+            : QString();
         qCWarning(sandbox::lcLcnSandbox).noquote()
             << "Blocked Qt.openUrlExternally of a" << (scheme.left(kSchemeShown) + QLatin1Char(':'))
             << QStringLiteral("URL: no QML in %2 opens a link through Qt%1").arg(cut, embedderNames().displayName);
@@ -77,15 +75,9 @@ void installQmlOpenUrlRefusal()
     g_installed = true;
 }
 
-bool qmlOpenUrlRefusalInstalled()
-{
-    return g_installed;
-}
+bool qmlOpenUrlRefusalInstalled() { return g_installed; }
 
-void resetQmlOpenUrlRefusalBudgetForTesting()
-{
-    refusing()->budget = RefusingGuiProvider::newBudget();
-}
+void resetQmlOpenUrlRefusalBudgetForTesting() { refusing()->budget = RefusingGuiProvider::newBudget(); }
 
 void removeQmlOpenUrlRefusalForTesting()
 {

@@ -109,7 +109,8 @@ QString labelOf(QWindow* window)
     if (!engine) engine = qmlEngine(window);
     if (!engine) {
         if (auto* quick = qobject_cast<QQuickWindow*>(window)) {
-            const QList<QQuickItem*> items = quick->contentItem() ? quick->contentItem()->childItems() : QList<QQuickItem*>();
+            const QList<QQuickItem*> items
+                = quick->contentItem() ? quick->contentItem()->childItems() : QList<QQuickItem*>();
             for (QQuickItem* item : items) {
                 if ((engine = qmlEngine(item))) break;
             }
@@ -119,10 +120,7 @@ QString labelOf(QWindow* window)
     return label.isEmpty() ? QStringLiteral("a view") : QStringLiteral("the view \"%1\"").arg(label);
 }
 
-QDialog* newestOpen()
-{
-    return anyOpen() ? state().open.last().data() : nullptr;
-}
+QDialog* newestOpen() { return anyOpen() ? state().open.last().data() : nullptr; }
 
 void makeUnfocusable(QWindow* window)
 {
@@ -144,7 +142,7 @@ void bounce(QPointer<QWindow> window)
     const qint64 now = s.clock.elapsed();
     QList<qint64>& times = s.bounces[window.data()];
     times.erase(std::remove_if(times.begin(), times.end(), [now](qint64 t) { return now - t >= kBounceWindowMs; }),
-                times.end());
+        times.end());
     times << now;
     if (times.size() > kBouncesBeforeHiding && !s.hidden.contains(window.data())) {
         if (!s.hiddenLogged.contains(window.data())) {
@@ -195,8 +193,8 @@ public:
         case QEvent::Show:
             // A view window the host shows while a dialog is open takes no focus either, and one hidden
             // for bouncing stays hidden until the last dialog closes.
-            if (auto* window = qobject_cast<QWindow*>(obj); window && engaged()
-                                                             && sandbox::detail::isNamedViewWindow(window)) {
+            if (auto* window = qobject_cast<QWindow*>(obj);
+                window && engaged() && sandbox::detail::isNamedViewWindow(window)) {
                 makeUnfocusable(window);
                 if (state().hidden.contains(window)) {
                     const QSignalBlocker quiet(window);
@@ -231,7 +229,8 @@ private:
         if (!field || field->echoMode() == QLineEdit::Normal || !engaged()) return false;
         auto* dialog = qobject_cast<QDialog*>(field->window());
         if (!dialog || !state().open.contains(dialog)) return false;
-        const QRectF fixed(field->contentsRect().left(), field->contentsRect().top(), 1, field->contentsRect().height());
+        const QRectF fixed(
+            field->contentsRect().left(), field->contentsRect().top(), 1, field->contentsRect().height());
         const Qt::InputMethodQueries queries = query->queries();
         for (uint bit = 0; bit < 32; ++bit) {
             const auto q = Qt::InputMethodQuery(int(queries & (1u << bit)));
@@ -402,15 +401,9 @@ QObject* trustDialog(QDialog* dialog)
     return new Helper(dialog);
 }
 
-bool anyTrustedDialogOpen()
-{
-    return anyOpen();
-}
+bool anyTrustedDialogOpen() { return anyOpen(); }
 
-void setActivationGuardOffForTesting(bool off)
-{
-    state().offForTesting = off;
-}
+void setActivationGuardOffForTesting(bool off) { state().offForTesting = off; }
 
 namespace sandbox::detail {
 // A window the host names while a trusted dialog is open takes no focus either.

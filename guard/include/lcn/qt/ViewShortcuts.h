@@ -63,7 +63,7 @@ inline bool installCombinedShortcutMatcher()
         refuseHandingModules(&engine);
         QQmlComponent component(&engine);
         component.setData("import QtQml\nimport QtQuick.Templates\nQtObject {}\n",
-                          QUrl(QStringLiteral("qrc:/lcn/shortcut-matcher.qml")));
+            QUrl(QStringLiteral("qrc:/lcn/shortcut-matcher.qml")));
         std::unique_ptr<QObject> object(component.create());
     }
     const ShortcutContextMatcher templates = qt_quick_shortcut_context_matcher();

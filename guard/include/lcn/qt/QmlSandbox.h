@@ -35,11 +35,8 @@ namespace lcn::qt::sandbox {
 // is an optional identifier (e.g. the module name) prefixed onto every sandbox
 // diagnostic — omit in tests. Returns the set of import roots that were treated
 // as untrusted — useful for assertions.
-QStringList configure(QQmlEngine* engine,
-                      const QString& installDir,
-                      const QString& qmlViewPath,
-                      const QString& appLibDir,
-                      const QString& pluginLabel = QString());
+QStringList configure(QQmlEngine* engine, const QString& installDir, const QString& qmlViewPath,
+    const QString& appLibDir, const QString& pluginLabel = QString());
 
 // Which of Qt's refused modules (AllowedQtModules.h kRefusedQtModules: QtCore,
 // QtQuick.Dialogs and the rest that hand a view paths) a view in `engine`, set
@@ -58,10 +55,8 @@ QStringList untrustedRoots(const QString& installDir, const QString& qmlViewPath
 // (a new engine per save), where a link is skipped with one log line instead of refusing; it never
 // applies to the install folder. Returns the refusal, logged with `pluginLabel`, or an empty string
 // when the folders pass: the host then loads no view.
-QString refuseViewFolders(const QString& installDir,
-                          const QString& qmlViewPath,
-                          const QString& exemptBackend = QString(),
-                          bool qmlSourceIsDevelopers = false,
-                          const QString& pluginLabel = QString());
+QString refuseViewFolders(const QString& installDir, const QString& qmlViewPath,
+    const QString& exemptBackend = QString(), bool qmlSourceIsDevelopers = false,
+    const QString& pluginLabel = QString());
 
 } // namespace lcn::qt::sandbox

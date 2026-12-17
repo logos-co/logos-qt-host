@@ -33,13 +33,12 @@ constexpr auto kProviderPrefix = "image://sandbox-media/";
 std::atomic<qint64> g_compressedBytes{0};
 std::atomic<qint64> g_decodedBytes{0};
 
-QString imageUrl(const QString& id) {
-    return QString::fromLatin1(kProviderPrefix) + id;
-}
+QString imageUrl(const QString& id) { return QString::fromLatin1(kProviderPrefix) + id; }
 
 // Takes `cost` from an all-apps budget in one atomic step, or takes nothing.
 // A separate check and add could let two apps both pass at the same moment.
-bool tryReserve(std::atomic<qint64>& used, qint64 cost, qint64 limit) {
+bool tryReserve(std::atomic<qint64>& used, qint64 cost, qint64 limit)
+{
     qint64 now = used.load();
     do {
         if (now + cost > limit) return false;
@@ -49,9 +48,10 @@ bool tryReserve(std::atomic<qint64>& used, qint64 cost, qint64 limit) {
 
 // Is this a data:image/jpeg|png;base64 URL? On success: how long the prefix is
 // and which format the prefix promises.
-bool splitDataUrl(const QString& url, qsizetype* prefixLength, QByteArray* format) {
+bool splitDataUrl(const QString& url, qsizetype* prefixLength, QByteArray* format)
+{
     const QString jpeg = QStringLiteral("data:image/jpeg;base64,");
-    const QString png  = QStringLiteral("data:image/png;base64,");
+    const QString png = QStringLiteral("data:image/png;base64,");
     if (url.startsWith(jpeg, Qt::CaseInsensitive)) {
         *prefixLength = jpeg.size();
         *format = "jpeg";
@@ -70,7 +70,8 @@ bool splitDataUrl(const QString& url, qsizetype* prefixLength, QByteArray* forma
 // the same picture always maps to the same id. An id only means something
 // inside the one engine that made it, so a collision could at worst confuse an
 // app with its own pictures.
-QString makeId(const QString& dataUrl, quint64 seed) {
+QString makeId(const QString& dataUrl, quint64 seed)
+{
     const quint64 hash = quint64(qHash(QStringView(dataUrl), size_t(seed)));
     return QStringLiteral("%1%2")
         .arg(hash, 16, 16, QLatin1Char('0'))
@@ -100,8 +101,10 @@ struct DecodedImage {
 
 struct SandboxImageStore {
     SandboxImageStore()
-        : decoded(int(std::min<qint64>(SandboxImages::limits().appDecodedBytes / 1024,
-                                       std::numeric_limits<int>::max()))) {}
+        : decoded(
+              int(std::min<qint64>(SandboxImages::limits().appDecodedBytes / 1024, std::numeric_limits<int>::max())))
+    {
+    }
     ~SandboxImageStore() { g_compressedBytes.fetch_sub(compressedBytes); }
 
     QMutex mutex;
@@ -114,14 +117,13 @@ struct SandboxImageStore {
     bool dead = false;       // the app is gone: nothing more is kept or charged
 };
 
-SandboxImages::Limits& SandboxImages::limits() {
+SandboxImages::Limits& SandboxImages::limits()
+{
     static Limits instance;
     return instance;
 }
 
-SandboxImages::Usage SandboxImages::usage() {
-    return {g_compressedBytes.load(), g_decodedBytes.load()};
-}
+SandboxImages::Usage SandboxImages::usage() { return {g_compressedBytes.load(), g_decodedBytes.load()}; }
 
 namespace {
 
@@ -134,7 +136,8 @@ struct Validated {
 
 // Worker side: base64, format and dimension checks, BEFORE anything is decoded
 // into pixels. Returns the compressed bytes and the size the picture is shown at.
-Validated validate(const QString& source) {
+Validated validate(const QString& source)
+{
     Validated v;
     const SandboxImages::Limits limits = SandboxImages::limits();
     qsizetype prefixLength = 0;
@@ -143,8 +146,8 @@ Validated validate(const QString& source) {
         v.error = QStringLiteral("not a JPEG or PNG data URL");
         return v;
     }
-    const auto decoded = QByteArray::fromBase64Encoding(
-        source.mid(prefixLength).toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    const auto decoded
+        = QByteArray::fromBase64Encoding(source.mid(prefixLength).toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
     if (!decoded || decoded.decoded.isEmpty() || decoded.decoded.size() > limits.maxImageBytes) {
         v.error = QStringLiteral("not valid base64, or too big");
         return v;
@@ -158,22 +161,19 @@ Validated validate(const QString& source) {
     }
     QImageReader reader(&buffer);
     const QByteArray detected = reader.format().toLower();
-    if ((expected == "png" && detected != "png") ||
-        (expected == "jpeg" && detected != "jpeg" && detected != "jpg")) {
+    if ((expected == "png" && detected != "png") || (expected == "jpeg" && detected != "jpeg" && detected != "jpg")) {
         v.error = QStringLiteral("the bytes are not the format the URL says");
         return v;
     }
     QSize size = reader.size();
-    if (!size.isValid() || size.width() > limits.maxDimension ||
-        size.height() > limits.maxDimension ||
-        qint64(size.width()) * size.height() > limits.maxPixels) {
+    if (!size.isValid() || size.width() > limits.maxDimension || size.height() > limits.maxDimension
+        || qint64(size.width()) * size.height() > limits.maxPixels) {
         v.error = QStringLiteral("the image is too large");
         return v;
     }
     // EXIF orientation 5 to 8 turns a photo on its side: the picture is shown
     // with width and height swapped.
-    if (int(reader.transformation()) & int(QImageIOHandler::TransformationRotate90))
-        size.transpose();
+    if (int(reader.transformation()) & int(QImageIOHandler::TransformationRotate90)) size.transpose();
     v.size = size;
     v.ok = true;
     return v;
@@ -182,10 +182,11 @@ Validated validate(const QString& source) {
 // What QML will show: no bigger than the picture, no bigger than the largest
 // allowed image and no bigger than it asked for. Qt Quick passes 0 or -1 for
 // "no preference", and a request is never scaled UP.
-QSize displaySize(const QSize& shown, const QSize& requested, int maxDimension) {
-    int w = requested.width()  > 0 ? requested.width()  : shown.width();
+QSize displaySize(const QSize& shown, const QSize& requested, int maxDimension)
+{
+    int w = requested.width() > 0 ? requested.width() : shown.width();
     int h = requested.height() > 0 ? requested.height() : shown.height();
-    w = std::min({w, shown.width(),  maxDimension});
+    w = std::min({w, shown.width(), maxDimension});
     h = std::min({h, shown.height(), maxDimension});
     QSize target = shown.scaled(QSize(std::max(w, 1), std::max(h, 1)), Qt::KeepAspectRatio);
     return QSize(std::max(target.width(), 1), std::max(target.height(), 1));
@@ -193,8 +194,8 @@ QSize displaySize(const QSize& shown, const QSize& requested, int maxDimension) 
 
 // Decodes at the display size and turns the picture upright. For JPEG, Qt can
 // decode at a reduced size, so a large photo shown small is never held at full size.
-QImage decodeAt(const QByteArray& compressed, const QSize& shown, const QSize& target,
-                QString* error) {
+QImage decodeAt(const QByteArray& compressed, const QSize& shown, const QSize& target, QString* error)
+{
     QByteArray copy = compressed;  // shares the data; the buffer wants a non-const array
     QBuffer buffer(&copy);
     if (!buffer.open(QIODevice::ReadOnly)) {
@@ -214,15 +215,15 @@ QImage decodeAt(const QByteArray& compressed, const QSize& shown, const QSize& t
         return {};
     }
     // Whatever the format did, hand back exactly the size asked for.
-    if (image.size() != target)
-        image = image.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    if (image.size() != target) image = image.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     return image;
 }
 
 // One shared pool for every sandboxed app: two threads at most, so untrusted
 // pictures can never take the machine's cores. Never destroyed (jobs hold their
 // own references to what they use, so exit order does not matter).
-QThreadPool* decodePool() {
+QThreadPool* decodePool()
+{
     static QThreadPool* pool = [] {
         auto* p = new QThreadPool;
         p->setMaxThreadCount(2);
@@ -232,7 +233,6 @@ QThreadPool* decodePool() {
     return pool;
 }
 
-
 // One decode, on the worker pool. It never touches the response: it only emits
 // done(), which the response receives through a queued connection made before
 // the job starts. If the response is already gone, Qt drops the call safely.
@@ -240,7 +240,7 @@ class DecodeJob final : public QObject, public QRunnable {
     Q_OBJECT
 public:
     DecodeJob(QSharedPointer<SandboxImageStore> store, QString id, QSize requested,
-              QSharedPointer<std::atomic_bool> cancelled);
+        QSharedPointer<std::atomic_bool> cancelled);
     void run() override;
 
 signals:
@@ -257,28 +257,31 @@ private:
 
 class SandboxImageResponse final : public QQuickImageResponse {
 public:
-    SandboxImageResponse(const QSharedPointer<SandboxImageStore>& store, const QString& id,
-                  const QSize& requested)
-        : m_cancelled(QSharedPointer<std::atomic_bool>::create(false)) {
+    SandboxImageResponse(const QSharedPointer<SandboxImageStore>& store, const QString& id, const QSize& requested)
+        : m_cancelled(QSharedPointer<std::atomic_bool>::create(false))
+    {
         auto* job = new DecodeJob(store, id, requested, m_cancelled);
         job->setAutoDelete(true);
         connect(job, &DecodeJob::done, this, &SandboxImageResponse::finish, Qt::QueuedConnection);
         decodePool()->start(job);
     }
-    QQuickTextureFactory* textureFactory() const override {
+    QQuickTextureFactory* textureFactory() const override
+    {
         return m_image.isNull() ? nullptr : QQuickTextureFactory::textureFactoryForImage(m_image);
     }
     QString errorString() const override { return m_error; }
     // Qt deletes a response only after finished(). When the page (or the whole
     // engine) goes away, the worker's answer may never be delivered, so cancel()
     // ends the request itself instead of waiting for it.
-    void cancel() override {
+    void cancel() override
+    {
         m_cancelled->store(true);
         finish(QImage(), QStringLiteral("cancelled"));
     }
 
     // The worker's answer (queued), or cancel(). Whichever comes first wins.
-    void finish(const QImage& image, const QString& error) {
+    void finish(const QImage& image, const QString& error)
+    {
         if (m_finished.exchange(true)) return;
         m_image = image;
         m_error = error;
@@ -292,37 +295,55 @@ private:
     std::atomic_bool m_finished{false};
 };
 
-DecodeJob::DecodeJob(QSharedPointer<SandboxImageStore> store, QString id, QSize requested,
-                     QSharedPointer<std::atomic_bool> cancelled)
-    : m_store(std::move(store)), m_id(std::move(id)), m_requested(requested),
-      m_cancelled(std::move(cancelled)) {}
+DecodeJob::DecodeJob(
+    QSharedPointer<SandboxImageStore> store, QString id, QSize requested, QSharedPointer<std::atomic_bool> cancelled)
+    : m_store(std::move(store)),
+      m_id(std::move(id)),
+      m_requested(requested),
+      m_cancelled(std::move(cancelled))
+{
+}
 
-void DecodeJob::run() {
+void DecodeJob::run()
+{
     QString error;
     QImage image = work(&error);
     emit done(image, error);
 }
 
-QImage DecodeJob::work(QString* error) {
+QImage DecodeJob::work(QString* error)
+{
     const SandboxImages::Limits limits = SandboxImages::limits();
-    if (m_cancelled->load()) { *error = QStringLiteral("cancelled"); return {}; }
+    if (m_cancelled->load()) {
+        *error = QStringLiteral("cancelled");
+        return {};
+    }
 
     // 1. What was kept for this id.
     Entry entry;
     {
         QMutexLocker lock(&m_store->mutex);
         auto it = m_store->entries.constFind(m_id);
-        if (it == m_store->entries.constEnd()) { *error = QStringLiteral("unknown or released image"); return {}; }
+        if (it == m_store->entries.constEnd()) {
+            *error = QStringLiteral("unknown or released image");
+            return {};
+        }
         entry = *it;
     }
-    if (entry.state == Entry::State::Invalid) { *error = entry.error; return {}; }
+    if (entry.state == Entry::State::Invalid) {
+        *error = entry.error;
+        return {};
+    }
 
     // 2. First request: check it and find its size, once.
     if (entry.state == Entry::State::Pending) {
         const Validated v = validate(entry.source);
         QMutexLocker lock(&m_store->mutex);
         auto it = m_store->entries.find(m_id);
-        if (it == m_store->entries.end()) { *error = QStringLiteral("unknown or released image"); return {}; }
+        if (it == m_store->entries.end()) {
+            *error = QStringLiteral("unknown or released image");
+            return {};
+        }
         it->source.clear();  // the data URL is not needed again
         if (!v.ok) {
             // Remember the verdict, give the budget back.
@@ -349,7 +370,10 @@ QImage DecodeJob::work(QString* error) {
     }
 
     // 4. Decode at that size, away from the UI thread and outside the lock.
-    if (m_cancelled->load()) { *error = QStringLiteral("cancelled"); return {}; }
+    if (m_cancelled->load()) {
+        *error = QStringLiteral("cancelled");
+        return {};
+    }
     QImage image = decodeAt(entry.bytes, entry.size, target, error);
     if (image.isNull()) return {};
 
@@ -358,8 +382,8 @@ QImage DecodeJob::work(QString* error) {
     const qint64 cost = image.sizeInBytes();
     if (cost <= limits.appDecodedBytes) {
         QMutexLocker lock(&m_store->mutex);
-        if (!m_store->dead && m_store->entries.contains(m_id) && !m_store->decoded.contains(key) &&
-            tryReserve(g_decodedBytes, cost, limits.globalDecodedBytes)) {
+        if (!m_store->dead && m_store->entries.contains(m_id) && !m_store->decoded.contains(key)
+            && tryReserve(g_decodedBytes, cost, limits.globalDecodedBytes)) {
             // If the cache refuses it, it deletes it, and the destructor gives the bytes back.
             m_store->decoded.insert(key, new DecodedImage(image, cost), int((cost + 1023) / 1024));
         }
@@ -369,10 +393,10 @@ QImage DecodeJob::work(QString* error) {
 
 class SandboxImageProvider final : public QQuickAsyncImageProvider {
 public:
-    explicit SandboxImageProvider(QSharedPointer<SandboxImageStore> store)
-        : m_store(std::move(store)) {}
+    explicit SandboxImageProvider(QSharedPointer<SandboxImageStore> store) : m_store(std::move(store)) {}
 
-    QQuickImageResponse* requestImageResponse(const QString& id, const QSize& requestedSize) override {
+    QQuickImageResponse* requestImageResponse(const QString& id, const QSize& requestedSize) override
+    {
         return new SandboxImageResponse(m_store, id, requestedSize);
     }
 
@@ -382,13 +406,13 @@ private:
 
 } // namespace
 
-SandboxImages::SandboxImages(QObject* parent)
-    : QObject(parent), m_store(QSharedPointer<SandboxImageStore>::create()) {}
+SandboxImages::SandboxImages(QObject* parent) : QObject(parent), m_store(QSharedPointer<SandboxImageStore>::create()) {}
 
 // The app's engine is going away. Give everything back now, instead of when the
 // last queued job or response lets go of the store (which may be never), and
 // mark the store dead so a straggling job keeps and charges nothing.
-SandboxImages::~SandboxImages() {
+SandboxImages::~SandboxImages()
+{
     QMutexLocker lock(&m_store->mutex);
     m_store->dead = true;
     g_compressedBytes.fetch_sub(m_store->compressedBytes);
@@ -397,11 +421,10 @@ SandboxImages::~SandboxImages() {
     m_store->decoded.clear();  // each decoded copy gives its bytes back as it is deleted
 }
 
-QQuickAsyncImageProvider* SandboxImages::createProvider() const {
-    return new SandboxImageProvider(m_store);
-}
+QQuickAsyncImageProvider* SandboxImages::createProvider() const { return new SandboxImageProvider(m_store); }
 
-QString SandboxImages::sourceFor(const QString& dataUrl) {
+QString SandboxImages::sourceFor(const QString& dataUrl)
+{
     // Only raster image data from the plugin's own existing backend/UI IPC.
     // There is no arbitrary URL loader, file access, or fetch capability here.
     qsizetype prefixLength = 0;
@@ -411,8 +434,7 @@ QString SandboxImages::sourceFor(const QString& dataUrl) {
 
     const Limits lim = limits();
     const qsizetype encodedLength = dataUrl.size() - prefixLength;
-    if (encodedLength <= 0 || encodedLength > ((lim.maxImageBytes + 2) / 3) * 4 + 4)
-        return {};
+    if (encodedLength <= 0 || encodedLength > ((lim.maxImageBytes + 2) / 3) * 4 + 4) return {};
 
     const QString id = makeId(dataUrl, m_store->seed);
     const qint64 cost = qint64(encodedLength) * 3 / 4;  // the compressed size, near enough
@@ -420,8 +442,7 @@ QString SandboxImages::sourceFor(const QString& dataUrl) {
     QMutexLocker lock(&m_store->mutex);
     if (m_store->dead) return {};
     const auto known = m_store->entries.constFind(id);
-    if (known != m_store->entries.constEnd())
-        return known->state == Entry::State::Invalid ? QString() : imageUrl(id);
+    if (known != m_store->entries.constEnd()) return known->state == Entry::State::Invalid ? QString() : imageUrl(id);
 
     // Over budget: say so by returning nothing. Nothing is decoded or kept.
     if (m_store->entries.size() >= lim.maxImagesPerApp) return {};
@@ -436,7 +457,8 @@ QString SandboxImages::sourceFor(const QString& dataUrl) {
     return imageUrl(id);
 }
 
-void SandboxImages::release(const QString& source) {
+void SandboxImages::release(const QString& source)
+{
     const QString prefix = QString::fromLatin1(kProviderPrefix);
     if (!source.startsWith(prefix)) return;
     const QString id = source.mid(prefix.size());

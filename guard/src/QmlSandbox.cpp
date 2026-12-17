@@ -27,11 +27,8 @@
 
 namespace lcn::qt::sandbox {
 
-QStringList configure(QQmlEngine* engine,
-                      const QString& installDir,
-                      const QString& qmlViewPath,
-                      const QString& appLibDir,
-                      const QString& pluginLabel)
+QStringList configure(QQmlEngine* engine, const QString& installDir, const QString& qmlViewPath,
+    const QString& appLibDir, const QString& pluginLabel)
 {
     const QStringList qtDefaultPaths = engine->importPathList();
 
@@ -45,8 +42,7 @@ QStringList configure(QQmlEngine* engine,
     QStringList importPaths = qtDefaultPaths;
     importPaths.prepend(installDir);
     const QString qmlEntryDir = QFileInfo(qmlViewPath).absolutePath();
-    if (!qmlEntryDir.isEmpty() && qmlEntryDir != installDir)
-        importPaths.prepend(qmlEntryDir);
+    if (!qmlEntryDir.isEmpty() && qmlEntryDir != installDir) importPaths.prepend(qmlEntryDir);
     engine->setImportPathList(importPaths);
 
     // SECURITY: Qt looks for a qmldir's plugin only beside the qmldir ("."),
@@ -75,8 +71,7 @@ QStringList configure(QQmlEngine* engine,
     const QStringList allowedRoots = untrusted;
     // Of Qt's own modules, only the listed ones (AllowedQtModules.h, the view runtime's list). The
     // app's own dirs are on the import path too, but hold no Qt modules.
-    const QStringList appRoots = {
-        appLibDir.isEmpty() ? QString() : QDir(appLibDir).canonicalPath(),
+    const QStringList appRoots = {appLibDir.isEmpty() ? QString() : QDir(appLibDir).canonicalPath(),
         QDir(QCoreApplication::applicationDirPath()).canonicalPath()};
     QStringList qtRoots;
     QStringList exactDirs;
@@ -89,8 +84,7 @@ QStringList configure(QQmlEngine* engine,
         // Each listed module's own folder, exact (F10): QtQml does not let QtQml/XmlListModel in.
         for (const QString& module : kAllowedQtModules()) {
             const QString dir = QDir(root + QLatin1Char('/') + module).canonicalPath();
-            if (!dir.isEmpty() && !exactDirs.contains(dir))
-                exactDirs << dir;
+            if (!dir.isEmpty() && !exactDirs.contains(dir)) exactDirs << dir;
         }
         // Named in the log, and refused even if a listed folder held them.
         for (const RefusedQtModule& refused : kRefusedQtModules()) {
@@ -107,8 +101,8 @@ QStringList configure(QQmlEngine* engine,
     // every console call gets one (ViewConsoleFrames.h).
     giveConsoleCallsAFrame(engine);
 
-    auto* interceptor =
-        new RestrictedUrlInterceptor(allowedRoots, untrusted, pluginLabel, qtRoots, refusedDirs, exactDirs);
+    auto* interceptor
+        = new RestrictedUrlInterceptor(allowedRoots, untrusted, pluginLabel, qtRoots, refusedDirs, exactDirs);
     interceptor->setRefusalBudget(refusals);
     engine->addUrlInterceptor(interceptor);
 
@@ -116,16 +110,14 @@ QStringList configure(QQmlEngine* engine,
     // was configured with for this plugin (install/entry dirs, whether the
     // vetted appLibDir is present). Individual block/redirect events are
     // logged at Warning by the interceptor / DenyAllReply.
-    qCInfo(lcLcnSandbox).noquote()
-        << QStringLiteral("Sandbox configured%1: install=\"%2\" entry=\"%3\" "
-                          "appLibDir=%4 untrustedRoots=%5")
-               .arg(pluginLabel.isEmpty()
-                        ? QString()
-                        : QStringLiteral(" for plugin=%1").arg(pluginLabel),
-                    installDir,
-                    qmlEntryDir,
-                    appLibDir.isEmpty() ? QStringLiteral("(none)") : appLibDir,
-                    QString::number(untrusted.size()));
+    qCInfo(lcLcnSandbox).noquote() << QStringLiteral("Sandbox configured%1: install=\"%2\" entry=\"%3\" "
+                                                     "appLibDir=%4 untrustedRoots=%5")
+                                          .arg(pluginLabel.isEmpty()
+                                                  ? QString()
+                                                  : QStringLiteral(" for plugin=%1").arg(pluginLabel),
+                                              installDir, qmlEntryDir,
+                                              appLibDir.isEmpty() ? QStringLiteral("(none)") : appLibDir,
+                                              QString::number(untrusted.size()));
     // Last, outside script: what the view logs is named, one line each, bounded (ViewLog.h).
     logViewEngine(engine, pluginLabel.isEmpty() ? QFileInfo(installDir).fileName() : pluginLabel);
     return untrusted;
@@ -139,11 +131,8 @@ QStringList untrustedRoots(const QString& installDir, const QString& qmlViewPath
     return roots;
 }
 
-QString refuseViewFolders(const QString& installDir,
-                          const QString& qmlViewPath,
-                          const QString& exemptBackend,
-                          bool qmlSourceIsDevelopers,
-                          const QString& pluginLabel)
+QString refuseViewFolders(const QString& installDir, const QString& qmlViewPath, const QString& exemptBackend,
+    bool qmlSourceIsDevelopers, const QString& pluginLabel)
 {
     const QString who = pluginLabel.isEmpty() ? QString() : QStringLiteral(" of ") + quoted(pluginLabel);
     const QStringList roots = untrustedRoots(installDir, qmlViewPath);
@@ -155,10 +144,9 @@ QString refuseViewFolders(const QString& installDir,
         rules.developerFolder = !install && qmlSourceIsDevelopers;
         // A folder inside one already checked the same way is checked already.
         const QString inside = QDir::cleanPath(root);
-        if (!rules.developerFolder
-            && std::any_of(checked.cbegin(), checked.cend(), [&inside](const QString& done) {
-                   return inside.startsWith(done + QLatin1Char('/'));
-               }))
+        if (!rules.developerFolder && std::any_of(checked.cbegin(), checked.cend(), [&inside](const QString& done) {
+                return inside.startsWith(done + QLatin1Char('/'));
+            }))
             continue;
         const resources::FolderVerdict verdict = resources::checkFolder(QFile::encodeName(root).toStdString(), rules);
         auto inRoot = [&root](const std::string& rel) {
@@ -200,7 +188,7 @@ QStringList refusedModulesInProcess(QQmlEngine* engine)
     for (const RefusedQtModule& refused : kRefusedQtModules()) {
         QQmlComponent probe(engine);
         probe.setData(QStringLiteral("import QtQml\nimport %1\nQtObject {}\n").arg(refused.uri).toUtf8(),
-                      QUrl(QStringLiteral("qrc:/lcn-sandbox-check/%1.qml").arg(++serial)));
+            QUrl(QStringLiteral("qrc:/lcn-sandbox-check/%1.qml").arg(++serial)));
         QElapsedTimer waited;
         waited.start();
         while (probe.isLoading() && waited.elapsed() < 2000) QCoreApplication::processEvents();

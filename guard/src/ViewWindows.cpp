@@ -25,10 +25,7 @@ void nameViewWindow(QWindow* window)
     QObject::connect(window, &QObject::destroyed, window, [window] { named().remove(window); });
 }
 
-bool isNamedViewWindow(const QWindow* window)
-{
-    return window && named().contains(window);
-}
+bool isNamedViewWindow(const QWindow* window) { return window && named().contains(window); }
 
 QList<QWindow*> namedViewWindows()
 {

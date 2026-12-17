@@ -19,11 +19,8 @@ namespace lcn::qt::sandbox {
 // engine's, logs at most so many (SandboxLogging.h); none: every one.
 class DenyAllReply : public QNetworkReply {
 public:
-    DenyAllReply(const QNetworkRequest& request,
-                 QNetworkAccessManager::Operation op,
-                 QObject* parent,
-                 const QString& pluginLabel = QString(),
-                 const std::shared_ptr<lcn::qt::sandbox::RefusalBudget>& budget = {});
+    DenyAllReply(const QNetworkRequest& request, QNetworkAccessManager::Operation op, QObject* parent,
+        const QString& pluginLabel = QString(), const std::shared_ptr<lcn::qt::sandbox::RefusalBudget>& budget = {});
 
     void abort() override;
     bool isSequential() const override;

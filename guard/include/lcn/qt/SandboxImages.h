@@ -25,14 +25,14 @@ public:
     // compressed and 128 MB decoded across the process. Process-wide;
     // change them before the first engine is configured (tests do).
     struct Limits {
-        qint64 appCompressedBytes    = 64LL * 1024 * 1024;
-        qint64 appDecodedBytes       = 64LL * 1024 * 1024;
+        qint64 appCompressedBytes = 64LL * 1024 * 1024;
+        qint64 appDecodedBytes = 64LL * 1024 * 1024;
         qint64 globalCompressedBytes = 192LL * 1024 * 1024;
-        qint64 globalDecodedBytes    = 128LL * 1024 * 1024;
-        qint64 maxImageBytes         = 6LL * 1024 * 1024;   // one image, compressed
-        int    maxDimension          = 4096;                // either side, pixels
-        qint64 maxPixels             = 16LL * 1024 * 1024;  // width * height
-        int    maxImagesPerApp       = 4096;                // entries, valid or not
+        qint64 globalDecodedBytes = 128LL * 1024 * 1024;
+        qint64 maxImageBytes = 6LL * 1024 * 1024;   // one image, compressed
+        int maxDimension = 4096;                // either side, pixels
+        qint64 maxPixels = 16LL * 1024 * 1024;  // width * height
+        int maxImagesPerApp = 4096;                // entries, valid or not
     };
     static Limits& limits();
 

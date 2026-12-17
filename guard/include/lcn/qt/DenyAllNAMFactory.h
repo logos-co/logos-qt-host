@@ -15,8 +15,8 @@ namespace lcn::qt::sandbox {
 class DenyAllNAMFactory : public QQmlNetworkAccessManagerFactory {
 public:
     // `budget`: the engine's, shared with its URL interceptor (SandboxLogging.h); none: every refusal logged.
-    explicit DenyAllNAMFactory(const QString& pluginLabel = QString(),
-                               std::shared_ptr<lcn::qt::sandbox::RefusalBudget> budget = {});
+    explicit DenyAllNAMFactory(
+        const QString& pluginLabel = QString(), std::shared_ptr<lcn::qt::sandbox::RefusalBudget> budget = {});
 
     QNetworkAccessManager* create(QObject* parent) override;
 
