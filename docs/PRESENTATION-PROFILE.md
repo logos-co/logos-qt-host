@@ -95,6 +95,10 @@ qt_view.config = {
   installed. **No one else supplies it:** the package declares no default for it, and no principal is given
   `update_configuration` on a view [SPEC CONFIGURATION l.130 lists both as sources]. In form B there is no sandbox
   behind this rule, so it matters most there.
+- **A package default is refused where it is made.** For a new instance Runtime may take a package default as the
+  staged value [SPEC CONFIGURATION l.141], so the view kit builds no view package that declares a default for
+  `qt_view.config`, and the installer refuses a package that does. A deployment documents that it accepts no package
+  default for it [SPEC CONFIGURATION l.134].
 - The adapter makes `resource_folder` the view's QML sandbox root and loads `entry` from it.
 - Each installed version has its own folder, never changed after install, and removed only after every engine that
   loaded from it has gone or its host has ended (a shared host caches compiled QML and images by URL).
@@ -128,19 +132,37 @@ qt_view.config = {
 
 - The view runs alone in a Qt host in `sandbox` placement; a sandbox that cannot be set up fails the realization
   [SPEC SECURITY l.214], so a view is never shown unconfined in this form.
-- **The channel.** The Runtime gives the view's host and the embedder's host the two ends of a channel between the
-  hosts of two named modules, set in protected configuration (core's channel, refactor step C2). So the embedder
-  learns which module instance a surface belongs to from the Runtime, never from the view. Over that one channel:
-  - **the display:** a Wayland client connection. The embedder's compositor offers `wl_compositor`,
-    `wl_subcompositor`, `wl_shm`, `wl_seat`, `wl_output` and `xdg_wm_base` only: no clipboard, no drag and drop, no
-    other extension [G1068]. It shows the view's first toplevel only, inside the view's area, and closes any other;
-  - **control messages**, each bounded (at most 64 KiB), in the encoding step Q3 documents in this repository:
-    - `hello` (view to embedder): the profile version; the embedder takes nothing from the view before it;
-    - heartbeat and its answer (embedder to view, besides `xdg_wm_base.ping`): no answer within 2 s marks the view
-      as not responding; the embedder can ask the Runtime to stop it, never kill it itself [IMPL];
-    - file pick and save, and their answers (§8);
-    - `withdraw` and its answer (§6);
-  - **file descriptors** of picked and saved files (§8), and nothing else.
+- **The channel.** The Runtime gives the view's host and the embedder's host the two ends of a Unix stream socket pair
+  between the hosts of two named modules, set in protected configuration (core's channel, refactor step C2). So the
+  embedder learns which module instance a surface belongs to from the Runtime, never from the view. The channel
+  carries bounded control messages (at most 64 KiB each, in the encoding step Q3 documents in this repository) and,
+  attached to them (`SCM_RIGHTS`), descriptors from the embedder to the view:
+  - the display: one end of a socket pair whose other end the embedder's compositor serves as a Wayland client
+    connection;
+  - picked files (§8.2) and save pipes (§8.3).
+
+  Nothing else: the embedder takes no descriptor from the view, and drops a message that carries one. [IMPL]
+- **The order.** [IMPL]
+  1. The view's host sends `hello` with the profile versions it supports. The embedder takes nothing else from the
+     view before it, and closes the channel if none comes within 10 s.
+  2. The embedder answers `welcome`, with the version it chose and the display descriptor, or `refused` with the
+     reason (no version in common, a bad `hello`) and closes the channel. A refused view runs on without a surface
+     (§2.4), and the embedder tells the person that the app or the deployment needs an update.
+  3. Only then the other messages.
+- **The compositor** offers `wl_compositor`, `wl_subcompositor`, `wl_shm`, `wl_seat`, `wl_output` and `xdg_wm_base`
+  only: no clipboard, no drag and drop, no other extension [G1068]. It shows the view's first toplevel only, inside the
+  view's area, and closes any other.
+- **The messages after `welcome`:**
+  - embedder to view: `active` (whether this view is the one in front, by the embedder's own knowledge; a view shows
+    it, and asks for files only while it holds, §8.1); `density` (the person's display density, for the view's
+    theme); the heartbeat; the answers to file requests (§8); the answer to `withdraw`;
+  - view to embedder: the heartbeat's answer; file requests and their reports (§8); `withdraw` (§6);
+  - the heartbeat (besides `xdg_wm_base.ping`): no answer within 2 s marks the view as not responding; the embedder can
+    ask the Runtime to stop it, never kill it itself [IMPL].
+- **When the embedder's host ends while a view runs** (a crash, a restart): the channel ends, and with it the display
+  connection; the view shows nowhere and runs on without a surface (§2.4). Version 1 hands a running view no new
+  channel. Once the embedder runs again, it restarts through Runtime Control each view it shows; that loses only what
+  the view held in memory, since a view keeps no persistent state. [IMPL; C2, Q3 and B1 build on it]
 - The embedder relies on the Runtime for the view's confinement; it does not inspect the view's process.
 
 ## 5. Form B: views in a shared host (macOS, Windows) [G1176]
@@ -151,8 +173,10 @@ qt_view.config = {
   - **Identity comes from the host program,** never from a name the view passes: core's member runtime hands each
     member's own host data to the code it runs on the main thread, and the registry keys each entry by it. Only code
     that corrupts memory can register under another member's identity.
-  - **The embedder role** goes to the one member the Qt host's own configuration names, never to a member that claims
-    it at run time. [IMPL]
+  - **The embedder role** goes to the one member named in the Qt host's protected configuration, which the deployment
+    writes (logosd: the group configuration, step D2), never to a member that claims it at run time. [IMPL]
+  - **`active` and `density`** reach each view through the registry, set by the embedder, as in form A; the adapter
+    gives them to the view the same way in both forms.
 - **The surface is one `QQuickWidget` per view:** its own engine, scene, window and QML sandbox, placed in the
   embedder's `QWidget` window [G1102]. A view's root item never enters the embedder's scene: through `parent` and
   `Window.window` plain QML there reached the embedder's root and other views (the spike's probe 1b).
@@ -206,7 +230,8 @@ qt_view.config = {
   its own menu bar native calls `setNativeMenuBar(true)` on it before its first `addMenu`, so only that bar is native.
 - Why: the guard cannot see an AppKit menu. With native menus on, a view's `Popup.Native` menu showed as an AppKit
   window for 1.2 s, and with the first attribute alone a view's `MenuBar` still opened a native menu over the
-  embedder's window. With both off, such a menu does not open at all.
+  embedder's window. With both attributes set, a `Popup.Native` menu does not open at all, and a `MenuBar` and its
+  menus are drawn inside the view, where they work.
 
 ### 7.3 Inside its own area
 
@@ -245,49 +270,68 @@ This section is that definition for the two ways a view gets a file: picking one
 
 ### 8.1 Asking
 
-- A view asks the embedder (form A: a control message; form B: the registry), with a `title` (plain text, at most
-  128 bytes) and at most 8 filters `{name, patterns}` (`name` plain text at most 64 bytes; at most 8 patterns, each
-  `*.` and 1 to 16 letters or digits). For a save, also a suggested `name`, one path element. Anything else is
-  refused before a dialog is drawn.
-- The embedder shows its own file dialog. One pick or save at a time per view; another while one is under way is
-  refused `busy`.
-- The embedder opens files away from the toolkit's thread, checks after opening that it holds a regular file, and
-  closes its own copy once the view has it.
+- A view asks the embedder (form A: a control message; form B: the registry), with a `title` (at most 128 bytes) and
+  at most 8 filters `{name, patterns}` (`name` at most 64 bytes; at most 8 patterns, each `*.` and 1 to 16 letters or
+  digits). For a save, also a suggested `name`: one path element of at most 255 bytes. `title`, the filters' names and
+  the suggested `name` follow the text rules of `consent_prompt`'s `message` (`logos-ui-contracts`
+  `docs/CONSENT-PROMPT.md` §2.2), on one line: a direction mark in a file name could hide its real ending. Anything
+  else is refused before a dialog is drawn.
+- **Only the view in front may ask.** The embedder refuses a pick or a save (`not-active`) unless the asking view is
+  the one in front, by the embedder's own knowledge, never by what the view says. So a view in the background cannot
+  open a file dialog over another app, and the person never gives a file to an app they are not looking at. [IMPL; the
+  design's rule, which today's Basecamp enforces]
+- The embedder shows its own file dialog. It names the asking app from its authenticated identity (the view instance
+  the channel or the registry entry belongs to), and shows `title` as the app's own text [SPEC BCP l.386].
+- One pick or save at a time per view; another while one is under way is refused `busy`.
+- The embedder opens and creates files away from the toolkit's thread, checks after opening that it holds a regular
+  file, and closes its own copy of what it hands over once the view has it.
 
 ### 8.2 Picking a file to read
 
 - **What the view gets:** an open, read-only file description of the one regular file the person chose, its base name
-  and its size. Never a path, a folder or write access.
+  and its size. Never a path, a folder or write access to the file's contents.
 - **Binding:** form A, the channel the Runtime set up for that view instance, so the recipient is authenticated by
   construction; form B, the registry entry of the asking view, keyed by the host program's identity (§5).
 - **Operations:** read at an offset, and the size. The view passes bytes to its backend through routes in bounded
   chunks [SPEC RUNTIME l.3786], never the descriptor or a path.
+  - **Also, today:** on Linux a read-only descriptor still allows `fchmod`, `fsetxattr` and `futimens`, and core's
+    sandbox allows them, so a view can change a picked file's mode (make a private file readable by others), its
+    extended attributes and its times (§9). A view keeps no state and needs none of these; refusing them belongs to
+    core's display permission (step C2).
 - **Lifetime:** until the view releases it, its instance ends, or its host ends. At most 8 open per view [IMPL].
 - **Revocation:** ending the view instance is the only revocation. The embedder cannot take back a descriptor already
   in a view host, and withdrawing a grant does not close a file the view holds.
-- **Failure:** the person cancels; the file cannot be opened or is not a regular file; the view has 8 open; no
-  embedder: each is a defined answer to the view, and none leaves a descriptor behind. A file changed after the pick
-  reads as it then is: there is no snapshot.
+- **Failure:** the person cancels; the view is not in front; the file cannot be opened or is not a regular file; the
+  view has 8 open; no embedder: each is a defined answer to the view, and none leaves a descriptor behind. A file
+  changed after the pick reads as it then is: there is no snapshot.
 
 ### 8.3 Saving a file
 
-- **What the view gets:** a write-only descriptor to a new file the embedder created beside the one the person
-  chose: empty, owner-only, one name (`open` with `O_WRONLY | O_CREAT | O_EXCL` and mode `0600` in the call itself),
-  named `.<chosen name>.<deployment>-save-<random>`, with the chosen file's base name. Before the `open`, the
-  embedder records the new file's path in its own state.
+The view never holds the saved file: it writes into a pipe, and the embedder writes the file. So append only, the
+bound and nothing after the end are the embedder's to enforce, not the view's to promise.
+- **What the view gets:** the write end of a pipe (the embedder keeps the read end), the chosen file's base name, and
+  the bound. Never the file, a descriptor of it, or a path.
+- **The embedder's side:** it creates a new file beside the one the person chose: empty, owner-only, one name
+  (`open` with `O_WRONLY | O_CREAT | O_EXCL` and mode `0600` in the call itself), named
+  `.<chosen>.<deployment>-save-<random>`, where `<chosen>` is the chosen name cut to at most 64 bytes at a character
+  boundary, so the name stays within the usual 255. Before the `open` it records the new file's path in its own
+  state. It reads the pipe away from the toolkit's thread and appends what it reads, up to the bound (at most
+  64 GiB [IMPL]); past the bound the save fails.
 - **Binding:** as for picking.
-- **Operations:** append, up to a bound the embedder states (at most 64 GiB [IMPL]), then report done or failed.
-- **Lifetime:** one save: until done, failed, cancelled, or the view's end.
-- **Commit, on done only:** the embedder closes its own copy, checks that the name still is its file (its
-  descriptor's device and inode against the name's, a regular file with one link), `fsync`s it (`F_FULLFSYNC` on
-  macOS), renames it over the chosen file and `fsync`s the folder.
-- **On every other end** (failure, cancel, the view's end, a failed check, the embedder's own crash, found at its next
-  start from its record) the embedder removes the new file, and only a file it can match. The chosen file is replaced
-  only by a successful commit.
-- **Revocation:** as for picking. In form A the view host may keep a copy of the descriptor after it reports done,
-  and can then still write that one file, the saved one, until it ends (§9).
-- A save whose bytes are a secret (a keystore backup) is created owner-only from the start, and a failed one is
-  removed, not left partial.
+- **Operations:** the view writes the bytes into the pipe in order, then reports `done` with the byte count, or
+  `failed`. The count is needed because a view host that keeps a copy of the write end would hold the stream open.
+- **Commit, on `done` only,** once the embedder has read exactly that count: it closes its read end (anything written
+  later is lost, and the writer gets `EPIPE`), checks that the name still is its file (its descriptor's device and
+  inode against the name's, a regular file with one link), `fsync`s it (`F_FULLFSYNC` on macOS), renames it over the
+  chosen file and `fsync`s the folder. A count other than what it read fails the save.
+- **On every other end** (failure, cancel, the view's end, a failed check, a pipe idle longer than a bound the
+  embedder states, the embedder's own crash, found at its next start from its record) the embedder removes the new
+  file, and only a file it can match. The chosen file is replaced only by a successful commit.
+- **Lifetime:** one save, until one of those ends.
+- **Revocation:** the embedder closes its read end at any time; the view's writes then fail. Ending the view instance
+  ends the save.
+- A save whose bytes are a secret (a keystore backup) is owner-only from its creation, and a failed one is removed,
+  not left partial; the view cannot change the file's mode, since it never holds it.
 
 ## 9. Known limits
 
@@ -301,10 +345,13 @@ This section is that definition for the two ways a view gets a file: picking one
   has none, so nothing can be copied out of it or pasted in.
 - **File writes the sandbox does not see** (`TextEdit`'s text document, `Canvas.save`, `grabToImage`): in form B they
   reach any file the person can write; in form A the host's confinement refuses them.
-- **A saved file after done** (form A): see §8.3.
-- **One line of QML can end the host** (Qt 6.10.2): `Qt.callLater(console.count, "x")` and some `console` and
-  `Qt.binding` calls made through `Qt.callLater` crash Qt. In form B every member ends with it; in form A only that
-  view's host.
+- **A picked file's metadata** (form A, Linux): a view can change the mode, extended attributes and times of a file
+  it was given to read (§8.2).
+- **Plain QML can end the host, or corrupt its memory.** On Qt 6.10.2 one correct call of `Qt.enumValueToString`
+  followed by a garbage collection corrupts memory (fixed upstream in 6.10.3, 6.11 and 6.12). Freezing or sealing a
+  `list<int>` property, `Object.assign` or `Reflect.set` with a `Qt.binding()`, and some `console` calls made without
+  a JavaScript frame (`Qt.callLater(console.count, "x")`) crash 6.12.1 as well. In form B every member ends with it,
+  and a corruption reaches the other members; in form A only that view's host.
 - **Form A:** a confined view is drawn without the GPU, and screen readers do not see it; the embedder's Wayland
   server is what is left to attack.
 
