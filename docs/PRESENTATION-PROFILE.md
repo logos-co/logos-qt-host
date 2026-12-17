@@ -342,10 +342,11 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        compose in a secret field as without the helper. Japanese – Kana composes and commits in a field switched
        to show its text; its candidate list stays at the field's left edge, where the fixed answer puts the caret,
        and does not follow it (macOS places it by `QInputMethod::cursorRectangle()`, `qnsview_complextext.mm`
-       l.503). In an ordinary field it follows the caret. That cost, a shown password typed with an input method,
-       is kept for the fix. Not checked by hand: Windows and IBus, where a shown secret field's candidate window
-       stays where it was when the signals were blocked (Fable's code review §2), and Japanese typed into a
-       password field (which macOS does not hand the input method).
+       l.503). In an ordinary field it follows the caret, and so it does in the shown field without the helper
+       (the probe's `--no-guard`). That cost, a shown password typed with an input method, is kept for the fix.
+       Japanese typed into a password field goes in as the keys' kana, uncomposed, with or without the helper.
+       Not checked by hand: Windows and IBus, where a shown secret field's candidate window stays where it was
+       when the signals were blocked (Fable's code review §2).
      - **Form B:** every view is a `QQuickWidget` in the embedder's window (§5), and the guard destroys any other
        window a view opens (§7.1). A `QQuickWidget`'s hidden window never gets a native window: Qt overrides its
        `setVisible` and never calls `create()` (`qquickwidget.cpp` l.64-76, l.192, Qt 6.12.1), and
