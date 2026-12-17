@@ -79,8 +79,11 @@ QList<QWindow*> namedViewWindows();
 // style's TextEditingContextMenu, a Popup.Window everywhere but Wayland since Qt 6.11) [Fable's item 5
 // plan review §6]. Only the wording of the refusal's line: a view can name a type so.
 bool looksLikeQtTextEditingMenu(QQuickWindow* window);
-// Called by nameViewWindow (TrustedDialog.cpp).
-void viewWindowNamed(QWindow* window);
+// What nameViewWindow calls with each window it names, once set: the activation guard sets it when it is
+// made (TrustedDialog.cpp, in LcnQt::guard_widgets). A pointer, not a call into that code, so a process
+// that links only LcnQt::guard, as a view host, carries no Qt Widgets.
+using ViewWindowNamedHook = void (*)(QWindow* window);
+void setViewWindowNamedHook(ViewWindowNamedHook hook);
 }  // namespace detail
 
 inline void nameViewEngine(QQmlEngine* engine, const QString& folder, const QString& label)

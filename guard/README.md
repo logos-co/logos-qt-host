@@ -4,7 +4,10 @@
 in its own process: the QML sandbox, the window guard, the trusted-dialog helper and its activation guard, a
 view's log lines and console calls, and the QML resource checks [G1159]. It is the same code in every Qt host,
 and it holds no program's name: the program that shows views (the embedder) names itself at start [G1161].
-`LcnQt::guard_headers` is header-only, for a module that only refuses Qt's path-handing modules on engines of
+The trusted-dialog helper and its activation guard, the library's only Qt Widgets code, are
+`liblcn_qt_guard_widgets` (`LcnQt::guard_widgets`, which links `LcnQt::guard`): a program that links only
+`LcnQt::guard`, as a view host, loads no Qt Widgets, so none of Qt Widgets' resources (its styles' images) is
+a `qrc:` address a view can load there. `LcnQt::guard_headers` is header-only, for a module that only refuses Qt's path-handing modules on engines of
 its own (`RefusedModulesInterceptor.h`) [G1162].
 
 The rules a view is held to are `docs/PRESENTATION-PROFILE.md` §7. The decisions are `docs/DECISIONS.md`

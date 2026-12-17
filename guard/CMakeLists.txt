@@ -47,7 +47,6 @@ add_library(lcn_qt_guard STATIC
   src/RestrictedUrlInterceptor.cpp
   src/SandboxImages.cpp
   src/SandboxLogging.cpp
-  src/TrustedDialog.cpp
   src/ViewConsoleFrames.cpp
   src/ViewLog.cpp
   src/ViewResources.cpp
@@ -58,16 +57,25 @@ target_include_directories(lcn_qt_guard PUBLIC
   $<BUILD_INTERFACE:${LCN_QML_IMPORTS_DIR}>
   $<INSTALL_INTERFACE:include>)
 target_link_libraries(lcn_qt_guard
-  PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Qml Qt6::Quick Qt6::GuiPrivate Qt6::QmlPrivate)
+  PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::GuiPrivate Qt6::QmlPrivate)
 if(NOT WIN32)
   target_link_libraries(lcn_qt_guard PRIVATE ${CMAKE_DL_LIBS})
 endif()
-# Qt Quick Templates' popup window, to word the line of a window that looks like Qt's text menu [G1167];
-# QQuickWidget, a view's first receiver of a key in an embedder's window [G1166].
-target_link_libraries(lcn_qt_guard PRIVATE Qt6::QuickPrivate Qt6::QuickTemplates2Private Qt6::QuickWidgets)
+# Qt Quick Templates' popup window, to word the line of a window that looks like Qt's text menu [G1167].
+target_link_libraries(lcn_qt_guard PRIVATE Qt6::QuickPrivate Qt6::QuickTemplates2Private)
 target_compile_options(lcn_qt_guard PRIVATE ${LCN_CXX_WARNINGS})
 # Exported as LcnQt::guard, the name the build tree's alias gives it.
 set_target_properties(lcn_qt_guard PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME guard)
+
+# The trusted-dialog helper and the activation guard [G1166], the library's only Qt Widgets code: a
+# target of its own, so a process that links only LcnQt::guard (a view host) loads no Qt Widgets, and
+# none of its resources is a qrc: address a view can load. QQuickWidget: a view's first receiver of a
+# key in an embedder's window.
+add_library(lcn_qt_guard_widgets STATIC src/TrustedDialog.cpp)
+add_library(LcnQt::guard_widgets ALIAS lcn_qt_guard_widgets)
+target_link_libraries(lcn_qt_guard_widgets PUBLIC lcn_qt_guard Qt6::Widgets PRIVATE Qt6::QuickWidgets)
+target_compile_options(lcn_qt_guard_widgets PRIVATE ${LCN_CXX_WARNINGS})
+set_target_properties(lcn_qt_guard_widgets PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME guard_widgets)
 
 # Header-only [G1162]: RefusedModulesInterceptor.h (with AllowedQtModules.h and the one list) for code
 # that refuses the six modules on its own engines without linking the library, as a plugin loaded into
@@ -88,7 +96,7 @@ endif()
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
-install(TARGETS lcn_qt_guard lcn_qt_guard_headers EXPORT LcnQtGuardTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(TARGETS lcn_qt_guard lcn_qt_guard_widgets lcn_qt_guard_headers EXPORT LcnQtGuardTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/lcn DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 # The one list travels with the headers that read it, so a consumer needs no second include path.
 install(FILES "${LCN_QML_IMPORTS_DIR}/logos/qt/view/qml_imports.hpp"

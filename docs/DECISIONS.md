@@ -311,8 +311,15 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     package `LcnQtGuard`. Copied byte for byte first, so every later change shows as a diff against the port.
   - Namespaces `lcn::qt` and `lcn::qt::sandbox`, includes `<lcn/qt/...>`; Basecamp-named identifiers renamed.
   - Built only with `hostPkgs`' Qt (G1158): the library uses Qt's private API (QmlPrivate, GuiPrivate, QuickPrivate,
-    QuickTemplates2Private), and its CMake refuses any other version. It links QuickWidgets for the trusted-dialog
-    guard (G1166).
+    QuickTemplates2Private), and its CMake refuses any other version.
+  - The trusted-dialog helper and its activation guard (G1166), the only Qt Widgets code, are a second static
+    library, `LcnQt::guard_widgets` (it links `LcnQt::guard`, Widgets and QuickWidgets). A program that links only
+    `LcnQt::guard`, as Basecamp's view host, loads no Qt Widgets: Qt registers a library's resources when it
+    loads, and every `qrc:` address passes the URL interceptor, so a view could load Qt Widgets' style images
+    there (Basecamp's `host_resources.txt` on Linux showed 248 of them while one target linked Widgets). The window
+    guard reaches the activation guard through a function pointer the activation guard sets
+    (`setViewWindowNamedHook`), not a call. `guard-consumer` checks a `LcnQt::guard`-only program's link line
+    and symbols.
   - The one C++20 construct (a template lambda in `AllowedQtModules.h`) is two function templates with the same
     result, so a C++17 module includes it (Fable §7). On Qt 6.12, `QV4::Scope::alloc` is private: the console
     frame's call slots come from `constructUndefined`.

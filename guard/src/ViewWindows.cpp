@@ -15,13 +15,21 @@ QSet<const QWindow*>& named()
     static QSet<const QWindow*> windows;
     return windows;
 }
+
+ViewWindowNamedHook& namedHook()
+{
+    static ViewWindowNamedHook hook = nullptr;
+    return hook;
+}
 }  // namespace
+
+void setViewWindowNamedHook(ViewWindowNamedHook hook) { namedHook() = hook; }
 
 void nameViewWindow(QWindow* window)
 {
     if (!window || named().contains(window)) return;
     named().insert(window);
-    viewWindowNamed(window);
+    if (ViewWindowNamedHook hook = namedHook()) hook(window);
     QObject::connect(window, &QObject::destroyed, window, [window] { named().remove(window); });
 }
 

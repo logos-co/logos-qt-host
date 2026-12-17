@@ -350,10 +350,20 @@ private:
     }
 };
 
+// A window the host names while a trusted dialog is open takes no focus either. Windows named before
+// the guard exists are all in namedViewWindows() when the first dialog opens.
+void viewWindowNamed(QWindow* window)
+{
+    if (engaged()) makeUnfocusable(window);
+}
+
 ActivationGuard* guard()
 {
     State& s = state();
-    if (!s.guard && qApp) s.guard = new ActivationGuard(qApp);
+    if (!s.guard && qApp) {
+        s.guard = new ActivationGuard(qApp);
+        sandbox::detail::setViewWindowNamedHook(&viewWindowNamed);
+    }
     return s.guard;
 }
 
@@ -493,13 +503,5 @@ QObject* trustDialog(QDialog* dialog)
 bool anyTrustedDialogOpen() { return anyOpen(); }
 
 void setActivationGuardOffForTesting(bool off) { state().offForTesting = off; }
-
-namespace sandbox::detail {
-// A window the host names while a trusted dialog is open takes no focus either.
-void viewWindowNamed(QWindow* window)
-{
-    if (engaged()) makeUnfocusable(window);
-}
-}  // namespace sandbox::detail
 
 }  // namespace lcn::qt

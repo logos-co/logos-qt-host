@@ -63,7 +63,9 @@ let
     };
   guard = buildWith { tests = false; } "lcn-qt-guard";
 
-  # A consumer of the installed package (find_package(LcnQtGuard)): both targets link, and a call runs.
+  # A consumer of the installed package (find_package(LcnQtGuard)): each target links, and a call runs.
+  # A program that links only LcnQt::guard, as a view host, links no Qt Widgets (G1159): Qt loads a
+  # library's resources with it, and each is a qrc: address a view can load.
   consumer = hostPkgs.stdenv.mkDerivation {
     pname = "lcn-qt-guard-consumer";
     inherit version;
@@ -87,7 +89,9 @@ let
       set(CMAKE_CXX_STANDARD_REQUIRED ON)
       find_package(LcnQtGuard CONFIG REQUIRED)
       add_executable(uses_guard uses_guard.cpp)
-      target_link_libraries(uses_guard PRIVATE LcnQt::guard)
+      target_link_libraries(uses_guard PRIVATE LcnQt::guard_widgets)
+      add_executable(uses_view_host uses_view_host.cpp)
+      target_link_libraries(uses_view_host PRIVATE LcnQt::guard)
       add_library(uses_headers MODULE uses_headers.cpp)
       target_link_libraries(uses_headers PRIVATE LcnQt::guard_headers)
       EOF
@@ -99,9 +103,24 @@ let
       #include <cstdio>
       int main(int argc, char** argv)
       {
-          QObject* (*trust)(QDialog*) = &lcn::qt::trustDialog;
+          // A call, not the function's address: a compiler folds `&f != nullptr` to true, and then
+          // the linker takes no object of the library for it. trustDialog(nullptr) returns nullptr.
+          const bool linked = lcn::qt::trustDialog(nullptr) == nullptr;
           const auto v = lcn::qt::resources::checkFolder(argc > 1 ? argv[1] : ".");
-          std::printf("refused=%d linked=%d\n", int(v.refused()), int(trust != nullptr));
+          std::printf("refused=%d linked=%d\n", int(v.refused()), int(linked));
+          return 0;
+      }
+      EOF
+      cat >s/uses_view_host.cpp <<'EOF'
+      #include <lcn/qt/QmlSandbox.h>
+      #include <lcn/qt/ViewResources.h>
+      #include <lcn/qt/ViewWindows.h>
+      #include <cstdio>
+      int main(int argc, char** argv)
+      {
+          lcn::qt::sandbox::detail::nameViewWindow(nullptr);  // returns at once
+          const auto v = lcn::qt::resources::checkFolder(argc > 1 ? argv[1] : ".");
+          std::printf("refused=%d linked=%d\n", int(v.refused()), 1);
           return 0;
       }
       EOF
@@ -116,8 +135,25 @@ let
       mkdir -p empty
       b/uses_guard empty | tee out
       grep -qx 'refused=0 linked=1' out
+      b/uses_view_host empty | tee out-view-host
+      grep -qx 'refused=0 linked=1' out-view-host
+      # No Qt Widgets on the view host's link line (in any platform's spelling), nor a symbol of it. The
+      # control: the same two tests find both in uses_guard, which links LcnQt::guard_widgets.
+      widgetsLib='Qt6?Widgets|QtWidgets|Qt6?QuickWidgets|QtQuickWidgets'
+      widgetsSym='QWidget|QApplication|QDialog|QQuickWidget'
+      # (grep reads all its input: with pipefail, -q would fail the pipe when nm still writes.)
+      ninja -C b -t commands uses_guard | tail -n 1 | grep -E "$widgetsLib" > /dev/null
+      nm -u b/uses_guard | grep -E "$widgetsSym" > /dev/null
+      ninja -C b -t commands uses_view_host | tail -n 1 > link-view-host
+      if grep -E "$widgetsLib" link-view-host; then
+        echo "uses_view_host links Qt Widgets" >&2; exit 1
+      fi
+      if nm -u b/uses_view_host | grep -E "$widgetsSym"; then
+        echo "uses_view_host needs a Qt Widgets symbol" >&2; exit 1
+      fi
+      echo "view host: no Qt Widgets" | tee -a out
       mkdir -p $out
-      cp out $out/
+      cp out out-view-host link-view-host $out/
     '';
   };
 in

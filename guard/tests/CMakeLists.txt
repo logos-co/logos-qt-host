@@ -24,13 +24,14 @@ add_subdirectory(sandbox)
 
 # The trusted-dialog helper and the activation guard [G1166].
 lcn_guard_test(tst_trusted_dialog)
-target_link_libraries(tst_trusted_dialog PRIVATE Qt6::QuickWidgets)
+target_link_libraries(tst_trusted_dialog PRIVATE LcnQt::guard_widgets Qt6::QuickWidgets)
 add_test(NAME trusted_dialog COMMAND tst_trusted_dialog)
 
 # The window guard and the trusted dialog's claim, from the port's view_windows_test (plan §9.8).
 find_package(Qt6 REQUIRED COMPONENTS QuickPrivate QuickTemplates2Private)
 lcn_guard_test(tst_view_windows)
-target_link_libraries(tst_view_windows PRIVATE Qt6::QuickWidgets Qt6::QuickPrivate Qt6::QuickTemplates2Private)
+target_link_libraries(tst_view_windows PRIVATE LcnQt::guard_widgets Qt6::QuickWidgets Qt6::QuickPrivate
+  Qt6::QuickTemplates2Private)
 add_test(NAME view_windows COMMAND tst_view_windows)
 
 # The V4 code: a view's console calls and its lines in the log, from the port's view_console_test and

@@ -1,7 +1,7 @@
 #pragma once
-// The trusted-dialog helper (profile §7.6 rules 2, 3 and 5) [G1166]. The embedder's trusted dialogs (a
-// password prompt, a confirmation) are Qt Widgets; a view is QML in the same process. A dialog the
-// embedder passes to trustDialog():
+// The trusted-dialog helper (profile §7.6 rules 2, 3 and 5) [G1166], in LcnQt::guard_widgets. The
+// embedder's trusted dialogs (a password prompt, a confirmation) are Qt Widgets; a view is QML in the
+// same process. A dialog the embedder passes to trustDialog():
 //
 // - claims every key typed into it from every shortcut (rule 3): a view's Controls `Action`, and so a
 //   `Button`'s or a `MenuItem`'s, registers its shortcut with QtQuick.Templates' own matcher, which
