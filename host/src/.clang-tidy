@@ -1,0 +1,23 @@
+# The guard's gate (nix/guard.nix `guardTidy`): guard/src and the headers it includes.
+# Left out: swappable parameters; narrowing conversions (Qt's int and qsizetype meet everywhere);
+# misc-const-correctness, misc-include-cleaner and misc-non-private-member-variables-in-classes (style,
+# not faults); misc-no-recursion (the folder walk and the item searches recurse on purpose, bounded);
+# portability-avoid-pragma-once (every compiler the library builds with has it); performance-enum-size
+# (a few small enums, no arrays of them).
+Checks: >-
+  -*,
+  clang-analyzer-*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  misc-*,
+  -misc-const-correctness,
+  -misc-include-cleaner,
+  -misc-non-private-member-variables-in-classes,
+  -misc-no-recursion,
+  portability-*,
+  -portability-avoid-pragma-once,
+  performance-*,
+  -performance-enum-size
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/include/lcn/qt/.*'

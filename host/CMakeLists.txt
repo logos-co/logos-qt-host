@@ -1,0 +1,146 @@
+cmake_minimum_required(VERSION 3.21)
+# The Qt host programs and real QML adapter [G1180-G1188]:
+#   - `libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}`: zero-Qt, zero-LcnQt::guard pure-C
+#     forwarding shim [Q2-C1].
+#   - `bin/lcn-qt-view-host`: Form A view host linking LcnQt::guard ONLY (QGuiApplication, zero
+#     Qt Widgets).
+#   - `bin/lcn-qt-host`: Form B shared host linking LcnQt::guard_widgets (QApplication, trustDialog).
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" LCN_QT_HOST_VERSION LIMIT_COUNT 1)
+project(lcn-qt-host-programs VERSION ${LCN_QT_HOST_VERSION} LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_AUTOMOC ON)
+
+# Never enable QML debugging or QML preview in any host target (guard/README.md).
+set(QT_QML_NO_QML_PREVIEW ON CACHE BOOL "" FORCE)
+add_compile_definitions(QT_NO_QML_DEBUGGER)
+
+set(LCN_QT_VERSION "" CACHE STRING "The one Qt version this host builds against (hostPkgs')")
+set(LCN_TYPES_DIR "" CACHE PATH "Folder holding logos_types.h (from logos-sdk-common)")
+set(LCN_MEMBER_DIR "" CACHE PATH "Prefix holding include/lcn/member.h and lib/liblcn_member.* (from logos-core-nim)")
+set(LCN_STUBCHECK_DIR "" CACHE PATH "Prefix holding liblcn_stubcheck.a, liblcn_viewstub.a, liblcn_blake3.a and include/lcn/")
+set(LCN_GUARD_DIR "" CACHE PATH "Prefix holding LcnQtGuard CMake config")
+set(LCN_QT_QML_DIR "" CACHE PATH "Build-time Qt QML import dir for --sandbox extra.read_only")
+set(LCN_QT_PLUGINS_DIR "" CACHE PATH "Build-time Qt plugins dir for --sandbox extra.read_only")
+option(LCN_BUILD_TESTS "Build Q2 Qt host tests" ON)
+
+if(LCN_QT_VERSION STREQUAL "")
+  message(FATAL_ERROR "LCN_QT_VERSION must name hostPkgs' Qt version")
+endif()
+if(NOT EXISTS "${LCN_TYPES_DIR}/logos_types.h")
+  message(FATAL_ERROR "LCN_TYPES_DIR must contain logos_types.h")
+endif()
+if(NOT EXISTS "${LCN_MEMBER_DIR}/include/lcn/member.h")
+  message(FATAL_ERROR "LCN_MEMBER_DIR must contain include/lcn/member.h")
+endif()
+if(NOT EXISTS "${LCN_STUBCHECK_DIR}/include/lcn/stubcheck.h")
+  message(FATAL_ERROR "LCN_STUBCHECK_DIR must contain include/lcn/stubcheck.h")
+endif()
+
+list(PREPEND CMAKE_PREFIX_PATH "${LCN_GUARD_DIR}")
+find_package(LcnQtGuard CONFIG REQUIRED)
+find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 Widgets QuickWidgets)
+
+find_library(LCN_MEMBER_LIB NAMES lcn_member PATHS "${LCN_MEMBER_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
+find_library(LCN_STUBCHECK_LIB NAMES lcn_stubcheck PATHS "${LCN_STUBCHECK_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
+find_library(LCN_VIEWSTUB_LIB NAMES lcn_viewstub PATHS "${LCN_STUBCHECK_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
+find_library(LCN_BLAKE3_LIB NAMES lcn_blake3 PATHS "${LCN_STUBCHECK_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
+
+if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+  set(LCN_C_WARNINGS -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Werror)
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  set(LCN_CXX_WARNINGS -Wall -Wextra -Werror)
+endif()
+
+# Place binaries in <build>/bin and the private adapter shim in <build>/libexec/lcn-qt-host
+# so relative path resolution (`<exeDir>/../libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}`)
+# works identically in the build tree and after install!
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+# Preserve linked library RPATHs (liblcn_member, Qt6) on install without adding libexec/lcn-qt-host.
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
+
+# 1. Pure-C, zero-Qt, zero-LcnQt::guard forwarding dylib [Q2-C1].
+add_library(lcn_qml_adapter SHARED adapter_shim/lcn_qml_adapter.c)
+target_include_directories(lcn_qml_adapter PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/adapter_shim"
+  "${LCN_TYPES_DIR}")
+target_compile_options(lcn_qml_adapter PRIVATE ${LCN_C_WARNINGS})
+set_target_properties(lcn_qml_adapter PROPERTIES
+  C_VISIBILITY_PRESET hidden
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/libexec/lcn-qt-host")
+if(APPLE)
+  set_target_properties(lcn_qml_adapter PROPERTIES
+    INSTALL_NAME_DIR "@rpath"
+    BUILD_WITH_INSTALL_NAME_DIR ON)
+endif()
+
+# 2. Pure C++17 non-Qt core (deterministic CBOR decoder + openat O_NOFOLLOW view file validator).
+add_library(lcn_qt_host_cbor STATIC
+  src/CborMin.cpp
+  src/ViewFiles.cpp)
+target_include_directories(lcn_qt_host_cbor PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(lcn_qt_host_cbor PRIVATE ${LCN_CXX_WARNINGS})
+set_target_properties(lcn_qt_host_cbor PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Helper function to configure a single-image host executable.
+function(lcn_add_qt_host_exe target with_widgets guard_target)
+  add_executable(${target}
+    src/main.cpp
+    src/QtHostApp.cpp
+    src/QmlAdapter.cpp)
+  target_compile_definitions(${target} PRIVATE
+    LCN_QT_HOST_WITH_WIDGETS=${with_widgets}
+    QT_NO_QML_DEBUGGER)
+  if(NOT LCN_QT_QML_DIR STREQUAL "")
+    target_compile_definitions(${target} PRIVATE "LCN_QT_QML_DIR=\"${LCN_QT_QML_DIR}\"")
+  endif()
+  if(NOT LCN_QT_PLUGINS_DIR STREQUAL "")
+    target_compile_definitions(${target} PRIVATE "LCN_QT_PLUGINS_DIR=\"${LCN_QT_PLUGINS_DIR}\"")
+  endif()
+  target_include_directories(${target} PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/adapter_shim"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${LCN_TYPES_DIR}"
+    "${LCN_MEMBER_DIR}/include"
+    "${LCN_STUBCHECK_DIR}/include")
+  target_link_libraries(${target} PRIVATE
+    lcn_qt_host_cbor
+    ${guard_target}
+    Qt6::QuickControls2
+    "${LCN_MEMBER_LIB}"
+    "${LCN_STUBCHECK_LIB}"
+    "${LCN_VIEWSTUB_LIB}"
+    "${LCN_BLAKE3_LIB}")
+  if(NOT WIN32)
+    target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS})
+  endif()
+  target_compile_options(${target} PRIVATE ${LCN_CXX_WARNINGS})
+  # Export `lcn_trusted_qt_host_v1` so dlopen'd trusted-native modules resolve the single image.
+  set_target_properties(${target} PROPERTIES ENABLE_EXPORTS ON)
+endfunction()
+
+# 3. Form A view host: LcnQt::guard ONLY — ZERO Qt Widgets!
+lcn_add_qt_host_exe(lcn-qt-view-host 0 LcnQt::guard)
+
+# 4. Form B shared host: LcnQt::guard_widgets (QApplication + trustDialog).
+lcn_add_qt_host_exe(lcn-qt-host 1 LcnQt::guard_widgets)
+
+include(GNUInstallDirs)
+install(TARGETS lcn-qt-view-host lcn-qt-host RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS lcn_qml_adapter LIBRARY DESTINATION libexec/lcn-qt-host)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../include/lcn/trusted_qt_host.h"
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/lcn)
+
+if(LCN_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

@@ -1,0 +1,87 @@
+find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Test)
+
+# 1. Pure C++17 deterministic CBOR decoder unit tests (zero Qt).
+add_executable(tst_cbor_min tst_cbor_min.cpp)
+target_link_libraries(tst_cbor_min PRIVATE lcn_qt_host_cbor)
+target_compile_options(tst_cbor_min PRIVATE ${LCN_CXX_WARNINGS})
+add_test(NAME cbor_min COMMAND tst_cbor_min)
+
+# 2. Pure C++17 + POSIX ViewFiles openat(O_NOFOLLOW) & PNG IHDR unit tests (zero Qt).
+add_executable(tst_view_files tst_view_files.cpp)
+target_link_libraries(tst_view_files PRIVATE lcn_qt_host_cbor)
+target_compile_options(tst_view_files PRIVATE ${LCN_CXX_WARNINGS})
+add_test(NAME view_files COMMAND tst_view_files)
+
+# 3. Single-image QML adapter + pure-C shim + real emitted view stub + ViewLog NC4 + sandbox NC3.
+add_executable(tst_qml_adapter
+  tst_qml_adapter.cpp
+  ../src/QmlAdapter.cpp)
+target_include_directories(tst_qml_adapter PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../adapter_shim"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+  "${LCN_TYPES_DIR}"
+  "${LCN_STUBCHECK_DIR}/include")
+target_link_libraries(tst_qml_adapter PRIVATE
+  lcn_qt_host_cbor
+  LcnQt::guard
+  Qt6::QuickControls2
+  Qt6::Test
+  "${LCN_VIEWSTUB_LIB}"
+  "${LCN_BLAKE3_LIB}")
+if(NOT WIN32)
+  target_link_libraries(tst_qml_adapter PRIVATE ${CMAKE_DL_LIBS})
+endif()
+target_compile_options(tst_qml_adapter PRIVATE ${LCN_CXX_WARNINGS})
+target_compile_definitions(tst_qml_adapter PRIVATE
+  QT_NO_QML_DEBUGGER
+  "LCN_TEST_ADAPTER_PATH=\"$<TARGET_FILE:lcn_qml_adapter>\"")
+add_dependencies(tst_qml_adapter lcn_qml_adapter)
+add_test(NAME qml_adapter COMMAND tst_qml_adapter)
+
+# 4. Trusted dialog + requestActivate() regression test (Form B, LcnQt::guard_widgets, NC5).
+add_executable(tst_qt_host_trusted_dialog
+  tst_qt_host_trusted_dialog.cpp
+  ../src/QmlAdapter.cpp)
+target_include_directories(tst_qt_host_trusted_dialog PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../adapter_shim"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+  "${LCN_TYPES_DIR}"
+  "${LCN_STUBCHECK_DIR}/include")
+target_link_libraries(tst_qt_host_trusted_dialog PRIVATE
+  lcn_qt_host_cbor
+  LcnQt::guard_widgets
+  Qt6::QuickControls2
+  Qt6::Test
+  "${LCN_VIEWSTUB_LIB}"
+  "${LCN_BLAKE3_LIB}")
+if(NOT WIN32)
+  target_link_libraries(tst_qt_host_trusted_dialog PRIVATE ${CMAKE_DL_LIBS})
+endif()
+target_compile_options(tst_qt_host_trusted_dialog PRIVATE ${LCN_CXX_WARNINGS})
+target_compile_definitions(tst_qt_host_trusted_dialog PRIVATE QT_NO_QML_DEBUGGER)
+add_test(NAME qt_host_trusted_dialog COMMAND tst_qt_host_trusted_dialog)
+
+# 5. Live process E2E tests for lcn-qt-view-host and lcn-qt-host (CLI injection, qml-no-debug,
+#    early carrier-close race, malformed trusted-native.list beside program).
+add_executable(tst_qt_host_e2e tst_qt_host_e2e.cpp)
+target_include_directories(tst_qt_host_e2e PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+  "${LCN_STUBCHECK_DIR}/include")
+target_link_libraries(tst_qt_host_e2e PRIVATE
+  lcn_qt_host_cbor
+  "${LCN_STUBCHECK_LIB}"
+  "${LCN_VIEWSTUB_LIB}"
+  "${LCN_BLAKE3_LIB}")
+target_compile_options(tst_qt_host_e2e PRIVATE ${LCN_CXX_WARNINGS})
+target_compile_definitions(tst_qt_host_e2e PRIVATE
+  "LCN_VIEW_HOST_BIN=\"$<TARGET_FILE:lcn-qt-view-host>\""
+  "LCN_QT_HOST_BIN=\"$<TARGET_FILE:lcn-qt-host>\""
+  "LCN_ADAPTER_SHIM_BIN=\"$<TARGET_FILE:lcn_qml_adapter>\"")
+add_dependencies(tst_qt_host_e2e lcn-qt-view-host lcn-qt-host lcn_qml_adapter)
+add_test(NAME qt_host_e2e COMMAND tst_qt_host_e2e)
+
+# Install host test binaries so apple-checks / platform sessions can run them outside Nix sandbox.
+install(TARGETS tst_qt_host_trusted_dialog tst_qml_adapter tst_qt_host_e2e
+  RUNTIME DESTINATION libexec/lcn-qt-host-tests)

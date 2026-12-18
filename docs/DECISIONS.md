@@ -496,6 +496,47 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 - **Status:** built; five rows (a right click in each field, three right clicks then a window, the menu the view
   opens itself, a look-alike at Qt's URL then a window).
 
+### G1180: Single-image Qt host programs (`lcn-qt-view-host` and `lcn-qt-host`) and `lcn_trusted_qt_host_v1`
+- **Kind:** IMPL (Q2 `qt-host-one`, plan review `Q2-C1`, `Q2-C7`) · **Specs:** RUNTIME §11, INTERFACE §1.5, §2.5, §2.9.
+- **Decision:**
+  - Two host binaries built from one shared host core (`host/src/QtHostApp.cpp`):
+    - `bin/lcn-qt-view-host` (`LCN_QT_HOST_WITH_WIDGETS=0`): `QGuiApplication`, links `LcnQt::guard` ONLY (zero Qt Widgets library dependencies or symbols, verified by `qt-host-no-widgets` via `readelf`/`otool` and `nm -u` with `lcn-qt-host` as positive control).
+    - `bin/lcn-qt-host` (`LCN_QT_HOST_WITH_WIDGETS=1`): `QApplication`, links `LcnQt::guard_widgets` (`trustDialog` enabled).
+  - The host executable is the **one image per process** holding `LcnQt::guard` / `LcnQt::guard_widgets` static state (`guard/README.md`). It exports `lcn_trusted_qt_host_v1()` (`include/lcn/trusted_qt_host.h`, pure C with opaque pointers) exposing `run_on_main`, `register_engine_setup`, `register_view_surface_hooks`, `allow_view_window`, `refuse_view_drops`, and (in `lcn-qt-host`) `trust_dialog`, so `dlopen`'d trusted-native modules never link a second copy of `LcnQt::guard_widgets`.
+  - Kept strictly separate from `packages.<sys>.default` (`lcn-qt-host` C11 libraries and `lcn-viewstub`) under `packages.<sys>.qt-host` / `qt-host-tests` so headless consumers (`logosd`) never pull Qt6.
+- **Status:** built.
+
+### G1181: Pure-C zero-Qt forwarding `liblcn_qml_adapter` shim bound at host startup
+- **Kind:** IMPL (`Q2-C1`, `G1146`) · **Specs:** INTERFACE l.1616-1634, l.1786.
+- **Decision:**
+  - `libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}` (`host/adapter_shim/lcn_qml_adapter.c`) is pure C11 with zero Qt and zero `LcnQt::guard` dependencies (`qt-host-no-widgets` verifies zero Qt libraries linked).
+  - The host executable `dlopen`s it by full path (`<exeDir>/../libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}`, `RTLD_NOW | RTLD_LOCAL`, never on `LD_LIBRARY_PATH` or `LC_RPATH`) before `lcn_member_sandbox` and before any view stub loads, and binds its single-image C++ QML adapter via `lcn_qml_adapter_bind_host`. Calling `lcn_qml_adapter_init` while unbound fails closed (`LOGOS_ERR_MODULE`, `"lcn_qml_adapter: host is not bound"`).
+  - View module names are validated via `lcn_vs_check_module_name(module, 0, ...)` before touching any map; diagnostic strings live in a bounded per-thread per-module store (at most 64 modules, FIFO eviction) to satisfy `INTERFACE l.1786`; duplicate active module init is refused (`Q2-C6`).
+- **Status:** built; verified with real format-1 stubs and `ViewLog` `"view:<module>"` attribution (`NC4`).
+
+### G1182: Strict RFC 8949 §4.2.1 deterministic CBOR decoder (`CborMin`) and one-line `title` rules
+- **Kind:** IMPL (`G1175`, `Q2-C2`, `Q2-C6`) · **Specs:** `spec-cbor-deterministic-encoding.md`, `spec-module-configuration.md` §6 l.227, `PRESENTATION-PROFILE.md` §2.2–§2.3, `CONSENT-PROMPT.md` §2.2.
+- **Decision:**
+  - `host/src/CborMin.cpp` (pure C++17, zero Qt) decodes `logos.module_configuration.configuration_input` (validating `schema_commitment` model/profile/suite literals and 32-byte roots, `value_revision`, and inner `qt_view.config` `value` bstr) and `qt_view.metadata` (`view.cbor`, max 4096 bytes), enforcing minimal integer/length encodings, no indefinite lengths, no trailing bytes, strict UTF-8, and strict RFC 8949 §4.2.1 **raw encoded CBOR key byte order** (`"icon"` < `"entry"` < `"title"` < `"format"` < `"stub_format"`), rejecting both out-of-order and duplicate keys.
+  - `title` (`1..64` UTF-8 bytes) rejects all C0 controls (`U+0000..U+001F`, including `\n`, `\r`, `\t`), `U+007F`, all C1 controls (`U+0080..U+009F`), `U+2028..U+2029`, and bidirectional controls (`U+061C`, `U+200E..U+200F`, `U+202A..U+202E`, `U+2066..U+2069`).
+- **Status:** built; verified by `tst_cbor_min` and NC1.
+
+### G1183: Symlink-refusing `openat(..., O_NOFOLLOW)` resource containment and PNG `IHDR` verification
+- **Kind:** IMPL (`G1175`, `Q2-C2`) · **Specs:** `PRESENTATION-PROFILE.md` §2.2.
+- **Decision:**
+  - `host/src/ViewFiles.cpp` requires `resource_folder` to be canonical (`realpath` equals configured path) and opens it with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`.
+  - `view.cbor` (`1..4096` bytes), `entry` (`> 0` bytes), and optional `icon` (`1..262144` bytes) are opened component-by-component via `openat(..., O_NOFOLLOW | O_CLOEXEC)` and verified `S_ISREG`. Optional `icon` must start with the 8-byte PNG signature followed by a 13-byte `IHDR` chunk with big-endian `1 <= width <= 1024` and `1 <= height <= 1024`.
+- **Status:** built; verified by `tst_view_files` and NC2.
+
+### G1184: Host startup, CLI flag hygiene, event-loop handoff, and `--sandbox` `extra.read_only`
+- **Kind:** IMPL (`Q2-C3`, `Q2-C4`, `Q2-C5`) · **Specs:** `HOST-PROGRAM.md` §3, §6, §9; `PRESENTATION-PROFILE.md` §3, §6.
+- **Decision:**
+  - `runHostMain` parses host arguments strictly before Qt construction and forwards ONLY `argv[0]` plus any `-qmljsdebugger=...` to `QGuiApplication`/`QApplication` (keeping `qtArgc`/`qtArgv` alive in `runHostMain`'s frame); `-platformpluginpath`, `-plugin`, and unknown flags exit 2 before Qt initializes.
+  - `lcn_tn_load_beside_program`, `liblcn_qml_adapter` `dlopen`/binding, and `lcn_member_sandbox` (when `--sandbox` is set) execute single-threaded before Qt construction. `extra.read_only` passes only canonicalized, existing, deduplicated leaf directories (`libexec/lcn-qt-host`, `LCN_QT_QML_DIR`, `LCN_QT_PLUGINS_DIR`, `QML*_IMPORT_PATH`, `QT_PLUGIN_PATH`, macOS `/Library/Fonts`), never `"/nix/store"` (avoiding C2's `resource_dir` overlap rejection).
+  - The `lcn_member_run` worker thread starts from `QTimer::singleShot(0, &app, ...)` so immediate carrier close cannot race ahead of `app.exec()`.
+  - On `lcn_qml_adapter_destroy`, `engine->setInterrupted(true)` runs first on the GUI thread, followed by synchronous `on_withdraw`, then root `QObject` and `QQmlComponent` destruction before `QQmlEngine` destruction.
+- **Status:** built; verified by `tst_qt_host_e2e`, `tst_qml_adapter`, `tst_qt_host_trusted_dialog`, and live `logos-core-nim` Runtime integration.
+
 ---
 
 | Row | Title | Kind | Section |
@@ -528,3 +569,8 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 | G1165 | Qt 6.12.1: what changed for a view, and the rows that hold it | evidence + IMPL | guard |
 | G1166 | the trusted-dialog helper; no view takes a key or the focus while one is open | IMPL | guard |
 | G1167 | Qt's own text-editing menu in a view | IMPL | guard |
+| G1180 | single-image Qt host programs (`lcn-qt-view-host`, `lcn-qt-host`) and `lcn_trusted_qt_host_v1` | IMPL | host |
+| G1181 | pure-C zero-Qt forwarding `liblcn_qml_adapter` shim bound at host startup | IMPL | host |
+| G1182 | strict RFC 8949 §4.2.1 deterministic CBOR decoder (`CborMin`) and one-line `title` rules | IMPL | host |
+| G1183 | symlink-refusing `openat(..., O_NOFOLLOW)` resource containment and PNG `IHDR` verification | IMPL | host |
+| G1184 | host startup, CLI flag hygiene, event-loop handoff, and `--sandbox` `extra.read_only` | IMPL | host |

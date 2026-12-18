@@ -2,9 +2,13 @@
   description = "logos-qt-host: the Qt host's pieces for Logos views: the view-stub emitter and the before-load check";
 
   inputs = {
-    # v0.1.12: its vendored BLAKE3, its logos_types.h, and its name rules (the name test, which builds
-    # common's code with common's own nixpkgs).
-    logos-sdk-common.url = "github:logos-co/logos-sdk-common/0f4605ad1d5441dc4fafc3f3b1ad0ccb17b66483";
+    # v0.1.14: vendored BLAKE3, logos_types.h, name rules, and Nim 2.2.14 overlay for nixpkgs 26.11.
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common/b9a9a3a0ae7a4e1221210333b18fd050b765b08c";
+    # Logos Core host kit (`liblcn_member`, LCN_MEMBER_API_VERSION >= 2 from C2).
+    # Keeps its own logos-sdk-common input to match its nimble.lock; we supply v0.1.14's Nim
+    # overlay via `hostPkgs.extend logos-sdk-common.overlays.default` so mkLcnMember works on
+    # nixpkgs release-26.11 even before core relocks to v0.1.14.
+    logos-core-nim.url = "github:logos-co/logos-core-nim/b70f612e7990f2da0e9950d2988139493dd61120";
     # [G1142, G1158] Qt and everything in the Qt host's process come from this nixpkgs
     # (nix/host-pkgs.nix): this repository's own, the stable release-26.11 (Qt 6.12.1), its revision in
     # flake.lock. logos-sdk-common keeps its own nixpkgs for what it builds (the name test's reference).
@@ -24,6 +28,7 @@
       self,
       nixpkgs,
       logos-sdk-common,
+      logos-core-nim,
       logos-view-module-runtime,
     }:
     let
@@ -52,6 +57,7 @@
           ./tests
           ./tools
           ./guard
+          ./host
         ];
       };
 
@@ -67,6 +73,15 @@
             inherit hostPkgs src version;
             qmlImportsDir = "${logos-view-module-runtime}/qt-sdk/include";
           };
+          lcnMemberPkg = logos-core-nim.lib.mkLcnMember {
+            pkgs = hostPkgs.extend logos-sdk-common.overlays.default;
+          };
+          qh = import ./nix/qt-host.nix {
+            inherit hostPkgs src version lcnMemberPkg;
+            commonSrc = logos-sdk-common;
+            stubcheckPkg = p.release;
+            guardPkg = g.guard;
+          };
           namesRef = import ./nix/names-ref.nix {
             common = logos-sdk-common;
             inherit system src;
@@ -81,12 +96,16 @@
             // {
               guard-tests = g.guardTests;
               guard-consumer = g.consumer;
+              qt-host = qh.qtHostTests;
+              qt-host-no-widgets = qh.noWidgetsCheck;
             }
             // lib.optionalAttrs (g.guardSanitized != null) { guard-sanitizers = g.guardSanitized; }
-            // lib.optionalAttrs (g.guardTidy != null) { guard-tidy = g.guardTidy; };
+            // lib.optionalAttrs (g.guardTidy != null) { guard-tidy = g.guardTidy; }
+            // lib.optionalAttrs (qh.qtHostSanitized != null) { qt-host-asan = qh.qtHostSanitized; }
+            // lib.optionalAttrs (qh.qtHostTidy != null) { qt-host-tidy = qh.qtHostTidy; };
         in
         {
-          inherit hostPkgs p g checks;
+          inherit hostPkgs p g qh checks;
         };
       bySystem = forAllSystems perSystem;
     in
@@ -111,6 +130,10 @@
           # The guard library (G1159), and the same with its tests run.
           lcn-qt-guard = s.g.guard;
           lcn-qt-guard-tests = s.g.guardTests;
+          # The Qt host programs and pure-C adapter shim (Q2, G1180-G1188). Kept separate from
+          # `default` so headless consumers (logosd, D1) never pull Qt6 [Q2-C7].
+          qt-host = s.qh.qtHost;
+          qt-host-tests = s.qh.qtHostTests;
         }
         // lib.optionalAttrs (s.p.windowsBundle != null) { w1-windows = s.p.windowsBundle; }
         // lib.optionalAttrs (s.p.aarch64Tests != null) { aarch64-tests = s.p.aarch64Tests; }
