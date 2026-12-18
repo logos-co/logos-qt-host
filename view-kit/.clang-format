@@ -1,0 +1,23 @@
+BasedOnStyle: WebKit
+ColumnLimit: 120
+IndentCaseLabels: false
+PointerAlignment: Left
+NamespaceIndentation: None
+FixNamespaceComments: true
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: true
+AllowShortLambdasOnASingleLine: All
+AllowShortBlocksOnASingleLine: Empty
+BreakBeforeBinaryOperators: All
+BreakConstructorInitializers: BeforeColon
+PackConstructorInitializers: CurrentLine
+SpaceBeforeCpp11BracedList: false
+Cpp11BracedListStyle: true
+SpacesBeforeTrailingComments: 2
+AlignTrailingComments:
+  Kind: Leave
+IncludeBlocks: Preserve
+SortIncludes: Never
+AlignOperands: DontAlign
+SpaceInEmptyBlock: false
