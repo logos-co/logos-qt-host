@@ -1,4 +1,6 @@
-find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Test GuiPrivate Quick)
+list(PREPEND CMAKE_PREFIX_PATH "${LCN_VIEW_KIT_QML_DIR}")
+find_package(LcnQtViewKitQml CONFIG REQUIRED)
+find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Test GuiPrivate Quick QuickControls2)
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
@@ -65,10 +67,12 @@ target_link_libraries(tst_form_a_view_helper PRIVATE
   lcn_qt_embed_wire
   lcn_embed_test_xdg
   LcnQt::guard
+  LcnQt::view_kit_qml
   PkgConfig::WAYLAND_CLIENT
   PkgConfig::XKBCOMMON
   Qt6::GuiPrivate
-  Qt6::Quick)
+  Qt6::Quick
+  Qt6::QuickControls2)
 target_compile_options(tst_form_a_view_helper PRIVATE ${LCN_CXX_WARNINGS})
 
 # 4. Two-process Form A E2E: handshake, pre-hello refusal (NC5), wl_shm render, pointer click,

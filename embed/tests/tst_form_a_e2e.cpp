@@ -185,6 +185,7 @@ class TestFormAE2E final : public QObject {
 private slots:
     void handshakeAndPreHelloRefusal();
     void twoProcessRenderInputFilesHeartbeatAndWithdraw();
+    void formARightClickOpensInViewContextMenu();
     void embedderDisconnectKeepsViewAlive();
 };
 
@@ -277,28 +278,27 @@ void TestFormAE2E::twoProcessRenderInputFilesHeartbeatAndWithdraw()
     {
         QFile f(qmlPath);
         QVERIFY(f.open(QIODevice::WriteOnly));
-        f.write(
-            "import QtQuick 2.15\n"
-            "Rectangle {\n"
-            "    id: root\n"
-            "    width: 320; height: 240\n"
-            "    color: \"#11aa44\"\n"
-            "    signal eventFired(string msg)\n"
-            "    MouseArea {\n"
-            "        anchors.fill: parent\n"
-            "        onClicked: {\n"
-            "            input.forceActiveFocus()\n"
-            "            root.objectName = \"clicked\"\n"
-            "        }\n"
-            "    }\n"
-            "    TextInput {\n"
-            "        id: input\n"
-            "        anchors.centerIn: parent\n"
-            "        width: 200; height: 40\n"
-            "        focus: true\n"
-            "        onTextChanged: root.objectName = \"typed:\" + text\n"
-            "    }\n"
-            "}\n");
+        f.write("import QtQuick 2.15\n"
+                "Rectangle {\n"
+                "    id: root\n"
+                "    width: 320; height: 240\n"
+                "    color: \"#11aa44\"\n"
+                "    signal eventFired(string msg)\n"
+                "    MouseArea {\n"
+                "        anchors.fill: parent\n"
+                "        onClicked: {\n"
+                "            input.forceActiveFocus()\n"
+                "            root.objectName = \"clicked\"\n"
+                "        }\n"
+                "    }\n"
+                "    TextInput {\n"
+                "        id: input\n"
+                "        anchors.centerIn: parent\n"
+                "        width: 200; height: 40\n"
+                "        focus: true\n"
+                "        onTextChanged: root.objectName = \"typed:\" + text\n"
+                "    }\n"
+                "}\n");
     }
 
     FormACompositor comp;
@@ -329,9 +329,8 @@ void TestFormAE2E::twoProcessRenderInputFilesHeartbeatAndWithdraw()
 
     // Deliver channel from a non-GUI thread (exercising Q3-C3 thread handoff!).
     int rawEmbFd = proc.embChannelFd.release();
-    std::thread delivery([&host, rawEmbFd]() {
-        host.acceptChannelFromMemberThread("surface", "test_view", "inst_1", rawEmbFd);
-    });
+    std::thread delivery(
+        [&host, rawEmbFd]() { host.acceptChannelFromMemberThread("surface", "test_view", "inst_1", rawEmbFd); });
     delivery.join();
 
     QTRY_COMPARE_WITH_TIMEOUT(connSpy.count(), 1, 5000);
@@ -353,10 +352,10 @@ void TestFormAE2E::twoProcessRenderInputFilesHeartbeatAndWithdraw()
     QWidget* w = comp.surfaceWidget(QStringLiteral("test_view"), QStringLiteral("inst_1"));
     QVERIFY(w != nullptr);
     {
-        QMouseEvent press(QEvent::MouseButtonPress, QPointF(20, 20), QPointF(20, 20), Qt::LeftButton, Qt::LeftButton,
-            Qt::NoModifier);
-        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(20, 20), QPointF(20, 20), Qt::LeftButton,
-            Qt::NoButton, Qt::NoModifier);
+        QMouseEvent press(
+            QEvent::MouseButtonPress, QPointF(20, 20), QPointF(20, 20), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(
+            QEvent::MouseButtonRelease, QPointF(20, 20), QPointF(20, 20), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(w, &press);
         QApplication::sendEvent(w, &release);
     }
@@ -399,6 +398,72 @@ void TestFormAE2E::twoProcessRenderInputFilesHeartbeatAndWithdraw()
     QVERIFY(proc.waitForStatusContains("withdrawn=1"));
     QVERIFY(!host.isViewOpen(QStringLiteral("test_view"), QStringLiteral("inst_1")));
     QVERIFY(comp.surfaceWidget(QStringLiteral("test_view"), QStringLiteral("inst_1")) == nullptr);
+}
+
+void TestFormAE2E::formARightClickOpensInViewContextMenu()
+{
+    // [G1214, NC-Q5-3, NC-Q5-4] Verify Linux Form A right-click over Wayland FormACompositor
+    // synthesizes QContextMenuEvent in WaylandViewSurface and opens Logos.ViewKit's Popup.Item
+    // ViewTextContextMenu inside the offscreen QQuickRenderControl surface with 0 guard refusals.
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString qmlPath = tmp.filePath(QStringLiteral("ContextMenuView.qml"));
+    {
+        QFile f(qmlPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("import QtQuick\n"
+                "import QtQuick.Controls\n"
+                "import Logos.ViewKit\n"
+                "Rectangle {\n"
+                "    id: root\n"
+                "    width: 320; height: 240\n"
+                "    color: \"#223344\"\n"
+                "    signal eventFired(string msg)\n"
+                "    ViewTextField {\n"
+                "        id: field\n"
+                "        x: 20; y: 20; width: 220; height: 40\n"
+                "        text: \"hello form a\"\n"
+                "        Component.onCompleted: {\n"
+                "            if (ContextMenu.menu) {\n"
+                "                ContextMenu.menu.openedChanged.connect(function() {\n"
+                "                    if (ContextMenu.menu.opened) {\n"
+                "                        root.objectName = \"menu_opened:\" + ContextMenu.menu.popupType\n"
+                "                    }\n"
+                "                })\n"
+                "            }\n"
+                "        }\n"
+                "    }\n"
+                "}\n");
+    }
+
+    FormACompositor comp;
+    QVERIFY(comp.start());
+    FormAFileService files;
+    FormAChannelHost host(&comp, &files);
+    QSignalSpy connSpy(&host, &FormAChannelHost::viewConnected);
+    QSignalSpy mountSpy(&comp, &FormACompositor::viewSurfaceMounted);
+
+    HelperProcess proc;
+    QVERIFY(proc.start(qmlPath));
+    host.acceptChannelOnGui(QStringLiteral("ctx_view"), QStringLiteral("inst_ctx"), std::move(proc.embChannelFd));
+
+    QTRY_COMPARE_WITH_TIMEOUT(connSpy.count(), 1, 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(mountSpy.count(), 1, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!comp.lastFrame(QStringLiteral("ctx_view"), QStringLiteral("inst_ctx")).isNull(), 5000);
+
+    QWidget* w = comp.surfaceWidget(QStringLiteral("ctx_view"), QStringLiteral("inst_ctx"));
+    QVERIFY(w != nullptr);
+
+    // Send right-click inside ViewTextField (x=60, y=40).
+    QMouseEvent press(
+        QEvent::MouseButtonPress, QPointF(60, 40), QPointF(60, 40), Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+    QMouseEvent release(
+        QEvent::MouseButtonRelease, QPointF(60, 40), QPointF(60, 40), Qt::RightButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(w, &press);
+    QApplication::sendEvent(w, &release);
+
+    QVERIFY2(proc.waitForStatusContains("qml=menu_opened:0", 5000), proc.statusAccum.c_str());
+    QVERIFY2(proc.statusAccum.find("refused_window=1") == std::string::npos, proc.statusAccum.c_str());
 }
 
 void TestFormAE2E::embedderDisconnectKeepsViewAlive()

@@ -11,11 +11,15 @@
 #include "FormAViewHost.hpp"
 #include "lcn/trusted_qt_host.h"
 
+#include <lcn/qt/ViewKitQml.h>
+#include <lcn/qt/ViewWindows.h>
+
 #include <QGuiApplication>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickItem>
+#include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QSocketNotifier>
@@ -74,7 +78,20 @@ int main(int argc, char* argv[])
     ::setenv("QT_QUICK_BACKEND", "software", 1);
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
 
+    lcn::qt::sandbox::refuseNativeMenus();
     QGuiApplication app(argc, argv);
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
+    lcn::qt::view_kit::initResources();
+    lcn::qt::sandbox::refuseViewWindows();
+
+    static int gStatusFd = statusFd;
+    static QtMessageHandler gPrevHandler = nullptr;
+    gPrevHandler = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& ctx, const QString& msg) {
+        if (type == QtWarningMsg && msg.startsWith(QLatin1String("Refused a window"))) {
+            emitStatus(gStatusFd, "refused_window=1");
+        }
+        if (gPrevHandler) gPrevHandler(type, ctx, msg);
+    });
 
     lcn::qt_host::FormAViewHost host;
     QQmlEngine engine;
@@ -112,8 +129,8 @@ int main(int argc, char* argv[])
         [&host, statusFd](quint64 /*seq*/, quint64 id, const QString& name, quint64 size) {
             const QByteArray data = host.readPickedFile(id, 0, 1024);
             host.closePickedFile(id);
-            emitStatus(statusFd,
-                "pick_ok=" + name.toStdString() + ":" + std::to_string(size) + ":" + data.toStdString());
+            emitStatus(
+                statusFd, "pick_ok=" + name.toStdString() + ":" + std::to_string(size) + ":" + data.toStdString());
         });
     QObject::connect(&host, &lcn::qt_host::FormAViewHost::saveStarted, &app,
         [&host, statusFd](quint64 /*seq*/, quint64 id, const QString& name, quint64 /*maxBytes*/) {
@@ -137,9 +154,8 @@ int main(int argc, char* argv[])
     }
 
     // Deliver channel from a background thread (just like liblcn_member's chanThread [Q3-C3]!).
-    std::thread chanThread([&host, channelFd]() {
-        host.onChannelFromMemberThread("surface", "embedder", "inst_emb", channelFd);
-    });
+    std::thread chanThread(
+        [&host, channelFd]() { host.onChannelFromMemberThread("surface", "embedder", "inst_emb", channelFd); });
     chanThread.join();
 
     std::unique_ptr<QSocketNotifier> cmdNotifier;

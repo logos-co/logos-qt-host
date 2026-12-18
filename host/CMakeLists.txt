@@ -26,6 +26,7 @@ set(LCN_TYPES_DIR "" CACHE PATH "Folder holding logos_types.h (from logos-sdk-co
 set(LCN_MEMBER_DIR "" CACHE PATH "Prefix holding include/lcn/member.h and lib/liblcn_member.* (from logos-core-nim)")
 set(LCN_STUBCHECK_DIR "" CACHE PATH "Prefix holding liblcn_stubcheck.a, liblcn_viewstub.a, liblcn_blake3.a and include/lcn/")
 set(LCN_GUARD_DIR "" CACHE PATH "Prefix holding LcnQtGuard CMake config")
+set(LCN_VIEW_KIT_QML_DIR "" CACHE PATH "Prefix holding LcnQtViewKitQml CMake config")
 set(LCN_QT_QML_DIR "" CACHE PATH "Build-time Qt QML import dir for --sandbox extra.read_only")
 set(LCN_QT_PLUGINS_DIR "" CACHE PATH "Build-time Qt plugins dir for --sandbox extra.read_only")
 option(LCN_BUILD_TESTS "Build Q2 Qt host tests" ON)
@@ -43,8 +44,9 @@ if(NOT EXISTS "${LCN_STUBCHECK_DIR}/include/lcn/stubcheck.h")
   message(FATAL_ERROR "LCN_STUBCHECK_DIR must contain include/lcn/stubcheck.h")
 endif()
 
-list(PREPEND CMAKE_PREFIX_PATH "${LCN_GUARD_DIR}")
+list(PREPEND CMAKE_PREFIX_PATH "${LCN_GUARD_DIR}" "${LCN_VIEW_KIT_QML_DIR}")
 find_package(LcnQtGuard CONFIG REQUIRED)
+find_package(LcnQtViewKitQml CONFIG REQUIRED)
 find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 Widgets QuickWidgets)
 
 find_library(LCN_MEMBER_LIB NAMES lcn_member PATHS "${LCN_MEMBER_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
@@ -160,6 +162,7 @@ function(lcn_add_qt_host_exe target with_widgets guard_target)
   target_link_libraries(${target} PRIVATE
     lcn_qt_host_cbor
     ${guard_target}
+    LcnQt::view_kit_qml
     Qt6::QuickControls2
     "${LCN_MEMBER_LIB}"
     "${LCN_STUBCHECK_LIB}"

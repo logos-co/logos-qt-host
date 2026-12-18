@@ -25,6 +25,7 @@ add_compile_definitions(QT_NO_QML_DEBUGGER)
 
 set(LCN_QT_VERSION "" CACHE STRING "The one Qt version this library builds against (hostPkgs')")
 set(LCN_GUARD_DIR "" CACHE PATH "Prefix holding LcnQtGuard CMake config")
+set(LCN_VIEW_KIT_QML_DIR "" CACHE PATH "Prefix holding LcnQtViewKitQml CMake config (for tests)")
 set(LCN_VIEW_HOST_EXE "" CACHE FILEPATH "Optional path to bin/lcn-qt-view-host for two-process E2E tests")
 set(LCN_QT_HOST_BUILD_DIR "" CACHE PATH "Optional host build/install prefix for E2E tests")
 option(LCN_BUILD_TESTS "Build LcnQt::embed tests" ON)

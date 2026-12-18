@@ -1,0 +1,8 @@
+module Logos.ViewKit
+ViewTextContextMenu 1.0 ViewTextContextMenu.qml
+ViewTextField 1.0 ViewTextField.qml
+ViewTextArea 1.0 ViewTextArea.qml
+ViewSpinBox 1.0 ViewSpinBox.qml
+ViewDoubleSpinBox 1.0 ViewDoubleSpinBox.qml
+ViewComboBox 1.0 ViewComboBox.qml
+ViewSearchField 1.0 ViewSearchField.qml

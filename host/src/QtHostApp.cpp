@@ -13,6 +13,7 @@
 #include <lcn/qt/QmlSandbox.h>
 #include <lcn/qt/ViewDrops.h>
 #include <lcn/qt/ViewEnvironment.h>
+#include <lcn/qt/ViewKitQml.h>
 #include <lcn/qt/ViewLog.h>
 #include <lcn/qt/ViewShortcuts.h>
 #include <lcn/qt/ViewWindows.h>
@@ -566,6 +567,7 @@ int runHostMain(int argc, char** argv)
     app.setQuitOnLastWindowClosed(false);
 
     QQuickStyle::setStyle(QStringLiteral("Basic"));
+    lcn::qt::view_kit::initResources();
     lcn::qt::sandbox::installViewLog();
     lcn::qt::installQmlOpenUrlRefusal();
     lcn::qt::sandbox::installCombinedShortcutMatcher();

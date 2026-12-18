@@ -1,0 +1,12 @@
+<RCC>
+  <qresource prefix="/qt/qml/Logos/ViewKit">
+    <file alias="qmldir">qml/qmldir</file>
+    <file alias="ViewTextContextMenu.qml">qml/ViewTextContextMenu.qml</file>
+    <file alias="ViewTextField.qml">qml/ViewTextField.qml</file>
+    <file alias="ViewTextArea.qml">qml/ViewTextArea.qml</file>
+    <file alias="ViewSpinBox.qml">qml/ViewSpinBox.qml</file>
+    <file alias="ViewDoubleSpinBox.qml">qml/ViewDoubleSpinBox.qml</file>
+    <file alias="ViewComboBox.qml">qml/ViewComboBox.qml</file>
+    <file alias="ViewSearchField.qml">qml/ViewSearchField.qml</file>
+  </qresource>
+</RCC>
