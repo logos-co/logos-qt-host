@@ -59,6 +59,10 @@ target_link_libraries(tst_qt_host_shared_core_e2e PRIVATE
   "${LCN_RUNTIME_LIB}"
   "${LCN_VIEWSTUB_LIB}"
   "${LCN_BLAKE3_LIB}")
+get_filename_component(LCN_RUNTIME_LIB_DIR "${LCN_RUNTIME_LIB}" DIRECTORY)
+set_target_properties(tst_qt_host_shared_core_e2e PROPERTIES
+  BUILD_RPATH "${LCN_RUNTIME_LIB_DIR}"
+  INSTALL_RPATH "${LCN_RUNTIME_LIB_DIR}")
 if(NOT WIN32)
   find_package(Threads REQUIRED)
   target_link_libraries(tst_qt_host_shared_core_e2e PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
