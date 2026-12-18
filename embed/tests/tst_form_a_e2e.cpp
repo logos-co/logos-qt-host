@@ -41,15 +41,24 @@ class FixedDialogProvider final : public IFormAFileDialogProvider {
 public:
     QString pickPath;
     QString savePath;
+    QString lastModuleName;
+    QString lastInstanceId;
 
-    FileDialogResult runPickDialog(const QString&, const std::vector<FileFilter>&) override
+    void startPickDialog(const QString& moduleName, const QString& instanceId, const QString&,
+        const std::vector<FileFilter>&, FileDialogDoneFn onDone) override
     {
-        return FileDialogResult{false, pickPath, {}, {}};
+        lastModuleName = moduleName;
+        lastInstanceId = instanceId;
+        if (onDone) onDone(FileDialogResult{false, pickPath, {}, {}});
     }
-    FileDialogResult runSaveDialog(const QString&, const QString&, const std::vector<FileFilter>&) override
+    void startSaveDialog(const QString& moduleName, const QString& instanceId, const QString&, const QString&,
+        const std::vector<FileFilter>&, FileDialogDoneFn onDone) override
     {
-        return FileDialogResult{false, savePath, {}, {}};
+        lastModuleName = moduleName;
+        lastInstanceId = instanceId;
+        if (onDone) onDone(FileDialogResult{false, savePath, {}, {}});
     }
+    void cancelActiveDialog() override {}
 };
 
 struct HelperProcess {
@@ -296,6 +305,7 @@ void TestFormAE2E::twoProcessRenderInputFilesHeartbeatAndWithdraw()
     QVERIFY(comp.start());
 
     auto dlg = std::make_unique<FixedDialogProvider>();
+    FixedDialogProvider* dlgRaw = dlg.get();
     dlg->pickPath = pickSrc;
     dlg->savePath = saveDst;
     FormAFileServiceOptions fOpts;
@@ -363,9 +373,15 @@ void TestFormAE2E::twoProcessRenderInputFilesHeartbeatAndWithdraw()
     // 4. §8 pick & atomic save across processes via SCM_RIGHTS!
     proc.sendCmd("pick");
     QVERIFY2(proc.waitForStatusContains("pick_ok=pick-src.txt:15:picked-bytes-42"), proc.statusAccum.c_str());
+    QCOMPARE(dlgRaw->lastModuleName, QStringLiteral("test_view"));
+    QCOMPARE(dlgRaw->lastInstanceId, QStringLiteral("inst_1"));
 
+    dlgRaw->lastModuleName.clear();
+    dlgRaw->lastInstanceId.clear();
     proc.sendCmd("save");
     QVERIFY2(proc.waitForStatusContains("save_committed="), proc.statusAccum.c_str());
+    QCOMPARE(dlgRaw->lastModuleName, QStringLiteral("test_view"));
+    QCOMPARE(dlgRaw->lastInstanceId, QStringLiteral("inst_1"));
     QFile savedF(saveDst);
     QVERIFY(savedF.open(QIODevice::ReadOnly));
     QCOMPARE(savedF.readAll(), QByteArray("saved-over-pipe-e2e"));

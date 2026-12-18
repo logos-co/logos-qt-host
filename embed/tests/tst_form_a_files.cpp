@@ -25,21 +25,35 @@ namespace {
 
 class MockDialogProvider final : public IFormAFileDialogProvider {
 public:
-    std::function<FileDialogResult(const QString&, const std::vector<FileFilter>&)> onPick;
-    std::function<FileDialogResult(const QString&, const QString&, const std::vector<FileFilter>&)> onSave;
+    std::function<void(const QString& mod, const QString& inst, const QString& title,
+        const std::vector<FileFilter>& filters, FileDialogDoneFn onDone)>
+        onPick;
+    std::function<void(const QString& mod, const QString& inst, const QString& title, const QString& suggestedName,
+        const std::vector<FileFilter>& filters, FileDialogDoneFn onDone)>
+        onSave;
+    int cancelCount = 0;
 
-    FileDialogResult runPickDialog(const QString& title, const std::vector<FileFilter>& filters) override
+    void startPickDialog(const QString& moduleName, const QString& instanceId, const QString& title,
+        const std::vector<FileFilter>& filters, FileDialogDoneFn onDone) override
     {
-        if (onPick) return onPick(title, filters);
-        return FileDialogResult{true, {}, {}, {}};
+        if (onPick) {
+            onPick(moduleName, instanceId, title, filters, std::move(onDone));
+            return;
+        }
+        if (onDone) onDone(FileDialogResult{true, {}, {}, {}});
     }
 
-    FileDialogResult runSaveDialog(
-        const QString& title, const QString& suggestedName, const std::vector<FileFilter>& filters) override
+    void startSaveDialog(const QString& moduleName, const QString& instanceId, const QString& title,
+        const QString& suggestedName, const std::vector<FileFilter>& filters, FileDialogDoneFn onDone) override
     {
-        if (onSave) return onSave(title, suggestedName, filters);
-        return FileDialogResult{true, {}, {}, {}};
+        if (onSave) {
+            onSave(moduleName, instanceId, title, suggestedName, filters, std::move(onDone));
+            return;
+        }
+        if (onDone) onDone(FileDialogResult{true, {}, {}, {}});
     }
+
+    void cancelActiveDialog() override { ++cancelCount; }
 };
 
 struct ReplyCapture {
@@ -83,11 +97,124 @@ class TestFormAFiles final : public QObject {
     Q_OBJECT
 
 private slots:
+    void authenticatedIdentityAndAsyncDialogCancel();
     void pickGuardsAndLimits();
+    void crossOperationBusyGate();
     void saveAtomicCommitAndDupOpen();
     void saveRejectsExtraByteShortEofTooLargeTimeout();
+    void saveTempNameUtf8BoundaryAndCleanup();
     void crashRecoverySaveRecordsCleanup();
 };
+
+void TestFormAFiles::authenticatedIdentityAndAsyncDialogCancel()
+{
+    // 1. Verify authenticated title formatter unambiguously distinguishes `(moduleName, instanceId)`
+    //    from untrusted caller-supplied `title` [SPEC BCP §5.4 l.386; PRESENTATION-PROFILE.md §8.1].
+    const QString formattedPick = formatFormAFileDialogTitle(
+        QStringLiteral("evil_mod"), QStringLiteral("view_1"), false, QStringLiteral("Logos Keystore — Select Key"));
+    QVERIFY(formattedPick.startsWith(QStringLiteral("[evil_mod (view_1)] Open file")));
+    QVERIFY(formattedPick.contains(QStringLiteral("App request: \"Logos Keystore — Select Key\"")));
+
+    const QString formattedSaveEmpty
+        = formatFormAFileDialogTitle(QStringLiteral("notes_mod"), QStringLiteral("main"), true, QString{});
+    QCOMPARE(formattedSaveEmpty, QStringLiteral("[notes_mod (main)] Save file"));
+
+    // 2. Verify async dialog receives distinct authenticated identity, stays non-blocking (`dialogBusy`),
+    //    and cancels immediately on `setActiveView` switch without leaking `dialogBusy`.
+    auto provider = std::make_unique<MockDialogProvider>();
+    MockDialogProvider* prov = provider.get();
+    QString seenMod;
+    QString seenInst;
+    QString seenTitle;
+    FileDialogDoneFn pendingDone;
+    prov->onPick = [&](const QString& mod, const QString& inst, const QString& title, const std::vector<FileFilter>&,
+                       FileDialogDoneFn onDone) {
+        seenMod = mod;
+        seenInst = inst;
+        seenTitle = title;
+        pendingDone = std::move(onDone);
+    };
+
+    FormAFileService svc({}, std::move(provider));
+    const QString viewKey = QStringLiteral("auth_mod\x1Finst_7");
+    svc.setActiveView(viewKey);
+
+    ChannelMessage req;
+    req.kind = ChannelMsgKind::PickReq;
+    req.seq = 42;
+    req.title = "Choose a document";
+    ReplyCapture cap;
+    svc.handlePickReq(viewKey, QStringLiteral("auth_mod"), QStringLiteral("inst_7"), req, cap.callback());
+
+    QCOMPARE(seenMod, QStringLiteral("auth_mod"));
+    QCOMPARE(seenInst, QStringLiteral("inst_7"));
+    QCOMPARE(seenTitle, QStringLiteral("Choose a document"));
+    QVERIFY(svc.isDialogBusy());
+    QVERIFY(!cap.received);
+
+    // Switching active view while dialog is open MUST cancel dialog immediately and reply cancelled.
+    svc.setActiveView(QStringLiteral("other_mod\x1Finst_2"));
+    QCOMPARE(prov->cancelCount, 1);
+    QVERIFY(!svc.isDialogBusy());
+    QVERIFY(cap.received);
+    QCOMPARE(cap.msg.kind, ChannelMsgKind::PickErr);
+    QCOMPARE(cap.msg.code, std::string("cancelled"));
+
+    // Late stale completion callback from cancelled dialog MUST be ignored safely.
+    cap.received = false;
+    if (pendingDone) pendingDone(FileDialogResult{false, QStringLiteral("/etc/passwd"), {}, {}});
+    QVERIFY(!cap.received);
+    QVERIFY(!svc.isDialogBusy());
+
+    // 3. `cancelViewOperations` while save dialog is open cancels immediately and drops reply.
+    svc.setActiveView(viewKey);
+    FileDialogDoneFn pendingSaveDone;
+    prov->onSave = [&](const QString& mod, const QString& inst, const QString& title, const QString&,
+                       const std::vector<FileFilter>&, FileDialogDoneFn onDone) {
+        seenMod = mod;
+        seenInst = inst;
+        seenTitle = title;
+        pendingSaveDone = std::move(onDone);
+    };
+    ChannelMessage sreq;
+    sreq.kind = ChannelMsgKind::SaveReq;
+    sreq.seq = 43;
+    sreq.title = "Save report";
+    sreq.name = "report.txt";
+    ReplyCapture scap;
+    svc.handleSaveReq(viewKey, QStringLiteral("auth_mod"), QStringLiteral("inst_7"), sreq, scap.callback());
+    QCOMPARE(seenMod, QStringLiteral("auth_mod"));
+    QCOMPARE(seenInst, QStringLiteral("inst_7"));
+    QVERIFY(svc.isDialogBusy());
+
+    svc.cancelViewOperations(viewKey);
+    QCOMPARE(prov->cancelCount, 2);
+    QVERIFY(!svc.isDialogBusy());
+    QVERIFY(!scap.received);
+    if (pendingSaveDone) pendingSaveDone(FileDialogResult{true, {}, {}, {}});
+    QVERIFY(!scap.received);
+
+    // 4. Destroying FormAFileService while a dialog is open cancels cleanly and late callback does not UAF.
+    FileDialogDoneFn teardownDone;
+    int teardownCancels = 0;
+    {
+        auto p2 = std::make_unique<MockDialogProvider>();
+        MockDialogProvider* p2Raw = p2.get();
+        p2Raw->onPick = [&](const QString&, const QString&, const QString&, const std::vector<FileFilter>&,
+                            FileDialogDoneFn onDone) { teardownDone = std::move(onDone); };
+        FormAFileService ephemeral({}, std::move(p2));
+        ephemeral.setActiveView(viewKey);
+        ReplyCapture ecap;
+        ephemeral.handlePickReq(viewKey, QStringLiteral("auth_mod"), QStringLiteral("inst_7"), req, ecap.callback());
+        QVERIFY(ephemeral.isDialogBusy());
+        // Check cancel happens in ~FormAFileService().
+        QObject::connect(&ephemeral, &FormAFileService::dialogBusyChanged, [&](bool busy) {
+            if (!busy) ++teardownCancels;
+        });
+    }
+    QCOMPARE(teardownCancels, 1);
+    if (teardownDone) teardownDone(FileDialogResult{true, {}, {}, {}});
+}
 
 void TestFormAFiles::pickGuardsAndLimits()
 {
@@ -112,6 +239,8 @@ void TestFormAFiles::pickGuardsAndLimits()
     FormAFileService svc(opts, std::move(provider));
 
     const QString viewKey = QStringLiteral("mod\x1Finst1");
+    const QString modName = QStringLiteral("mod");
+    const QString instId = QStringLiteral("inst1");
 
     // 1. Inactive view -> not-active.
     {
@@ -120,7 +249,7 @@ void TestFormAFiles::pickGuardsAndLimits()
         req.seq = 1;
         req.title = "Pick";
         ReplyCapture cap;
-        svc.handlePickReq(viewKey, req, cap.callback());
+        svc.handlePickReq(viewKey, modName, instId, req, cap.callback());
         QVERIFY(cap.received);
         QCOMPARE(cap.msg.kind, ChannelMsgKind::PickErr);
         QCOMPARE(cap.msg.code, std::string("not-active"));
@@ -130,15 +259,14 @@ void TestFormAFiles::pickGuardsAndLimits()
 
     // 2. Symlink -> refused via O_NOFOLLOW (NC6).
     {
-        prov->onPick = [&](const QString&, const std::vector<FileFilter>&) {
-            return FileDialogResult{false, symPath, {}, {}};
-        };
+        prov->onPick = [&](const QString&, const QString&, const QString&, const std::vector<FileFilter>&,
+                           FileDialogDoneFn onDone) { onDone(FileDialogResult{false, symPath, {}, {}}); };
         ChannelMessage req;
         req.kind = ChannelMsgKind::PickReq;
         req.seq = 2;
         req.title = "Pick symlink";
         ReplyCapture cap;
-        svc.handlePickReq(viewKey, req, cap.callback());
+        svc.handlePickReq(viewKey, modName, instId, req, cap.callback());
         QTRY_VERIFY(cap.received);
         QCOMPARE(cap.msg.kind, ChannelMsgKind::PickErr);
         QCOMPARE(cap.msg.code, std::string("io-error"));
@@ -147,15 +275,14 @@ void TestFormAFiles::pickGuardsAndLimits()
 
     // 3. Directory -> refused (!S_ISREG).
     {
-        prov->onPick = [&](const QString&, const std::vector<FileFilter>&) {
-            return FileDialogResult{false, tmp.path(), {}, {}};
-        };
+        prov->onPick = [&](const QString&, const QString&, const QString&, const std::vector<FileFilter>&,
+                           FileDialogDoneFn onDone) { onDone(FileDialogResult{false, tmp.path(), {}, {}}); };
         ChannelMessage req;
         req.kind = ChannelMsgKind::PickReq;
         req.seq = 3;
         req.title = "Pick dir";
         ReplyCapture cap;
-        svc.handlePickReq(viewKey, req, cap.callback());
+        svc.handlePickReq(viewKey, modName, instId, req, cap.callback());
         QTRY_VERIFY(cap.received);
         QCOMPARE(cap.msg.kind, ChannelMsgKind::PickErr);
         QCOMPARE(cap.msg.code, std::string("io-error"));
@@ -164,20 +291,21 @@ void TestFormAFiles::pickGuardsAndLimits()
     // 4. Busy dialog rejects re-entrant pick.
     {
         ReplyCapture nestedCap;
-        prov->onPick = [&](const QString&, const std::vector<FileFilter>&) {
+        prov->onPick = [&](const QString&, const QString&, const QString&, const std::vector<FileFilter>&,
+                           FileDialogDoneFn onDone) {
             ChannelMessage req2;
             req2.kind = ChannelMsgKind::PickReq;
             req2.seq = 99;
             req2.title = "Nested";
-            svc.handlePickReq(viewKey, req2, nestedCap.callback());
-            return FileDialogResult{true, {}, {}, {}};
+            svc.handlePickReq(viewKey, modName, instId, req2, nestedCap.callback());
+            onDone(FileDialogResult{true, {}, {}, {}});
         };
         ChannelMessage req1;
         req1.kind = ChannelMsgKind::PickReq;
         req1.seq = 4;
         req1.title = "Outer";
         ReplyCapture cap1;
-        svc.handlePickReq(viewKey, req1, cap1.callback());
+        svc.handlePickReq(viewKey, modName, instId, req1, cap1.callback());
         QVERIFY(nestedCap.received);
         QCOMPARE(nestedCap.msg.kind, ChannelMsgKind::PickErr);
         QCOMPARE(nestedCap.msg.code, std::string("busy"));
@@ -187,9 +315,8 @@ void TestFormAFiles::pickGuardsAndLimits()
 
     // 5. Open 8 valid picks, verify 9th hits limit-reached, verify forged pick_close does NOT
     //    underflow, then close 1 valid pick and verify 9th succeeds!
-    prov->onPick = [&](const QString&, const std::vector<FileFilter>&) {
-        return FileDialogResult{false, regPath, {}, {}};
-    };
+    prov->onPick = [&](const QString&, const QString&, const QString&, const std::vector<FileFilter>&,
+                       FileDialogDoneFn onDone) { onDone(FileDialogResult{false, regPath, {}, {}}); };
     std::vector<std::uint64_t> ids;
     for (std::uint64_t i = 0; i < kFormAMaxOpenPickFds; ++i) {
         ChannelMessage req;
@@ -197,7 +324,7 @@ void TestFormAFiles::pickGuardsAndLimits()
         req.seq = 10 + i;
         req.title = "Pick file";
         ReplyCapture cap;
-        svc.handlePickReq(viewKey, req, cap.callback());
+        svc.handlePickReq(viewKey, modName, instId, req, cap.callback());
         QTRY_VERIFY(cap.received);
         QCOMPARE(cap.msg.kind, ChannelMsgKind::PickOk);
         QVERIFY(cap.fd.valid());
@@ -221,7 +348,7 @@ void TestFormAFiles::pickGuardsAndLimits()
         req.seq = 50;
         req.title = "Pick 9th";
         ReplyCapture cap;
-        svc.handlePickReq(viewKey, req, cap.callback());
+        svc.handlePickReq(viewKey, modName, instId, req, cap.callback());
         QVERIFY(cap.received);
         QCOMPARE(cap.msg.kind, ChannelMsgKind::PickErr);
         QCOMPARE(cap.msg.code, std::string("limit-reached"));
@@ -236,10 +363,115 @@ void TestFormAFiles::pickGuardsAndLimits()
         req.seq = 51;
         req.title = "Pick replacement";
         ReplyCapture cap;
-        svc.handlePickReq(viewKey, req, cap.callback());
+        svc.handlePickReq(viewKey, modName, instId, req, cap.callback());
         QTRY_VERIFY(cap.received);
         QCOMPARE(cap.msg.kind, ChannelMsgKind::PickOk);
     }
+}
+
+void TestFormAFiles::crossOperationBusyGate()
+{
+    // [PRESENTATION-PROFILE.md §8.1 l.416; Q3-R2] One pick or save at a time per view.
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString viewKey = QStringLiteral("mod\x1Finst1");
+    const QString modName = QStringLiteral("mod");
+    const QString instId = QStringLiteral("inst1");
+
+    const QString saveTarget = tmp.filePath(QStringLiteral("active-save.bin"));
+    const QString fifoPath = tmp.filePath(QStringLiteral("blocking.fifo"));
+    QCOMPARE(::mkfifo(fifoPath.toUtf8().constData(), 0600), 0);
+
+    auto provider = std::make_unique<MockDialogProvider>();
+    MockDialogProvider* prov = provider.get();
+    int pickDialogsOpened = 0;
+    int saveDialogsOpened = 0;
+    prov->onSave = [&](const QString&, const QString&, const QString&, const QString&, const std::vector<FileFilter>&,
+                       FileDialogDoneFn onDone) {
+        ++saveDialogsOpened;
+        onDone(FileDialogResult{false, saveTarget, {}, {}});
+    };
+    prov->onPick = [&](const QString&, const QString&, const QString&, const std::vector<FileFilter>&,
+                       FileDialogDoneFn onDone) {
+        ++pickDialogsOpened;
+        onDone(FileDialogResult{false, fifoPath, {}, {}});
+    };
+
+    FormAFileService svc({}, std::move(provider));
+    svc.setActiveView(viewKey);
+
+    // 1. Start a save; while the save pipe is active, a `pick_req` from the same view MUST be
+    //    refused `busy` BEFORE opening any dialog.
+    ChannelMessage sreq;
+    sreq.kind = ChannelMsgKind::SaveReq;
+    sreq.seq = 1;
+    sreq.title = "Save";
+    sreq.name = "active-save.bin";
+    ReplyCapture startCap;
+    svc.handleSaveReq(viewKey, modName, instId, sreq, startCap.callback());
+    QVERIFY(startCap.received);
+    QCOMPARE(startCap.msg.kind, ChannelMsgKind::SaveOk);
+    QCOMPARE(saveDialogsOpened, 1);
+
+    ChannelMessage preq;
+    preq.kind = ChannelMsgKind::PickReq;
+    preq.seq = 2;
+    preq.title = "Pick while saving";
+    ReplyCapture pickWhileSaveCap;
+    svc.handlePickReq(viewKey, modName, instId, preq, pickWhileSaveCap.callback());
+    QVERIFY(pickWhileSaveCap.received);
+    QCOMPARE(pickWhileSaveCap.msg.kind, ChannelMsgKind::PickErr);
+    QCOMPARE(pickWhileSaveCap.msg.code, std::string("busy"));
+    QCOMPARE(pickDialogsOpened, 0);
+
+    // Abort the save and wait for activeSaveCount to drop to 0.
+    svc.handleSaveFailed(viewKey, startCap.msg.id);
+    startCap.fd.reset();
+    QTRY_COMPARE(svc.activeSaveCount(viewKey), std::size_t(0));
+
+    // 2. Start a pick whose PickWorker blocks on opening a FIFO (no writer yet).
+    //    While PickWorker is in flight, both `save_req` and `pick_req` MUST be refused `busy`
+    //    BEFORE opening any dialog.
+    ReplyCapture fifoPickCap;
+    svc.handlePickReq(viewKey, modName, instId, preq, fifoPickCap.callback());
+    QVERIFY(!fifoPickCap.received);
+    QCOMPARE(pickDialogsOpened, 1);
+
+    ChannelMessage sreq2;
+    sreq2.kind = ChannelMsgKind::SaveReq;
+    sreq2.seq = 3;
+    sreq2.title = "Save while pick opening";
+    sreq2.name = "active-save.bin";
+    ReplyCapture saveWhilePickCap;
+    svc.handleSaveReq(viewKey, modName, instId, sreq2, saveWhilePickCap.callback());
+    QVERIFY(saveWhilePickCap.received);
+    QCOMPARE(saveWhilePickCap.msg.kind, ChannelMsgKind::SaveErr);
+    QCOMPARE(saveWhilePickCap.msg.code, std::string("busy"));
+    QCOMPARE(saveDialogsOpened, 1);
+
+    ReplyCapture pickWhilePickCap;
+    svc.handlePickReq(viewKey, modName, instId, preq, pickWhilePickCap.callback());
+    QVERIFY(pickWhilePickCap.received);
+    QCOMPARE(pickWhilePickCap.msg.kind, ChannelMsgKind::PickErr);
+    QCOMPARE(pickWhilePickCap.msg.code, std::string("busy"));
+    QCOMPARE(pickDialogsOpened, 1);
+
+    // Unblock PickWorker by opening the FIFO write end briefly; PickWorker fails `!S_ISREG` and clears busy.
+    ScopedFd fifoWr(::open(fifoPath.toUtf8().constData(), O_WRONLY | O_CLOEXEC));
+    QVERIFY(fifoWr.valid());
+    fifoWr.reset();
+    QTRY_VERIFY(fifoPickCap.received);
+    QCOMPARE(fifoPickCap.msg.kind, ChannelMsgKind::PickErr);
+    QCOMPARE(fifoPickCap.msg.code, std::string("io-error"));
+
+    // Subsequent save_req now succeeds cleanly.
+    ReplyCapture saveAfterCap;
+    svc.handleSaveReq(viewKey, modName, instId, sreq2, saveAfterCap.callback());
+    QVERIFY(saveAfterCap.received);
+    QCOMPARE(saveAfterCap.msg.kind, ChannelMsgKind::SaveOk);
+    svc.handleSaveFailed(viewKey, saveAfterCap.msg.id);
+    saveAfterCap.fd.reset();
+    QTRY_COMPARE(svc.activeSaveCount(viewKey), std::size_t(0));
 }
 
 void TestFormAFiles::saveAtomicCommitAndDupOpen()
@@ -250,8 +482,9 @@ void TestFormAFiles::saveAtomicCommitAndDupOpen()
     const QString recPath = tmp.filePath(QStringLiteral("save-records.txt"));
 
     auto provider = std::make_unique<MockDialogProvider>();
-    provider->onSave = [&](const QString&, const QString&, const std::vector<FileFilter>&) {
-        return FileDialogResult{false, outPath, {}, {}};
+    provider->onSave = [&](const QString&, const QString&, const QString&, const QString&,
+                           const std::vector<FileFilter>&, FileDialogDoneFn onDone) {
+        onDone(FileDialogResult{false, outPath, {}, {}});
     };
     FormAFileServiceOptions opts;
     opts.saveRecordsPath = recPath;
@@ -265,11 +498,18 @@ void TestFormAFiles::saveAtomicCommitAndDupOpen()
     req.title = "Save output";
     req.name = "saved.dat";
     ReplyCapture startCap;
-    svc.handleSaveReq(viewKey, req, startCap.callback());
+    svc.handleSaveReq(viewKey, QStringLiteral("mod"), QStringLiteral("inst1"), req, startCap.callback());
     QVERIFY(startCap.received);
     QCOMPARE(startCap.msg.kind, ChannelMsgKind::SaveOk);
     QVERIFY(startCap.fd.valid());
     QCOMPARE(startCap.msg.name, std::string("saved.dat"));
+
+    // Verify temp file uses `.<chosen>.<deployment>-save-<12hex>` naming [PRESENTATION-PROFILE.md §8.3].
+    {
+        const QStringList tempFiles
+            = QDir(tmp.path()).entryList(QStringList{QStringLiteral(".saved.dat.form-a-save-*")}, QDir::Hidden | QDir::Files);
+        QCOMPARE(tempFiles.size(), 1);
+    }
 
     // Verify SaveRecords contains the active record while save is in flight!
     {
@@ -306,7 +546,8 @@ void TestFormAFiles::saveAtomicCommitAndDupOpen()
     QVERIFY(outF.open(QIODevice::ReadOnly));
     QCOMPARE(outF.readAll(), QByteArray::fromStdString(payload));
 
-    const QStringList leftover = QDir(tmp.path()).entryList(QStringList{QStringLiteral(".lcn.*")}, QDir::Hidden | QDir::Files);
+    const QStringList leftover
+        = QDir(tmp.path()).entryList(QStringList{QStringLiteral(".*.form-a-save-*")}, QDir::Hidden | QDir::Files);
     QVERIFY(leftover.isEmpty());
 }
 
@@ -315,13 +556,16 @@ void TestFormAFiles::saveRejectsExtraByteShortEofTooLargeTimeout()
     QTemporaryDir tmp;
     QVERIFY(tmp.isValid());
     const QString viewKey = QStringLiteral("mod\x1Finst1");
+    const QString modName = QStringLiteral("mod");
+    const QString instId = QStringLiteral("inst1");
 
     // 1. Extra trailing byte in pipe after declared save_done count -> size-mismatch + unlinked! (NC6)
     {
         const QString target = tmp.filePath(QStringLiteral("extra.bin"));
         auto provider = std::make_unique<MockDialogProvider>();
-        provider->onSave = [&](const QString&, const QString&, const std::vector<FileFilter>&) {
-            return FileDialogResult{false, target, {}, {}};
+        provider->onSave = [&](const QString&, const QString&, const QString&, const QString&,
+                               const std::vector<FileFilter>&, FileDialogDoneFn onDone) {
+            onDone(FileDialogResult{false, target, {}, {}});
         };
         FormAFileServiceOptions opts;
         opts.maxSaveBytes = 1024;
@@ -335,7 +579,7 @@ void TestFormAFiles::saveRejectsExtraByteShortEofTooLargeTimeout()
         req.title = "Save";
         req.name = "extra.bin";
         ReplyCapture startCap;
-        svc.handleSaveReq(viewKey, req, startCap.callback());
+        svc.handleSaveReq(viewKey, modName, instId, req, startCap.callback());
         QCOMPARE(startCap.msg.kind, ChannelMsgKind::SaveOk);
 
         // Write 6 bytes, declare 5!
@@ -351,15 +595,17 @@ void TestFormAFiles::saveRejectsExtraByteShortEofTooLargeTimeout()
         QCOMPARE(commitCap.msg.kind, ChannelMsgKind::SaveCommitErr);
         QCOMPARE(commitCap.msg.code, std::string("size-mismatch"));
         QVERIFY(!QFile::exists(target));
-        QVERIFY(QDir(tmp.path()).entryList(QStringList{QStringLiteral(".lcn.*")}, QDir::Hidden | QDir::Files).isEmpty());
+        QVERIFY(
+            QDir(tmp.path()).entryList(QStringList{QStringLiteral(".*.form-a-save-*")}, QDir::Hidden | QDir::Files).isEmpty());
     }
 
     // 2. Short pipe EOF (wrote 3 bytes, declared 10) -> size-mismatch + unlinked!
     {
         const QString target = tmp.filePath(QStringLiteral("short.bin"));
         auto provider = std::make_unique<MockDialogProvider>();
-        provider->onSave = [&](const QString&, const QString&, const std::vector<FileFilter>&) {
-            return FileDialogResult{false, target, {}, {}};
+        provider->onSave = [&](const QString&, const QString&, const QString&, const QString&,
+                               const std::vector<FileFilter>&, FileDialogDoneFn onDone) {
+            onDone(FileDialogResult{false, target, {}, {}});
         };
         FormAFileServiceOptions opts;
         opts.maxSaveBytes = 1024;
@@ -372,7 +618,7 @@ void TestFormAFiles::saveRejectsExtraByteShortEofTooLargeTimeout()
         req.title = "Save";
         req.name = "short.bin";
         ReplyCapture startCap;
-        svc.handleSaveReq(viewKey, req, startCap.callback());
+        svc.handleSaveReq(viewKey, modName, instId, req, startCap.callback());
         QCOMPARE(startCap.msg.kind, ChannelMsgKind::SaveOk);
 
         QCOMPARE(::write(startCap.fd.get(), "abc", 3), ssize_t(3));
@@ -394,8 +640,9 @@ void TestFormAFiles::saveRejectsExtraByteShortEofTooLargeTimeout()
     {
         const QString target = tmp.filePath(QStringLiteral("big.bin"));
         auto provider = std::make_unique<MockDialogProvider>();
-        provider->onSave = [&](const QString&, const QString&, const std::vector<FileFilter>&) {
-            return FileDialogResult{false, target, {}, {}};
+        provider->onSave = [&](const QString&, const QString&, const QString&, const QString&,
+                               const std::vector<FileFilter>&, FileDialogDoneFn onDone) {
+            onDone(FileDialogResult{false, target, {}, {}});
         };
         FormAFileServiceOptions opts;
         opts.maxSaveBytes = 16;
@@ -408,7 +655,7 @@ void TestFormAFiles::saveRejectsExtraByteShortEofTooLargeTimeout()
         req.title = "Save";
         req.name = "big.bin";
         ReplyCapture startCap;
-        svc.handleSaveReq(viewKey, req, startCap.callback());
+        svc.handleSaveReq(viewKey, modName, instId, req, startCap.callback());
         QCOMPARE(startCap.msg.kind, ChannelMsgKind::SaveOk);
 
         ChannelMessage done;
@@ -428,8 +675,9 @@ void TestFormAFiles::saveRejectsExtraByteShortEofTooLargeTimeout()
     {
         const QString target = tmp.filePath(QStringLiteral("slow.bin"));
         auto provider = std::make_unique<MockDialogProvider>();
-        provider->onSave = [&](const QString&, const QString&, const std::vector<FileFilter>&) {
-            return FileDialogResult{false, target, {}, {}};
+        provider->onSave = [&](const QString&, const QString&, const QString&, const QString&,
+                               const std::vector<FileFilter>&, FileDialogDoneFn onDone) {
+            onDone(FileDialogResult{false, target, {}, {}});
         };
         FormAFileServiceOptions opts;
         opts.saveIdleTimeoutMs = 100;
@@ -442,7 +690,7 @@ void TestFormAFiles::saveRejectsExtraByteShortEofTooLargeTimeout()
         req.title = "Save";
         req.name = "slow.bin";
         ReplyCapture startCap;
-        svc.handleSaveReq(viewKey, req, startCap.callback());
+        svc.handleSaveReq(viewKey, modName, instId, req, startCap.callback());
         QCOMPARE(startCap.msg.kind, ChannelMsgKind::SaveOk);
 
         ChannelMessage done;
@@ -456,8 +704,57 @@ void TestFormAFiles::saveRejectsExtraByteShortEofTooLargeTimeout()
         QCOMPARE(commitCap.msg.kind, ChannelMsgKind::SaveCommitErr);
         QCOMPARE(commitCap.msg.code, std::string("timeout"));
         QVERIFY(!QFile::exists(target));
-        QVERIFY(QDir(tmp.path()).entryList(QStringList{QStringLiteral(".lcn.*")}, QDir::Hidden | QDir::Files).isEmpty());
+        QVERIFY(
+            QDir(tmp.path()).entryList(QStringList{QStringLiteral(".*.form-a-save-*")}, QDir::Hidden | QDir::Files).isEmpty());
     }
+}
+
+void TestFormAFiles::saveTempNameUtf8BoundaryAndCleanup()
+{
+    // [PRESENTATION-PROFILE.md §8.3 l.446-448; Q3-R2] Multi-byte UTF-8 chosen name > 64 bytes
+    // must be truncated strictly on a UTF-8 codepoint boundary to <= 64 bytes.
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString recPath = tmp.filePath(QStringLiteral("records.txt"));
+    const QString viewKey = QStringLiteral("mod\x1Finst1");
+
+    // 62 ASCII bytes + 3-byte UTF-8 char ("€" = E2 82 AC) -> 65 bytes total; truncating at 64
+    // bytes MUST cut before "€" to 62 bytes (valid UTF-8, never splitting the 3-byte sequence!).
+    const std::string chosenUtf8 = std::string(62, 'a') + "\xE2\x82\xAC" + ".txt";
+    const QString targetPath = tmp.filePath(QString::fromUtf8(chosenUtf8.data(), static_cast<qsizetype>(chosenUtf8.size())));
+
+    auto provider = std::make_unique<MockDialogProvider>();
+    provider->onSave = [&](const QString&, const QString&, const QString&, const QString&,
+                           const std::vector<FileFilter>&, FileDialogDoneFn onDone) {
+        onDone(FileDialogResult{false, targetPath, {}, {}});
+    };
+    FormAFileServiceOptions opts;
+    opts.saveRecordsPath = recPath;
+    FormAFileService svc(opts, std::move(provider));
+    svc.setActiveView(viewKey);
+
+    ChannelMessage req;
+    req.kind = ChannelMsgKind::SaveReq;
+    req.seq = 1;
+    req.title = "Save UTF-8";
+    req.name = "fallback.txt";
+    ReplyCapture startCap;
+    svc.handleSaveReq(viewKey, QStringLiteral("mod"), QStringLiteral("inst1"), req, startCap.callback());
+    QVERIFY(startCap.received);
+    QCOMPARE(startCap.msg.kind, ChannelMsgKind::SaveOk);
+
+    const QStringList tempFiles
+        = QDir(tmp.path()).entryList(QStringList{QStringLiteral(".*.form-a-save-*")}, QDir::Hidden | QDir::Files);
+    QCOMPARE(tempFiles.size(), 1);
+    const std::string expectedHead = "." + std::string(62, 'a') + ".form-a-save-";
+    const std::string actualTemp = tempFiles.first().toUtf8().toStdString();
+    QCOMPARE(actualTemp.size(), expectedHead.size() + 12u);
+    QCOMPARE(actualTemp.substr(0, expectedHead.size()), expectedHead);
+
+    // Abort cleanly.
+    svc.handleSaveFailed(viewKey, startCap.msg.id);
+    startCap.fd.reset();
+    QTRY_COMPARE(svc.activeSaveCount(viewKey), std::size_t(0));
 }
 
 void TestFormAFiles::crashRecoverySaveRecordsCleanup()
@@ -466,8 +763,8 @@ void TestFormAFiles::crashRecoverySaveRecordsCleanup()
     QVERIFY(tmp.isValid());
     const QString recPath = tmp.filePath(QStringLiteral("records.txt"));
 
-    // 1. Matched active temp file (exact dev + ino) -> MUST BE UNLINKED.
-    const QString matchedActive = tmp.filePath(QStringLiteral(".lcn.form-a-save-0123456789ab"));
+    // 1. Matched active temp file with `<chosen>` prefix (exact dev + ino) -> MUST BE UNLINKED.
+    const QString matchedActive = tmp.filePath(QStringLiteral(".report.pdf.form-a-save-0123456789ab"));
     {
         QFile f(matchedActive);
         QVERIFY(f.open(QIODevice::WriteOnly));
@@ -477,14 +774,14 @@ void TestFormAFiles::crashRecoverySaveRecordsCleanup()
     QCOMPARE(::lstat(matchedActive.toUtf8().constData(), &stMatched), 0);
 
     // 2. Matched pending 0-byte temp file -> MUST BE UNLINKED.
-    const QString matchedPending = tmp.filePath(QStringLiteral(".lcn.form-a-save-abcdef012345"));
+    const QString matchedPending = tmp.filePath(QStringLiteral(".caf\xC3\xA9.txt.form-a-save-abcdef012345"));
     {
         QFile f(matchedPending);
         QVERIFY(f.open(QIODevice::WriteOnly));
     }
 
     // 3. Mismatched active (wrong inode) -> MUST BE PRESERVED!
-    const QString wrongIno = tmp.filePath(QStringLiteral(".lcn.form-a-save-111111111111"));
+    const QString wrongIno = tmp.filePath(QStringLiteral(".notes.txt.form-a-save-111111111111"));
     {
         QFile f(wrongIno);
         QVERIFY(f.open(QIODevice::WriteOnly));
@@ -492,7 +789,7 @@ void TestFormAFiles::crashRecoverySaveRecordsCleanup()
     }
 
     // 4. Non-empty pending -> MUST BE PRESERVED!
-    const QString nonEmptyPending = tmp.filePath(QStringLiteral(".lcn.form-a-save-222222222222"));
+    const QString nonEmptyPending = tmp.filePath(QStringLiteral(".notes.txt.form-a-save-222222222222"));
     {
         QFile f(nonEmptyPending);
         QVERIFY(f.open(QIODevice::WriteOnly));
@@ -506,10 +803,10 @@ void TestFormAFiles::crashRecoverySaveRecordsCleanup()
         QVERIFY(f.open(QIODevice::WriteOnly));
         f.write("do not touch");
     }
-    const QString symTemp = tmp.filePath(QStringLiteral(".lcn.form-a-save-333333333333"));
+    const QString symTemp = tmp.filePath(QStringLiteral(".victim.txt.form-a-save-333333333333"));
     QCOMPARE(::symlink(victim.toUtf8().constData(), symTemp.toUtf8().constData()), 0);
 
-    // 6. Non-matching basename -> MUST BE PRESERVED!
+    // 6. Non-matching basename & > 64-byte chosen prefix -> MUST BE PRESERVED!
     const QString otherFile = tmp.filePath(QStringLiteral("keepme.txt"));
     {
         QFile f(otherFile);
@@ -518,6 +815,13 @@ void TestFormAFiles::crashRecoverySaveRecordsCleanup()
     }
     struct stat stOther{};
     QCOMPARE(::lstat(otherFile.toUtf8().constData(), &stOther), 0);
+
+    const QString overlongPrefix
+        = tmp.filePath(QStringLiteral(".") + QString(65, QLatin1Char('x')) + QStringLiteral(".form-a-save-444444444444"));
+    {
+        QFile f(overlongPrefix);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+    }
 
     // Write simulated crash SaveRecords.
     {
@@ -536,6 +840,7 @@ void TestFormAFiles::crashRecoverySaveRecordsCleanup()
         ts << "active " << static_cast<qulonglong>(stOther.st_dev) << " "
            << static_cast<qulonglong>(stOther.st_ino) << " "
            << QString::fromStdString(hexStr(otherFile.toUtf8().toStdString())) << "\n";
+        ts << "pending " << QString::fromStdString(hexStr(overlongPrefix.toUtf8().toStdString())) << "\n";
     }
 
     FormAFileServiceOptions opts;
@@ -553,6 +858,7 @@ void TestFormAFiles::crashRecoverySaveRecordsCleanup()
     QVERIFY(S_ISLNK(stSym.st_mode));
     QVERIFY(QFile::exists(victim));
     QVERIFY(QFile::exists(otherFile));
+    QVERIFY(QFile::exists(overlongPrefix));
 }
 
 QTEST_MAIN(TestFormAFiles)

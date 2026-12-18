@@ -370,12 +370,13 @@ void FormAChannelHost::Impl::handleMessage(Session& s, ChannelMessage msg)
         const QString key = s.key;
         const std::uint64_t gen = s.generation;
         QPointer<FormAChannelHost> weakOwner(owner);
-        fileService->handlePickReq(key, msg, [this, weakOwner, key, gen](const ChannelMessage& reply, ScopedFd fd) {
-            if (!weakOwner) return;
-            auto it = sessions.find(key);
-            if (it == sessions.end() || !it->second || it->second->generation != gen) return;
-            enqueueAndFlush(*it->second, reply, std::move(fd));
-        });
+        fileService->handlePickReq(key, s.moduleName, s.instanceId, msg,
+            [this, weakOwner, key, gen](const ChannelMessage& reply, ScopedFd fd) {
+                if (!weakOwner) return;
+                auto it = sessions.find(key);
+                if (it == sessions.end() || !it->second || it->second->generation != gen) return;
+                enqueueAndFlush(*it->second, reply, std::move(fd));
+            });
         return;
     }
 
@@ -396,12 +397,13 @@ void FormAChannelHost::Impl::handleMessage(Session& s, ChannelMessage msg)
         const QString key = s.key;
         const std::uint64_t gen = s.generation;
         QPointer<FormAChannelHost> weakOwner(owner);
-        fileService->handleSaveReq(key, msg, [this, weakOwner, key, gen](const ChannelMessage& reply, ScopedFd fd) {
-            if (!weakOwner) return;
-            auto it = sessions.find(key);
-            if (it == sessions.end() || !it->second || it->second->generation != gen) return;
-            enqueueAndFlush(*it->second, reply, std::move(fd));
-        });
+        fileService->handleSaveReq(key, s.moduleName, s.instanceId, msg,
+            [this, weakOwner, key, gen](const ChannelMessage& reply, ScopedFd fd) {
+                if (!weakOwner) return;
+                auto it = sessions.find(key);
+                if (it == sessions.end() || !it->second || it->second->generation != gen) return;
+                enqueueAndFlush(*it->second, reply, std::move(fd));
+            });
         return;
     }
 

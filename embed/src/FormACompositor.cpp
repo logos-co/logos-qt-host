@@ -70,20 +70,17 @@ bool waylandGlobalFilter(const wl_client* /*client*/, const wl_global* global, v
     return iface != nullptr && isAllowedWaylandGlobal(iface->name);
 }
 
-// RAII helper that temporarily redirects XDG_RUNTIME_DIR to a private 0700 directory during
-// QWaylandCompositor::create(), then unlinks the ephemeral socket & lock file and removes the
-// directory immediately so ZERO files exist in the caller's XDG_RUNTIME_DIR or /tmp.
-class EphemeralXdgRuntimeGuard {
+// RAII helper that creates a short private 0700 directory for an absolute Wayland socket path
+// passed directly to `QWaylandCompositor::setSocketName(...)` (bypassing `XDG_RUNTIME_DIR` and
+// never mutating process-global `environ`), then unlinks the ephemeral socket & lock file and
+// removes the directory immediately after `create()` so ZERO files remain on disk [Q3-R3].
+class EphemeralWaylandSocketGuard {
 public:
-    EphemeralXdgRuntimeGuard() = default;
-    ~EphemeralXdgRuntimeGuard() { cleanupAndRestore(); }
+    EphemeralWaylandSocketGuard() = default;
+    ~EphemeralWaylandSocketGuard() { cleanup(); }
 
     bool enter(QString* errOut)
     {
-        if (const char* prev = std::getenv("XDG_RUNTIME_DIR")) {
-            hadPrev_ = true;
-            prevXdg_ = prev;
-        }
         char tmpl[] = "/tmp/lcn-wl-XXXXXX";
         char* d = ::mkdtemp(tmpl);
         if (!d) {
@@ -93,35 +90,33 @@ public:
         }
         ::chmod(d, 0700);
         tempDir_ = d;
-        ::setenv("XDG_RUNTIME_DIR", tempDir_.c_str(), 1);
+        socketPath_ = tempDir_ + "/s";
         active_ = true;
         return true;
     }
 
-    void cleanupAndRestore()
+    const std::string& socketPath() const noexcept { return socketPath_; }
+
+    void cleanup()
     {
         if (!active_) return;
         active_ = false;
-        if (!tempDir_.empty()) {
-            const std::string sock = tempDir_ + "/lcn-ephemeral";
-            const std::string lock = sock + ".lock";
-            ::unlink(sock.c_str());
+        if (!socketPath_.empty()) {
+            const std::string lock = socketPath_ + ".lock";
+            ::unlink(socketPath_.c_str());
             ::unlink(lock.c_str());
+            socketPath_.clear();
+        }
+        if (!tempDir_.empty()) {
             ::rmdir(tempDir_.c_str());
             tempDir_.clear();
-        }
-        if (hadPrev_) {
-            ::setenv("XDG_RUNTIME_DIR", prevXdg_.c_str(), 1);
-        } else {
-            ::unsetenv("XDG_RUNTIME_DIR");
         }
     }
 
 private:
     bool active_ = false;
-    bool hadPrev_ = false;
-    std::string prevXdg_;
     std::string tempDir_;
+    std::string socketPath_;
 };
 
 }  // namespace
@@ -573,14 +568,16 @@ bool FormACompositor::start(QString* errOut)
 {
     if (d_->running) return true;
 
-    EphemeralXdgRuntimeGuard xdgGuard;
-    if (!xdgGuard.enter(errOut)) return false;
+    EphemeralWaylandSocketGuard sockGuard;
+    if (!sockGuard.enter(errOut)) return false;
 
     d_->compositor = std::make_unique<QWaylandCompositor>();
     d_->compositor->setUseHardwareIntegrationExtension(false);
-    d_->compositor->setSocketName(QByteArrayLiteral("lcn-ephemeral"));
+    // [Q3-R3] Absolute socket path bypasses `getenv("XDG_RUNTIME_DIR")` in libwayland-server
+    // without mutating process-global `environ`.
+    d_->compositor->setSocketName(QByteArray::fromStdString(sockGuard.socketPath()));
     d_->compositor->create();
-    xdgGuard.cleanupAndRestore();
+    sockGuard.cleanup();
 
     if (!d_->compositor->display()) {
         d_->compositor.reset();

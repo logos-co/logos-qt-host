@@ -207,9 +207,20 @@ void TestFormACompositor::socketlessAndGlobalFilter()
     QString err;
     QVERIFY2(comp.start(&err), qPrintable(err));
 
-    // Socketless check: ZERO files created in XDG_RUNTIME_DIR!
+    // [Q3-R3] XDG_RUNTIME_DIR must be completely untouched AND ZERO files created inside it!
+    QCOMPARE(qEnvironmentVariable("XDG_RUNTIME_DIR"), xdgDir.path());
     const QStringList entries = QDir(xdgDir.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
     QVERIFY2(entries.isEmpty(), qPrintable(QStringLiteral("unexpected files in XDG_RUNTIME_DIR: %1").arg(entries.join(','))));
+
+    // Also verify start() succeeds cleanly when XDG_RUNTIME_DIR is completely UNSET [Q3-R3].
+    {
+        qunsetenv("XDG_RUNTIME_DIR");
+        FormACompositor unsetComp;
+        QString unsetErr;
+        QVERIFY2(unsetComp.start(&unsetErr), qPrintable(unsetErr));
+        QVERIFY(!qEnvironmentVariableIsSet("XDG_RUNTIME_DIR"));
+        qputenv("XDG_RUNTIME_DIR", xdgDir.path().toUtf8());
+    }
 
     ScopedFd clientFd = comp.attachClient(QStringLiteral("mod_a"), QStringLiteral("inst_1"), &err);
     QVERIFY2(clientFd.valid(), qPrintable(err));

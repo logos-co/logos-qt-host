@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QPointer>
+#include <QWidget>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -24,6 +25,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -117,17 +119,43 @@ bool isSafeToken(const std::string& s)
     return true;
 }
 
-bool isValidSaveTempBaseName(const std::string& base, const std::string& prefix, const std::string& deployment)
+constexpr std::size_t kMaxSaveChosenPrefixBytes = 64u;
+
+// Truncates a valid UTF-8 filename to at most `maxBytes` bytes on a UTF-8 codepoint boundary
+// [PRESENTATION-PROFILE.md §8.3 l.446-448, Q3-R2].
+std::string truncateUtf8Boundary(const std::string& utf8, std::size_t maxBytes)
 {
-    const std::string head = "." + prefix + "." + deployment + "-save-";
-    if (base.size() != head.size() + 12u) return false;
-    if (base.compare(0, head.size(), head) != 0) return false;
-    for (std::size_t i = head.size(); i < base.size(); ++i) {
+    if (utf8.size() <= maxBytes) return utf8;
+    std::size_t len = maxBytes;
+    while (len > 0u && (static_cast<unsigned char>(utf8[len]) & 0xC0u) == 0x80u) {
+        --len;
+    }
+    return utf8.substr(0, len);
+}
+
+// Validates `.<chosen_trunc>.<deployment>-save-<12hex>` where `<chosen_trunc>` is 1..64 valid
+// filename bytes [PRESENTATION-PROFILE.md §8.3 l.446-448, Q3-R2].
+bool isValidSaveTempBaseName(const std::string& base, const std::string& deployment)
+{
+    const std::string mid = "." + deployment + "-save-";
+    const std::size_t tailLen = mid.size() + 12u;
+    if (base.size() < 1u + 1u + tailLen) return false;
+    if (base[0] != '.') return false;
+
+    const std::size_t chosenLen = base.size() - 1u - tailLen;
+    if (chosenLen == 0u || chosenLen > kMaxSaveChosenPrefixBytes) return false;
+
+    const std::size_t midPos = 1u + chosenLen;
+    if (base.compare(midPos, mid.size(), mid) != 0) return false;
+
+    for (std::size_t i = midPos + mid.size(); i < base.size(); ++i) {
         const char c = base[i];
         const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
         if (!hex) return false;
     }
-    return true;
+
+    const std::string chosenTrunc = base.substr(1u, chosenLen);
+    return lcn::qt_host::validateSuggestedFileName(chosenTrunc);
 }
 
 bool writeAllFd(int fd, const void* data, std::size_t len)
@@ -190,55 +218,99 @@ QString buildQtNameFilter(const std::vector<FileFilter>& filters)
     return parts.join(QStringLiteral(";;"));
 }
 
-// Default production dialog provider using QFileDialog wrapped in `hostTable->trust_dialog`.
+// Default production dialog provider using heap-allocated `QFileDialog::open()` (zero nested
+// event loops) wrapped in `hostTable->trust_dialog` [PRESENTATION-PROFILE.md §6, §7.6, §8.1; Q3-R1].
 class QtFormAFileDialogProvider final : public IFormAFileDialogProvider {
 public:
-    explicit QtFormAFileDialogProvider(const lcn_trusted_qt_host_v1_t* hostTable) : hostTable_(hostTable) {}
-
-    FileDialogResult runPickDialog(const QString& title, const std::vector<FileFilter>& filters) override
+    QtFormAFileDialogProvider(const lcn_trusted_qt_host_v1_t* hostTable, QWidget* parentWindow)
+        : hostTable_(hostTable),
+          parentWindow_(parentWindow)
     {
-        QFileDialog dialog;
-        dialog.setWindowTitle(title);
-        dialog.setFileMode(QFileDialog::ExistingFile);
-        dialog.setAcceptMode(QFileDialog::AcceptOpen);
-        const QString nameFilter = buildQtNameFilter(filters);
-        if (!nameFilter.isEmpty()) dialog.setNameFilter(nameFilter);
-        if (hostTable_ && hostTable_->trust_dialog) {
-            hostTable_->trust_dialog(hostTable_->host_ctx, &dialog);
-        }
-        FileDialogResult res;
-        if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) {
-            res.cancelled = true;
-            return res;
-        }
-        res.selectedPath = dialog.selectedFiles().first();
-        return res;
     }
 
-    FileDialogResult runSaveDialog(
-        const QString& title, const QString& suggestedName, const std::vector<FileFilter>& filters) override
+    ~QtFormAFileDialogProvider() override { cancelActiveDialog(); }
+
+    void startPickDialog(const QString& moduleName, const QString& instanceId, const QString& title,
+        const std::vector<FileFilter>& filters, FileDialogDoneFn onDone) override
     {
-        QFileDialog dialog;
-        dialog.setWindowTitle(title);
-        dialog.setFileMode(QFileDialog::AnyFile);
-        dialog.setAcceptMode(QFileDialog::AcceptSave);
-        dialog.selectFile(suggestedName);
-        const QString nameFilter = buildQtNameFilter(filters);
-        if (!nameFilter.isEmpty()) dialog.setNameFilter(nameFilter);
-        if (hostTable_ && hostTable_->trust_dialog) {
-            hostTable_->trust_dialog(hostTable_->host_ctx, &dialog);
+        openDialog(false, moduleName, instanceId, title, QString{}, filters, std::move(onDone));
+    }
+
+    void startSaveDialog(const QString& moduleName, const QString& instanceId, const QString& title,
+        const QString& suggestedName, const std::vector<FileFilter>& filters, FileDialogDoneFn onDone) override
+    {
+        openDialog(true, moduleName, instanceId, title, suggestedName, filters, std::move(onDone));
+    }
+
+    void cancelActiveDialog() override
+    {
+        ++activeToken_;
+        activeDone_ = nullptr;
+        if (QFileDialog* dlg = activeDialog_.data()) {
+            activeDialog_.clear();
+            dlg->reject();
+            dlg->deleteLater();
         }
-        FileDialogResult res;
-        if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) {
-            res.cancelled = true;
-            return res;
-        }
-        res.selectedPath = dialog.selectedFiles().first();
-        return res;
     }
 
 private:
+    void openDialog(bool isSave, const QString& moduleName, const QString& instanceId, const QString& title,
+        const QString& suggestedName, const std::vector<FileFilter>& filters, FileDialogDoneFn onDone)
+    {
+        cancelActiveDialog();
+
+        auto* dialog = new QFileDialog(parentWindow_.data());
+        dialog->setAttribute(Qt::WA_DeleteOnClose, false);
+        if (parentWindow_ != nullptr) {
+            dialog->setWindowModality(Qt::WindowModal);
+        }
+        dialog->setWindowTitle(formatFormAFileDialogTitle(moduleName, instanceId, isSave, title));
+        if (isSave) {
+            dialog->setFileMode(QFileDialog::AnyFile);
+            dialog->setAcceptMode(QFileDialog::AcceptSave);
+            dialog->selectFile(suggestedName);
+        } else {
+            dialog->setFileMode(QFileDialog::ExistingFile);
+            dialog->setAcceptMode(QFileDialog::AcceptOpen);
+        }
+        const QString nameFilter = buildQtNameFilter(filters);
+        if (!nameFilter.isEmpty()) dialog->setNameFilter(nameFilter);
+        if (hostTable_ && hostTable_->trust_dialog) {
+            hostTable_->trust_dialog(hostTable_->host_ctx, dialog);
+        }
+
+        const std::uint64_t tok = ++activeToken_;
+        activeDialog_ = dialog;
+        activeDone_ = std::move(onDone);
+
+        QObject::connect(dialog, &QFileDialog::finished, dialog, [this, dialog, tok](int result) {
+            if (tok != activeToken_) {
+                // Already cancelled via `cancelActiveDialog()`, which owns `deleteLater()`.
+                return;
+            }
+            FileDialogDoneFn cb = std::move(activeDone_);
+            activeDone_ = nullptr;
+            activeDialog_.clear();
+
+            FileDialogResult res;
+            if (result != QDialog::Accepted || dialog->selectedFiles().isEmpty()) {
+                res.cancelled = true;
+            } else {
+                res.selectedPath = dialog->selectedFiles().first();
+            }
+            dialog->deleteLater();
+            if (cb) cb(res);
+        });
+
+        // [PRESENTATION-PROFILE.md §6 l.203-204] Never `exec()` — open without a nested event loop.
+        dialog->open();
+    }
+
     const lcn_trusted_qt_host_v1_t* hostTable_ = nullptr;
+    QPointer<QWidget> parentWindow_;
+    QPointer<QFileDialog> activeDialog_;
+    FileDialogDoneFn activeDone_;
+    std::uint64_t activeToken_ = 0;
 };
 
 struct SaveRecord {
@@ -392,13 +464,22 @@ struct FormAFileService::Impl {
 
     struct ViewState {
         std::uint64_t generation = 1;
+        std::size_t inFlightPickOpens = 0;
         std::set<std::uint64_t> openPickIds;
         std::map<std::uint64_t, std::shared_ptr<ActiveSave>> activeSaves;
     };
 
+    struct ActiveDialog {
+        QString viewKey;
+        std::uint64_t viewGen = 0;
+        std::uint64_t dialogToken = 0;
+        std::uint64_t reqSeq = 0;
+        bool isSave = false;
+        FormAFileReplyFn replyFn;
+    };
+
     FormAFileService* owner = nullptr;
     FormAFileServiceOptions options;
-    std::string tempPrefix;
     std::string deploymentToken;
     std::string recordsPathUtf8;
     std::unique_ptr<IFormAFileDialogProvider> dialogProvider;
@@ -410,10 +491,25 @@ struct FormAFileService::Impl {
 
     QString activeViewKey;
     bool dialogBusy = false;
+    std::optional<ActiveDialog> activeDialog;
+    std::uint64_t nextDialogToken = 1;
     std::uint64_t nextHandleId = 1;
     std::map<QString, ViewState> views;
     std::vector<SaveRecord> liveRecords;
     std::vector<std::unique_ptr<PickWorker>> pickWorkers;
+
+    void cancelActiveDialog(bool sendReply, const char* errCode, const char* errMsg)
+    {
+        if (!activeDialog.has_value()) return;
+        ActiveDialog ad = std::move(*activeDialog);
+        activeDialog.reset();
+        setDialogBusy(false);
+        if (dialogProvider) dialogProvider->cancelActiveDialog();
+        if (sendReply && ad.replyFn) {
+            const ChannelMsgKind kind = ad.isSave ? ChannelMsgKind::SaveErr : ChannelMsgKind::PickErr;
+            ad.replyFn(makeErrorMsg(kind, ad.reqSeq, 0, errCode, errMsg), ScopedFd{});
+        }
+    }
 
     std::size_t totalActiveSaves() const
     {
@@ -703,6 +799,18 @@ void FormAFileService::Impl::onSaveFinishedOnGui(const std::shared_ptr<ActiveSav
     }
 }
 
+QString formatFormAFileDialogTitle(
+    const QString& moduleName, const QString& instanceId, bool isSave, const QString& appTitle)
+{
+    const QString action = isSave ? QStringLiteral("Save file") : QStringLiteral("Open file");
+    const QString authId = instanceId.isEmpty() ? moduleName : QStringLiteral("%1 (%2)").arg(moduleName, instanceId);
+    const QString trimmed = appTitle.trimmed();
+    if (trimmed.isEmpty()) {
+        return QStringLiteral("[%1] %2").arg(authId, action);
+    }
+    return QStringLiteral("[%1] %2 — App request: \"%3\"").arg(authId, action, trimmed);
+}
+
 FormAFileService::FormAFileService(
     FormAFileServiceOptions options, std::unique_ptr<IFormAFileDialogProvider> dialogProvider, QObject* parent)
     : QObject(parent),
@@ -710,8 +818,6 @@ FormAFileService::FormAFileService(
 {
     d_->owner = this;
     d_->options = std::move(options);
-    d_->tempPrefix = d_->options.tempPrefix.toUtf8().toStdString();
-    if (!isSafeToken(d_->tempPrefix)) d_->tempPrefix = "lcn";
     d_->deploymentToken = d_->options.deploymentToken.toUtf8().toStdString();
     if (!isSafeToken(d_->deploymentToken)) d_->deploymentToken = "form-a";
     d_->recordsPathUtf8 = d_->options.saveRecordsPath.toUtf8().toStdString();
@@ -722,12 +828,16 @@ FormAFileService::FormAFileService(
     if (dialogProvider) {
         d_->dialogProvider = std::move(dialogProvider);
     } else {
-        d_->dialogProvider = std::make_unique<QtFormAFileDialogProvider>(d_->options.hostTable);
+        d_->dialogProvider
+            = std::make_unique<QtFormAFileDialogProvider>(d_->options.hostTable, d_->options.parentWindow);
     }
 }
 
 FormAFileService::~FormAFileService()
 {
+    // Cancel any open async file dialog first so its QFileDialog cannot fire after teardown.
+    d_->cancelActiveDialog(false, "", "");
+
     // Abort & join every active save worker cleanly.
     std::vector<std::shared_ptr<Impl::ActiveSave>> savesToJoin;
     for (auto& [viewKey, vs] : d_->views) {
@@ -764,7 +874,7 @@ int FormAFileService::cleanupAtStart()
         std::string parentDir;
         std::string baseName;
         if (!splitParentAndBase(rec.tempAbsPath, parentDir, baseName)) continue;
-        if (!isValidSaveTempBaseName(baseName, d_->tempPrefix, d_->deploymentToken)) continue;
+        if (!isValidSaveTempBaseName(baseName, d_->deploymentToken)) continue;
 
         struct stat st{};
         if (::lstat(rec.tempAbsPath.c_str(), &st) != 0) continue;
@@ -789,11 +899,18 @@ int FormAFileService::cleanupAtStart()
     return unlinked;
 }
 
-void FormAFileService::setActiveView(const QString& viewKey) { d_->activeViewKey = viewKey; }
+void FormAFileService::setActiveView(const QString& viewKey)
+{
+    d_->activeViewKey = viewKey;
+    if (d_->activeDialog.has_value() && d_->activeDialog->viewKey != viewKey) {
+        d_->cancelActiveDialog(true, "cancelled", "view deactivated while file dialog was open");
+    }
+}
 
 QString FormAFileService::activeView() const { return d_->activeViewKey; }
 
-void FormAFileService::handlePickReq(const QString& viewKey, const ChannelMessage& req, FormAFileReplyFn replyFn)
+void FormAFileService::handlePickReq(const QString& viewKey, const QString& moduleName, const QString& instanceId,
+    const ChannelMessage& req, FormAFileReplyFn replyFn)
 {
     if (!replyFn) return;
     if (viewKey != d_->activeViewKey) {
@@ -806,6 +923,13 @@ void FormAFileService::handlePickReq(const QString& viewKey, const ChannelMessag
         return;
     }
     auto& vs = d_->views[viewKey];
+    // [PRESENTATION-PROFILE.md §8.1 l.416; Q3-R2] One pick or save at a time per view.
+    if (vs.inFlightPickOpens > 0u || !vs.activeSaves.empty()) {
+        replyFn(makeErrorMsg(
+                    ChannelMsgKind::PickErr, req.seq, 0, "busy", "another file operation is in progress for this view"),
+            ScopedFd{});
+        return;
+    }
     if (vs.openPickIds.size() >= lcn::qt_host::kFormAMaxOpenPickFds) {
         replyFn(makeErrorMsg(ChannelMsgKind::PickErr, req.seq, 0, "limit-reached", "maximum open picked files reached"),
             ScopedFd{});
@@ -819,95 +943,117 @@ void FormAFileService::handlePickReq(const QString& viewKey, const ChannelMessag
     }
 
     const std::uint64_t expectedGen = vs.generation;
-    d_->setDialogBusy(true);
-    const FileDialogResult chosen = d_->dialogProvider->runPickDialog(QString::fromStdString(req.title), req.filters);
-    d_->setDialogBusy(false);
-
-    // Re-check view liveness after modal dialog returned.
-    auto vit = d_->views.find(viewKey);
-    if (vit == d_->views.end() || vit->second.generation != expectedGen) return;
-
-    if (!chosen.errorCode.isEmpty()) {
-        const std::string code = chosen.errorCode.toStdString();
-        const std::string safeCode = lcn::qt_host::isValidErrorCode(code) ? code : "unavailable";
-        const std::string msg
-            = sanitizeErrorText(chosen.errorMessage, QStringLiteral("file picker unavailable")).toStdString();
-        replyFn(makeErrorMsg(ChannelMsgKind::PickErr, req.seq, 0, safeCode, msg), ScopedFd{});
-        return;
-    }
-    if (chosen.cancelled || chosen.selectedPath.isEmpty()) {
-        replyFn(
-            makeErrorMsg(ChannelMsgKind::PickErr, req.seq, 0, "cancelled", "user cancelled file picker"), ScopedFd{});
-        return;
-    }
-
-    // [PRESENTATION-PROFILE.md §8.2] Open off the GUI thread with O_RDONLY | O_NOFOLLOW | O_CLOEXEC
-    // and verify S_ISREG.
-    const std::string pathUtf8 = chosen.selectedPath.toUtf8().toStdString();
+    const std::uint64_t dialogTok = d_->nextDialogToken++;
     const std::uint64_t seq = req.seq;
-    QPointer<FormAFileService> weakOwner(this);
+    Impl::ActiveDialog ad;
+    ad.viewKey = viewKey;
+    ad.viewGen = expectedGen;
+    ad.dialogToken = dialogTok;
+    ad.reqSeq = seq;
+    ad.isSave = false;
+    ad.replyFn = std::move(replyFn);
+    d_->activeDialog = std::move(ad);
+    d_->setDialogBusy(true);
 
-    d_->reapFinishedPickWorkers();
-    auto pw = std::make_unique<Impl::PickWorker>();
-    Impl::PickWorker* pwRaw = pw.get();
-    pw->thread = std::thread(
-        [this, pwRaw, weakOwner, viewKey, expectedGen, seq, pathUtf8, replyFn = std::move(replyFn)]() mutable {
-            ScopedFd fd(::open(pathUtf8.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
-            int openErrno = errno;
-            struct stat st{};
-            bool ok = false;
-            std::string errMsg;
-            std::string baseName;
-            if (!fd.valid()) {
-                errMsg = (openErrno == ELOOP) ? "refused symbolic link" : "failed to open selected file";
-            } else if (::fstat(fd.get(), &st) != 0 || !S_ISREG(st.st_mode)) {
-                fd.reset();
-                errMsg = "selected path is not a regular file";
-            } else {
-                std::string parentDir;
-                if (!splitParentAndBase(pathUtf8, parentDir, baseName)
-                    || !lcn::qt_host::validateSuggestedFileName(baseName)) {
-                    fd.reset();
-                    errMsg = "selected filename is not valid";
-                } else {
-                    ok = true;
-                }
+    QPointer<FormAFileService> weakOwner(this);
+    d_->dialogProvider->startPickDialog(moduleName, instanceId, QString::fromStdString(req.title), req.filters,
+        [this, weakOwner, dialogTok, viewKey, expectedGen, seq](const FileDialogResult& chosen) {
+            if (!weakOwner) return;
+            if (!d_->activeDialog.has_value() || d_->activeDialog->dialogToken != dialogTok) return;
+            FormAFileReplyFn cb = std::move(d_->activeDialog->replyFn);
+            d_->activeDialog.reset();
+            d_->setDialogBusy(false);
+
+            auto vit = d_->views.find(viewKey);
+            if (vit == d_->views.end() || vit->second.generation != expectedGen) return;
+
+            if (!chosen.errorCode.isEmpty()) {
+                const std::string code = chosen.errorCode.toStdString();
+                const std::string safeCode = lcn::qt_host::isValidErrorCode(code) ? code : "unavailable";
+                const std::string msg
+                    = sanitizeErrorText(chosen.errorMessage, QStringLiteral("file picker unavailable")).toStdString();
+                cb(makeErrorMsg(ChannelMsgKind::PickErr, seq, 0, safeCode, msg), ScopedFd{});
+                return;
+            }
+            if (chosen.cancelled || chosen.selectedPath.isEmpty()) {
+                cb(makeErrorMsg(ChannelMsgKind::PickErr, seq, 0, "cancelled", "user cancelled file picker"),
+                    ScopedFd{});
+                return;
+            }
+            if (vit->second.inFlightPickOpens > 0u || !vit->second.activeSaves.empty()) {
+                cb(makeErrorMsg(
+                       ChannelMsgKind::PickErr, seq, 0, "busy", "another file operation is in progress for this view"),
+                    ScopedFd{});
+                return;
             }
 
-            auto sharedFd = std::make_shared<ScopedFd>(std::move(fd));
-            const std::uint64_t fileSize = ok ? static_cast<std::uint64_t>(st.st_size) : 0u;
-            QMetaObject::invokeMethod(
-                weakOwner.data(),
-                [this, weakOwner, viewKey, expectedGen, seq, ok, errMsg, baseName, fileSize, sharedFd,
-                    replyFn = std::move(replyFn)]() mutable {
-                    if (!weakOwner) return;
-                    auto it = d_->views.find(viewKey);
-                    if (it == d_->views.end() || it->second.generation != expectedGen) return;
-                    if (!ok) {
-                        replyFn(makeErrorMsg(ChannelMsgKind::PickErr, seq, 0, "io-error", errMsg), ScopedFd{});
-                        return;
+            // [PRESENTATION-PROFILE.md §8.2] Open off the GUI thread with O_RDONLY | O_NOFOLLOW | O_CLOEXEC
+            // and verify S_ISREG.
+            const std::string pathUtf8 = chosen.selectedPath.toUtf8().toStdString();
+            ++vit->second.inFlightPickOpens;
+            d_->reapFinishedPickWorkers();
+            auto pw = std::make_unique<Impl::PickWorker>();
+            Impl::PickWorker* pwRaw = pw.get();
+            pw->thread = std::thread(
+                [this, pwRaw, weakOwner, viewKey, expectedGen, seq, pathUtf8, cb = std::move(cb)]() mutable {
+                    ScopedFd fd(::open(pathUtf8.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+                    int openErrno = errno;
+                    struct stat st{};
+                    bool ok = false;
+                    std::string errMsg;
+                    std::string baseName;
+                    if (!fd.valid()) {
+                        errMsg = (openErrno == ELOOP) ? "refused symbolic link" : "failed to open selected file";
+                    } else if (::fstat(fd.get(), &st) != 0 || !S_ISREG(st.st_mode)) {
+                        fd.reset();
+                        errMsg = "selected path is not a regular file";
+                    } else {
+                        std::string parentDir;
+                        if (!splitParentAndBase(pathUtf8, parentDir, baseName)
+                            || !lcn::qt_host::validateSuggestedFileName(baseName)) {
+                            fd.reset();
+                            errMsg = "selected filename is not valid";
+                        } else {
+                            ok = true;
+                        }
                     }
-                    if (it->second.openPickIds.size() >= lcn::qt_host::kFormAMaxOpenPickFds) {
-                        replyFn(makeErrorMsg(ChannelMsgKind::PickErr, seq, 0, "limit-reached",
-                                    "maximum open picked files reached"),
-                            ScopedFd{});
-                        return;
-                    }
-                    const std::uint64_t id = d_->nextHandleId++;
-                    it->second.openPickIds.insert(id);
 
-                    ChannelMessage resp;
-                    resp.kind = ChannelMsgKind::PickOk;
-                    resp.seq = seq;
-                    resp.id = id;
-                    resp.name = baseName;
-                    resp.size = fileSize;
-                    replyFn(resp, std::move(*sharedFd));
-                },
-                Qt::QueuedConnection);
-            pwRaw->done.store(true, std::memory_order_release);
+                    auto sharedFd = std::make_shared<ScopedFd>(std::move(fd));
+                    const std::uint64_t fileSize = ok ? static_cast<std::uint64_t>(st.st_size) : 0u;
+                    QMetaObject::invokeMethod(
+                        weakOwner.data(),
+                        [this, weakOwner, viewKey, expectedGen, seq, ok, errMsg, baseName, fileSize, sharedFd,
+                            cb = std::move(cb)]() mutable {
+                            if (!weakOwner) return;
+                            auto it = d_->views.find(viewKey);
+                            if (it == d_->views.end() || it->second.generation != expectedGen) return;
+                            if (it->second.inFlightPickOpens > 0u) --it->second.inFlightPickOpens;
+                            if (!ok) {
+                                cb(makeErrorMsg(ChannelMsgKind::PickErr, seq, 0, "io-error", errMsg), ScopedFd{});
+                                return;
+                            }
+                            if (it->second.openPickIds.size() >= lcn::qt_host::kFormAMaxOpenPickFds) {
+                                cb(makeErrorMsg(ChannelMsgKind::PickErr, seq, 0, "limit-reached",
+                                       "maximum open picked files reached"),
+                                    ScopedFd{});
+                                return;
+                            }
+                            const std::uint64_t id = d_->nextHandleId++;
+                            it->second.openPickIds.insert(id);
+
+                            ChannelMessage resp;
+                            resp.kind = ChannelMsgKind::PickOk;
+                            resp.seq = seq;
+                            resp.id = id;
+                            resp.name = baseName;
+                            resp.size = fileSize;
+                            cb(resp, std::move(*sharedFd));
+                        },
+                        Qt::QueuedConnection);
+                    pwRaw->done.store(true, std::memory_order_release);
+                });
+            d_->pickWorkers.push_back(std::move(pw));
         });
-    d_->pickWorkers.push_back(std::move(pw));
 }
 
 void FormAFileService::handlePickClose(const QString& viewKey, std::uint64_t pickId)
@@ -918,7 +1064,8 @@ void FormAFileService::handlePickClose(const QString& viewKey, std::uint64_t pic
     it->second.openPickIds.erase(pickId);
 }
 
-void FormAFileService::handleSaveReq(const QString& viewKey, const ChannelMessage& req, const FormAFileReplyFn& replyFn)
+void FormAFileService::handleSaveReq(const QString& viewKey, const QString& moduleName, const QString& instanceId,
+    const ChannelMessage& req, FormAFileReplyFn replyFn)
 {
     if (!replyFn) return;
     if (viewKey != d_->activeViewKey) {
@@ -931,8 +1078,10 @@ void FormAFileService::handleSaveReq(const QString& viewKey, const ChannelMessag
         return;
     }
     auto& vs = d_->views[viewKey];
-    if (!vs.activeSaves.empty()) {
-        replyFn(makeErrorMsg(ChannelMsgKind::SaveErr, req.seq, 0, "busy", "save already in progress for this view"),
+    // [PRESENTATION-PROFILE.md §8.1 l.416; Q3-R2] One pick or save at a time per view.
+    if (vs.inFlightPickOpens > 0u || !vs.activeSaves.empty()) {
+        replyFn(makeErrorMsg(
+                    ChannelMsgKind::SaveErr, req.seq, 0, "busy", "another file operation is in progress for this view"),
             ScopedFd{});
         return;
     }
@@ -949,143 +1098,175 @@ void FormAFileService::handleSaveReq(const QString& viewKey, const ChannelMessag
     }
 
     const std::uint64_t expectedGen = vs.generation;
+    const std::uint64_t dialogTok = d_->nextDialogToken++;
+    const std::uint64_t seq = req.seq;
+    Impl::ActiveDialog ad;
+    ad.viewKey = viewKey;
+    ad.viewGen = expectedGen;
+    ad.dialogToken = dialogTok;
+    ad.reqSeq = seq;
+    ad.isSave = true;
+    ad.replyFn = std::move(replyFn);
+    d_->activeDialog = std::move(ad);
     d_->setDialogBusy(true);
-    const FileDialogResult chosen = d_->dialogProvider->runSaveDialog(
-        QString::fromStdString(req.title), QString::fromStdString(req.name), req.filters);
-    d_->setDialogBusy(false);
 
-    auto vit = d_->views.find(viewKey);
-    if (vit == d_->views.end() || vit->second.generation != expectedGen) return;
-
-    if (!chosen.errorCode.isEmpty()) {
-        const std::string code = chosen.errorCode.toStdString();
-        const std::string safeCode = lcn::qt_host::isValidErrorCode(code) ? code : "unavailable";
-        const std::string msg
-            = sanitizeErrorText(chosen.errorMessage, QStringLiteral("save dialog unavailable")).toStdString();
-        replyFn(makeErrorMsg(ChannelMsgKind::SaveErr, req.seq, 0, safeCode, msg), ScopedFd{});
-        return;
-    }
-    if (chosen.cancelled || chosen.selectedPath.isEmpty()) {
-        replyFn(
-            makeErrorMsg(ChannelMsgKind::SaveErr, req.seq, 0, "cancelled", "user cancelled save dialog"), ScopedFd{});
-        return;
-    }
-
-    const std::string selectedUtf8 = chosen.selectedPath.toUtf8().toStdString();
-    std::string parentDir;
-    std::string chosenBaseName;
-    if (!splitParentAndBase(selectedUtf8, parentDir, chosenBaseName)
-        || !lcn::qt_host::validateSuggestedFileName(chosenBaseName)) {
-        replyFn(
-            makeErrorMsg(ChannelMsgKind::SaveErr, req.seq, 0, "io-error", "invalid save destination path"), ScopedFd{});
-        return;
-    }
-
-    // [Q3-C5] Anchor save operation to parent `dirFd`.
-    ScopedFd dirFd(::open(parentDir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-    if (!dirFd.valid()) {
-        replyFn(makeErrorMsg(ChannelMsgKind::SaveErr, req.seq, 0, "io-error", "cannot open destination directory"),
-            ScopedFd{});
-        return;
-    }
-
-    struct stat existing{};
-    if (::fstatat(dirFd.get(), chosenBaseName.c_str(), &existing, AT_SYMLINK_NOFOLLOW) == 0
-        && S_ISDIR(existing.st_mode)) {
-        replyFn(
-            makeErrorMsg(ChannelMsgKind::SaveErr, req.seq, 0, "io-error", "save target is a directory"), ScopedFd{});
-        return;
-    }
-
-    const std::string tempBaseName = "." + d_->tempPrefix + "." + d_->deploymentToken + "-save-" + randomHex(6);
-    const std::string tempAbsPath = (parentDir == "/") ? ("/" + tempBaseName) : (parentDir + "/" + tempBaseName);
-
-    // [Q3-C5] Record pending temp file in SaveRecords BEFORE openat(O_CREAT | O_EXCL).
-    d_->addPendingRecord(tempAbsPath);
-
-    ScopedFd tempFd(::openat(dirFd.get(), tempBaseName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
-    if (!tempFd.valid()) {
-        d_->removeRecord(tempAbsPath);
-        replyFn(makeErrorMsg(ChannelMsgKind::SaveErr, req.seq, 0, "io-error", "failed to create temporary save file"),
-            ScopedFd{});
-        return;
-    }
-
-    struct stat fst{};
-    if (::fstat(tempFd.get(), &fst) != 0 || !S_ISREG(fst.st_mode)) {
-        tempFd.reset();
-        ::unlinkat(dirFd.get(), tempBaseName.c_str(), 0);
-        d_->removeRecord(tempAbsPath);
-        replyFn(makeErrorMsg(ChannelMsgKind::SaveErr, req.seq, 0, "io-error", "failed to stat temporary save file"),
-            ScopedFd{});
-        return;
-    }
-
-    // [Q3-C5] Promote SaveRecords entry to active (dev, ino) BEFORE sending save_ok.
-    d_->promoteRecordToActive(
-        tempAbsPath, static_cast<std::uint64_t>(fst.st_dev), static_cast<std::uint64_t>(fst.st_ino));
-
-    int pfd[2] = {-1, -1};
-    if (::pipe2(pfd, O_CLOEXEC) != 0) {
-        tempFd.reset();
-        ::unlinkat(dirFd.get(), tempBaseName.c_str(), 0);
-        d_->removeRecord(tempAbsPath);
-        replyFn(
-            makeErrorMsg(ChannelMsgKind::SaveErr, req.seq, 0, "io-error", "failed to create save pipe"), ScopedFd{});
-        return;
-    }
-    ScopedFd pipeRd(pfd[0]);
-    ScopedFd pipeWr(pfd[1]);
-    if (!lcn::qt_host::setNonBlockingCloExec(pipeRd.get())) {
-        pipeRd.reset();
-        pipeWr.reset();
-        tempFd.reset();
-        ::unlinkat(dirFd.get(), tempBaseName.c_str(), 0);
-        d_->removeRecord(tempAbsPath);
-        replyFn(
-            makeErrorMsg(ChannelMsgKind::SaveErr, req.seq, 0, "io-error", "failed to configure save pipe"), ScopedFd{});
-        return;
-    }
-
-    ScopedFd wakeFd(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
-    if (!wakeFd.valid()) {
-        pipeRd.reset();
-        pipeWr.reset();
-        tempFd.reset();
-        ::unlinkat(dirFd.get(), tempBaseName.c_str(), 0);
-        d_->removeRecord(tempAbsPath);
-        replyFn(makeErrorMsg(ChannelMsgKind::SaveErr, req.seq, 0, "io-error", "failed to create worker wake fd"),
-            ScopedFd{});
-        return;
-    }
-
-    auto save = std::make_shared<Impl::ActiveSave>();
-    save->viewKey = viewKey;
-    save->viewGen = expectedGen;
-    save->id = d_->nextHandleId++;
-    save->tempAbsPath = tempAbsPath;
-    save->tempBaseName = tempBaseName;
-    save->chosenBaseName = chosenBaseName;
-    save->expectedDev = static_cast<std::uint64_t>(fst.st_dev);
-    save->expectedIno = static_cast<std::uint64_t>(fst.st_ino);
-    save->maxBytes = d_->options.maxSaveBytes;
-    save->idleTimeoutMs = d_->options.saveIdleTimeoutMs;
-    save->dirFd = std::move(dirFd);
-    save->tempFd = std::move(tempFd);
-    save->pipeRd = std::move(pipeRd);
-    save->wakeFd = std::move(wakeFd);
-
-    vit->second.activeSaves.emplace(save->id, save);
     QPointer<FormAFileService> weakOwner(this);
-    save->worker = std::thread([this, save, weakOwner]() { d_->runSaveWorker(save, weakOwner); });
+    d_->dialogProvider->startSaveDialog(moduleName, instanceId, QString::fromStdString(req.title),
+        QString::fromStdString(req.name), req.filters,
+        [this, weakOwner, dialogTok, viewKey, expectedGen, seq](const FileDialogResult& chosen) {
+            if (!weakOwner) return;
+            if (!d_->activeDialog.has_value() || d_->activeDialog->dialogToken != dialogTok) return;
+            FormAFileReplyFn cb = std::move(d_->activeDialog->replyFn);
+            d_->activeDialog.reset();
+            d_->setDialogBusy(false);
 
-    ChannelMessage ok;
-    ok.kind = ChannelMsgKind::SaveOk;
-    ok.seq = req.seq;
-    ok.id = save->id;
-    ok.name = chosenBaseName;
-    ok.maxBytes = save->maxBytes;
-    replyFn(ok, std::move(pipeWr));
+            auto vit = d_->views.find(viewKey);
+            if (vit == d_->views.end() || vit->second.generation != expectedGen) return;
+
+            if (!chosen.errorCode.isEmpty()) {
+                const std::string code = chosen.errorCode.toStdString();
+                const std::string safeCode = lcn::qt_host::isValidErrorCode(code) ? code : "unavailable";
+                const std::string msg
+                    = sanitizeErrorText(chosen.errorMessage, QStringLiteral("save dialog unavailable")).toStdString();
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, safeCode, msg), ScopedFd{});
+                return;
+            }
+            if (chosen.cancelled || chosen.selectedPath.isEmpty()) {
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "cancelled", "user cancelled save dialog"),
+                    ScopedFd{});
+                return;
+            }
+            if (vit->second.inFlightPickOpens > 0u || !vit->second.activeSaves.empty()) {
+                cb(makeErrorMsg(
+                       ChannelMsgKind::SaveErr, seq, 0, "busy", "another file operation is in progress for this view"),
+                    ScopedFd{});
+                return;
+            }
+            if (d_->totalActiveSaves() >= kMaxTotalConcurrentSaves) {
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "limit-reached", "maximum concurrent saves reached"),
+                    ScopedFd{});
+                return;
+            }
+
+            const std::string selectedUtf8 = chosen.selectedPath.toUtf8().toStdString();
+            std::string parentDir;
+            std::string chosenBaseName;
+            if (!splitParentAndBase(selectedUtf8, parentDir, chosenBaseName)
+                || !lcn::qt_host::validateSuggestedFileName(chosenBaseName)) {
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "invalid save destination path"),
+                    ScopedFd{});
+                return;
+            }
+
+            // [Q3-C5] Anchor save operation to parent `dirFd`.
+            ScopedFd dirFd(::open(parentDir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+            if (!dirFd.valid()) {
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "cannot open destination directory"),
+                    ScopedFd{});
+                return;
+            }
+
+            struct stat existing{};
+            if (::fstatat(dirFd.get(), chosenBaseName.c_str(), &existing, AT_SYMLINK_NOFOLLOW) == 0
+                && S_ISDIR(existing.st_mode)) {
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "save target is a directory"), ScopedFd{});
+                return;
+            }
+
+            // [PRESENTATION-PROFILE.md §8.3 l.446-448; Q3-R2] `.<chosen_trunc>.<deployment>-save-<12hex>`.
+            std::string chosenTrunc = truncateUtf8Boundary(chosenBaseName, kMaxSaveChosenPrefixBytes);
+            if (chosenTrunc.empty() || !lcn::qt_host::validateSuggestedFileName(chosenTrunc)) {
+                chosenTrunc = "file";
+            }
+            const std::string tempBaseName = "." + chosenTrunc + "." + d_->deploymentToken + "-save-" + randomHex(6);
+            const std::string tempAbsPath
+                = (parentDir == "/") ? ("/" + tempBaseName) : (parentDir + "/" + tempBaseName);
+
+            // [Q3-C5] Record pending temp file in SaveRecords BEFORE openat(O_CREAT | O_EXCL).
+            d_->addPendingRecord(tempAbsPath);
+
+            ScopedFd tempFd(::openat(dirFd.get(), tempBaseName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+            if (!tempFd.valid()) {
+                d_->removeRecord(tempAbsPath);
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "failed to create temporary save file"),
+                    ScopedFd{});
+                return;
+            }
+
+            struct stat fst{};
+            if (::fstat(tempFd.get(), &fst) != 0 || !S_ISREG(fst.st_mode)) {
+                tempFd.reset();
+                ::unlinkat(dirFd.get(), tempBaseName.c_str(), 0);
+                d_->removeRecord(tempAbsPath);
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "failed to stat temporary save file"),
+                    ScopedFd{});
+                return;
+            }
+
+            // [Q3-C5] Promote SaveRecords entry to active (dev, ino) BEFORE sending save_ok.
+            d_->promoteRecordToActive(
+                tempAbsPath, static_cast<std::uint64_t>(fst.st_dev), static_cast<std::uint64_t>(fst.st_ino));
+
+            int pfd[2] = {-1, -1};
+            if (::pipe2(pfd, O_CLOEXEC) != 0) {
+                tempFd.reset();
+                ::unlinkat(dirFd.get(), tempBaseName.c_str(), 0);
+                d_->removeRecord(tempAbsPath);
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "failed to create save pipe"), ScopedFd{});
+                return;
+            }
+            ScopedFd pipeRd(pfd[0]);
+            ScopedFd pipeWr(pfd[1]);
+            if (!lcn::qt_host::setNonBlockingCloExec(pipeRd.get())) {
+                pipeRd.reset();
+                pipeWr.reset();
+                tempFd.reset();
+                ::unlinkat(dirFd.get(), tempBaseName.c_str(), 0);
+                d_->removeRecord(tempAbsPath);
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "failed to configure save pipe"),
+                    ScopedFd{});
+                return;
+            }
+
+            ScopedFd wakeFd(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
+            if (!wakeFd.valid()) {
+                pipeRd.reset();
+                pipeWr.reset();
+                tempFd.reset();
+                ::unlinkat(dirFd.get(), tempBaseName.c_str(), 0);
+                d_->removeRecord(tempAbsPath);
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "failed to create worker wake fd"),
+                    ScopedFd{});
+                return;
+            }
+
+            auto save = std::make_shared<Impl::ActiveSave>();
+            save->viewKey = viewKey;
+            save->viewGen = expectedGen;
+            save->id = d_->nextHandleId++;
+            save->tempAbsPath = tempAbsPath;
+            save->tempBaseName = tempBaseName;
+            save->chosenBaseName = chosenBaseName;
+            save->expectedDev = static_cast<std::uint64_t>(fst.st_dev);
+            save->expectedIno = static_cast<std::uint64_t>(fst.st_ino);
+            save->maxBytes = d_->options.maxSaveBytes;
+            save->idleTimeoutMs = d_->options.saveIdleTimeoutMs;
+            save->dirFd = std::move(dirFd);
+            save->tempFd = std::move(tempFd);
+            save->pipeRd = std::move(pipeRd);
+            save->wakeFd = std::move(wakeFd);
+
+            vit->second.activeSaves.emplace(save->id, save);
+            save->worker = std::thread([this, save, weakOwner]() { d_->runSaveWorker(save, weakOwner); });
+
+            ChannelMessage ok;
+            ok.kind = ChannelMsgKind::SaveOk;
+            ok.seq = seq;
+            ok.id = save->id;
+            ok.name = chosenBaseName;
+            ok.maxBytes = save->maxBytes;
+            cb(ok, std::move(pipeWr));
+        });
 }
 
 void FormAFileService::handleSaveDone(const QString& viewKey, const ChannelMessage& req, FormAFileReplyFn replyFn)
@@ -1137,9 +1318,13 @@ void FormAFileService::handleSaveFailed(const QString& viewKey, std::uint64_t sa
 
 void FormAFileService::cancelViewOperations(const QString& viewKey)
 {
+    if (d_->activeDialog.has_value() && d_->activeDialog->viewKey == viewKey) {
+        d_->cancelActiveDialog(false, "", "");
+    }
     auto vit = d_->views.find(viewKey);
     if (vit == d_->views.end()) return;
     ++vit->second.generation;
+    vit->second.inFlightPickOpens = 0u;
     vit->second.openPickIds.clear();
     for (auto& [_, save] : vit->second.activeSaves) {
         if (!save) continue;

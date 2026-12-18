@@ -31,6 +31,7 @@
 #include <fcntl.h>
 #include <linux/input-event-codes.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace lcn::qt_host {
@@ -616,6 +617,11 @@ void WaylandViewSurface::handleKeyboardKeymap(std::uint32_t format, int fd, std:
 {
     ScopedFd owned(fd);
     if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || xkbCtx_ == nullptr || size == 0u || size > kMaxKeymapBytes) {
+        return;
+    }
+    // [Q3-R3] Verify underlying fd byte length before mmap so a truncated keymap fd cannot SIGBUS.
+    struct stat keymapStat{};
+    if (::fstat(owned.get(), &keymapStat) != 0 || keymapStat.st_size < static_cast<off_t>(size)) {
         return;
     }
     // [Q3-C6] MUST map with MAP_PRIVATE because compositor seals keymap fds (MAP_SHARED fails EACCES).
