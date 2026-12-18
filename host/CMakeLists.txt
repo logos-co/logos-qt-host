@@ -171,6 +171,15 @@ function(lcn_add_qt_host_exe target with_widgets guard_target)
   target_compile_options(${target} PRIVATE ${LCN_CXX_WARNINGS})
   # Export `lcn_trusted_qt_host_v1` so dlopen'd trusted-native modules resolve the single image.
   set_target_properties(${target} PROPERTIES ENABLE_EXPORTS ON)
+  if(APPLE)
+    # `liblcn_member.dylib` carries install_name `@rpath/liblcn_member.dylib`; ensure both the
+    # build-tree check binaries (even under nixpkgs' -DCMAKE_SKIP_BUILD_RPATH=ON) and installed
+    # binaries carry LC_RPATH for `${LCN_MEMBER_DIR}/lib` (never adding `libexec/lcn-qt-host`).
+    set_target_properties(${target} PROPERTIES
+      SKIP_BUILD_RPATH OFF
+      BUILD_RPATH "${LCN_MEMBER_DIR}/lib"
+      INSTALL_RPATH "${LCN_MEMBER_DIR}/lib")
+  endif()
 endfunction()
 
 # 3. Form A view host: LcnQt::guard ONLY — ZERO Qt Widgets!
