@@ -12,6 +12,7 @@
 #include <cerrno>
 #include <cstring>
 #include <ctime>
+#include <limits>
 #include <poll.h>
 #include <unistd.h>
 
@@ -458,16 +459,21 @@ bool FormAViewHost::readPickedFileExact(
     quint64 id, quint64 offset, quint32 maxBytes, std::vector<std::uint8_t>& out, std::string& err)
 {
     out.clear();
-    const auto it = openPicks_.find(id);
-    if (it == openPicks_.end() || !it->second.fd.valid()) {
-        err = "unknown or closed picked file id";
-        return false;
-    }
     if (maxBytes == 0u) {
         err = "read length must be positive";
         return false;
     }
     const std::size_t capped = std::min<std::size_t>(maxBytes, std::size_t{1024u} * 1024u);
+    const auto maxOff = static_cast<quint64>(std::numeric_limits<off_t>::max());
+    if (offset > maxOff || maxOff - offset < capped) {
+        err = "read offset out of range";
+        return false;
+    }
+    const auto it = openPicks_.find(id);
+    if (it == openPicks_.end() || !it->second.fd.valid()) {
+        err = "unknown or closed picked file id";
+        return false;
+    }
     out.resize(capped);
     ssize_t n = 0;
     do {
@@ -494,7 +500,7 @@ bool FormAViewHost::writeSaveChunk(
         err = "save write chunk must be 1..1048576 bytes";
         return false;
     }
-    if (it->second.written + len > it->second.maxBytes) {
+    if (len > it->second.maxBytes || it->second.written > it->second.maxBytes - len) {
         err = "save write exceeds max_bytes";
         return false;
     }

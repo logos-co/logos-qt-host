@@ -197,6 +197,13 @@ int main()
             CHECK(!r.timedOut);
             CHECK(r.exitCode == 2);
         }
+        // [W0A-R2, G1153] `--embedder-name=` on argv MUST be refused fail-closed with exit 2.
+        {
+            const auto r = runHostProcess(exe, {"--embedder-name=Spoofed", parentFlag}, false);
+            CHECK(!r.timedOut);
+            CHECK(r.exitCode == 2);
+            CHECK(r.stderrText.find("unknown argument") != std::string::npos);
+        }
     }
 
   // 2. `host-qml-no-debug` + early carrier-close exit (no app.exec() hang!) on BOTH hosts [Q2-C3].
@@ -244,7 +251,12 @@ int main()
                 CHECK(r.exitCode == 70);
                 CHECK(r.stderrText.find("trusted-native list error") != std::string::npos);
             }
-            // (b) `lcn-qt-view-host` MUST ignore trusted-native.list completely and reach Qt startup!
+            // (b) `lcn-qt-view-host` MUST ignore trusted-native.list completely, honor beside-program
+            //     `embedder-name.txt` (`G1153`, `W0A-R2`), and reach Qt startup cleanly!
+            {
+                std::ofstream os(binDir / "embedder-name.txt", std::ios::binary | std::ios::trunc);
+                os << "Custom Shell\n";
+            }
             {
                 const auto r = runHostProcess(copiedViewHost.string(), {parentFlag, "-qmljsdebugger=port:18998,block"},
                     true, 15, 2000, "Ignoring \"-qmljsdebugger=");

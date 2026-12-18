@@ -4,6 +4,7 @@
 
 #include <logos/sdk/cbor.hpp>
 #include <logos/sdk/expected.hpp>
+#include <logos/sdk/gen/logos_common.hpp>
 #include <logos/sdk/schema.hpp>
 
 #include <algorithm>
@@ -513,6 +514,21 @@ public:
             return unexpected(std::string("lcnbd: unsupported format version (expected 1)"));
         }
 
+        // [W0A-R1] When `context.common_root` is present, verify it matches the pinned common
+        // schema document (`logos::sdk::gen::doc_logos::document.root`) fail-closed.
+        if (const auto* ctxV = root.find("context"); ctxV != nullptr) {
+            if (!ctxV->is(cbor::Kind::Map)) {
+                return unexpected(std::string("lcnbd: context is not a CBOR map"));
+            }
+            if (const auto* cr = ctxV->find("common_root"); cr != nullptr) {
+                const auto& expectedRoot = ::logos::sdk::gen::doc_logos::document.root;
+                if (!cr->is(cbor::Kind::Bytes) || cr->data().size() != expectedRoot.size()
+                    || !std::equal(cr->data().begin(), cr->data().end(), expectedRoot.begin())) {
+                    return unexpected(std::string("lcnbd: context.common_root does not match pinned common schema"));
+                }
+            }
+        }
+
         auto desc = std::make_shared<ContractDescription>();
         if (const auto* binding = root.find("binding"); binding && binding->is(cbor::Kind::Map)) {
             if (const auto* mod = binding->find("module"); mod && mod->is(cbor::Kind::Text)) {
@@ -583,35 +599,41 @@ public:
             for (const auto& ref : allRefs[di]) {
                 if (!ref.imported) {
                     const std::uint32_t targetIdx = schema::find_decl(rdoc.doc, ref.target);
-                    if (targetIdx == schema::kNone) {
+                    if (targetIdx == schema::kNone || rdoc.doc.decls[targetIdx].body == schema::kNone) {
                         return unexpected("lcnbd: unresolved local-reference " + ref.target);
                     }
                     rdoc.nodes[ref.nodeIdx].child = targetIdx;
-                } else if (!ref.common) {
-                    if (ref.docIdx >= desc->docs.size()) {
-                        return unexpected(std::string("lcnbd: imported-reference document index out of range"));
+                } else {
+                    const schema::Document* targetDoc = nullptr;
+                    if (!ref.common) {
+                        if (ref.docIdx >= desc->docs.size()) {
+                            return unexpected(std::string("lcnbd: imported-reference document index out of range"));
+                        }
+                        targetDoc = &desc->docs[ref.docIdx]->doc;
+                    } else {
+                        // [W0A-R1] Resolve `"common"` imported references against the pinned
+                        // `logos` common schema document (`logos::sdk::gen::doc_logos::document`).
+                        targetDoc = &::logos::sdk::gen::doc_logos::document;
                     }
-                    const auto& targetDoc = *desc->docs[ref.docIdx];
-                    const std::uint32_t targetIdx = schema::find_decl(targetDoc.doc, ref.target);
-                    if (targetIdx == schema::kNone) {
-                        return unexpected("lcnbd: unresolved imported-reference " + ref.target);
+                    const std::uint32_t targetIdx = schema::find_decl(*targetDoc, ref.target);
+                    if (targetIdx == schema::kNone || targetDoc->decls[targetIdx].body == schema::kNone) {
+                        return unexpected(std::string(ref.common ? "lcnbd: unresolved common imported-reference "
+                                                                 : "lcnbd: unresolved imported-reference ")
+                            + ref.target);
                     }
                     std::uint32_t slot = schema::kNone;
                     for (std::uint32_t s = 0; s < rdoc.imports.size(); ++s) {
-                        if (rdoc.imports[s] == &targetDoc.doc) {
+                        if (rdoc.imports[s] == targetDoc) {
                             slot = s;
                             break;
                         }
                     }
                     if (slot == schema::kNone) {
                         slot = static_cast<std::uint32_t>(rdoc.imports.size());
-                        rdoc.imports.push_back(&targetDoc.doc);
+                        rdoc.imports.push_back(targetDoc);
                     }
                     rdoc.nodes[ref.nodeIdx].child = slot;
                     rdoc.nodes[ref.nodeIdx].target = targetIdx;
-                } else {
-                    rdoc.nodes[ref.nodeIdx].kind = schema::NodeKind::Primitive;
-                    rdoc.nodes[ref.nodeIdx].scalar = schema::Scalar::Tstr;
                 }
             }
             rdoc.bindSpans();

@@ -295,7 +295,6 @@ int runHostMain(int argc, char** argv)
 #else
         "lcn-qt-view-host";
 #endif
-    bool embedderNameFromCli = false;
     std::vector<char*> memberArgv;
     std::vector<char*> qtArgv;
     if (argc > 0 && argv != nullptr && argv[0] != nullptr) {
@@ -310,14 +309,6 @@ int runHostMain(int argc, char** argv)
     for (int i = 1; i < argc && argv != nullptr; ++i) {
         if (argv[i] == nullptr) continue;
         const std::string_view arg(argv[i]);
-        if (startsWith(arg, "--embedder-name=")) {
-            const std::string_view val = arg.substr(std::strlen("--embedder-name="));
-            if (!val.empty() && val.size() <= 128u) {
-                embedderName = std::string(val);
-                embedderNameFromCli = true;
-            }
-            continue;
-        }
         if (startsWith(arg, "-qmljsdebugger=")) {
             qtArgv.push_back(argv[i]);
             continue;
@@ -381,10 +372,10 @@ int runHostMain(int argc, char** argv)
         "";
 #endif
     const ResolvedHostPaths hostPaths = resolveHostPaths(selfPath, fallbackQmlDir, fallbackPluginsDir);
-    if (!embedderNameFromCli) {
-        if (auto besideName = resolveBesideEmbedderName(selfPath); besideName.has_value()) {
-            embedderName = std::move(*besideName);
-        }
+    // [G1153, B1 §0.3 #2, W0A-R2] Custom embedder display names come strictly from beside-program
+    // `embedder-name.txt` / macOS `Contents/Info.plist`, never from `argv` or environment.
+    if (auto besideName = resolveBesideEmbedderName(selfPath); besideName.has_value()) {
+        embedderName = std::move(*besideName);
     }
 
     hostState.adapterHandle = ::dlopen(hostPaths.adapterPath.c_str(), RTLD_NOW | RTLD_LOCAL);

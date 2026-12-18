@@ -56,7 +56,7 @@ For each view, before its engine loads anything:
 3. `refusedModulesInProcess()`: load nothing unless it is empty.
 4. `allowWindow()` for the host's own window, and `refuseDrops()` on the surface.
 
-For each trusted dialog (a password prompt, a confirmation), `lcn::qt::trustDialog()` once.
+For each trusted dialog (a password prompt, a confirmation), `lcn::qt::trustDialog()` once. Custom non-`QLineEdit` undo-free secret `QWidget` inputs inside a trusted dialog may set `widget->setProperty(lcn::qt::kSecretFieldProperty, true)` (`"lcnSecretField"`) to receive the same `G1166` caret, focus, and input-method protection (`G1217`, `B1-C2`).
 
 ## Known limits
 

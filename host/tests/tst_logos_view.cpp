@@ -68,6 +68,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -652,6 +653,18 @@ struct MockRuntimeControl {
         }
         if (method == "download_cancel") {
             return cbor::encode(cborMap({}));
+        }
+        if (method == "get_commitment") {
+            Bytes sr(32u, 0xCCu);
+            return cbor::encode(cborMap({
+                {"commitment",
+                    cborMap({
+                        {"commitment_model", cbor::Value::text("logos.commitment-model.2026-10")},
+                        {"hash_profile", cbor::Value::text("logos.hash-profile.2026-08.choice-index")},
+                        {"hash_suite", cbor::Value::text("logos.hash-suite.blake3-256")},
+                        {"schema_root", cbor::Value::bytes(sr)},
+                    })},
+            }));
         }
         return cbor::encode(cborMap({}));
     }
@@ -1568,6 +1581,19 @@ int main(int argc, char** argv)
             svc->readFile(999u, 0u, 16u, [&](lcn::qt_host::view::FileReadResult r) { readErr = r.errorCode; });
             CHECK(readErr == "BAD_FILE");
 
+            // [W0A-R3] `off_t` overflow / out-of-range read offset fails closed before `::pread`.
+            {
+                std::vector<std::uint8_t> buf;
+                std::string offErr;
+                CHECK(!formA.readPickedFileExact(1u, std::numeric_limits<quint64>::max(), 16u, buf, offErr));
+                CHECK(offErr == "read offset out of range");
+
+                offErr.clear();
+                const auto nearMax = static_cast<quint64>(std::numeric_limits<off_t>::max()) - 4u;
+                CHECK(!formA.readPickedFileExact(1u, nearMax, 16u, buf, offErr));
+                CHECK(offErr == "read offset out of range");
+            }
+
             std::string writeErr;
             const std::array<std::uint8_t, 4> bytes = {1, 2, 3, 4};
             svc->writeFile(
@@ -1675,6 +1701,148 @@ int main(int argc, char** argv)
         }
 
         if (ctx) lcn::qt_host::qmlAdapterDestroyImpl(ctx, "design_system_view");
+        lcn::qt_host::resetQmlAdapterHostForTesting();
+    }
+
+    // ========================================================================
+    // Test 6 (`W0A-R1`): `"common"` imported schema references resolve against
+    //         `logos::sdk::gen::doc_logos::document` (real Map/Choice/Bstr, NOT
+    //         `Scalar::Tstr`), validate `context.common_root` fail-closed, and
+    //         reject unknown or method-only (`logos.schema`) common targets.
+    // ========================================================================
+    {
+        auto buildCommonRefLcnbd = [&](const Bytes& commonRootBytes, const std::string& targetName) -> Bytes {
+            std::array<std::uint8_t, 32> primaryRoot{};
+            primaryRoot.fill(0x33);
+            Bytes rootVec(primaryRoot.begin(), primaryRoot.end());
+            cbor::Value commonRef = cborMap({
+                {"node", cbor::Value::text("imported-reference")},
+                {"document", cbor::Value::text("common")},
+                {"target", cbor::Value::text(targetName)},
+            });
+            std::vector<cbor::Value> decls = {
+                declEntry("empty", mapNode({})),
+                declEntry("commit_resp", mapNode({mapFieldNode("commitment", false, std::move(commonRef))})),
+            };
+            std::vector<cbor::Value> methods = {
+                methodEntry("get_commitment", "empty", "commit_resp"),
+            };
+            cbor::Value doc = cborMap({
+                {"namespace", cbor::Value::text("demo.backend")},
+                {"role", cbor::Value::text("contract")},
+                {"place", cbor::Value::text("primary")},
+                {"module_name", cbor::Value::text("demo_backend")},
+                {"root", cbor::Value::bytes(rootVec)},
+                {"declarations", cbor::Value::array(std::move(decls))},
+            });
+            return cbor::encode(cborMap({
+                {"format", cbor::Value::text("logos-binding-description")},
+                {"version", cbor::Value::uint(1u)},
+                {"context", cborMap({{"common_root", cbor::Value::bytes(commonRootBytes)}})},
+                {"binding", cborMap({{"module", cbor::Value::text("demo_backend")}})},
+                {"documents", cborArr({std::move(doc)})},
+                {"surface", cborMap({{"methods", cbor::Value::array(std::move(methods))}, {"events", cborArr({})}})},
+            }));
+        };
+
+        const auto& pinnedRoot = ::logos::sdk::gen::doc_logos::document.root;
+        const Bytes goodCommonRoot(pinnedRoot.begin(), pinnedRoot.end());
+
+        // (a) Mismatched `context.common_root` fails closed.
+        {
+            Bytes badRoot = goodCommonRoot;
+            badRoot[0] ^= 0xFFu;
+            const Bytes badLcnbd = buildCommonRefLcnbd(badRoot, "logos.schema_commitment");
+            const auto parsed = lcn::qt_host::view::ContractDescription::parseLcnbd(badLcnbd);
+            CHECK(!parsed.has_value());
+        }
+
+        // (b) Unknown common target fails closed.
+        {
+            const Bytes badLcnbd = buildCommonRefLcnbd(goodCommonRoot, "logos.no_such_type");
+            const auto parsed = lcn::qt_host::view::ContractDescription::parseLcnbd(badLcnbd);
+            CHECK(!parsed.has_value());
+        }
+
+        // (c) Method-only common target (`logos.schema`, `body == kNone`) fails closed.
+        {
+            const Bytes badLcnbd = buildCommonRefLcnbd(goodCommonRoot, "logos.schema");
+            const auto parsed = lcn::qt_host::view::ContractDescription::parseLcnbd(badLcnbd);
+            CHECK(!parsed.has_value());
+        }
+
+        // (d) Valid `"common"` reference (`logos.schema_commitment`) resolves to real `Map` in
+        //     `doc_logos::document` and round-trips through `ViewBackend` + `Codec` into QML!
+        const Bytes validLcnbd = buildCommonRefLcnbd(goodCommonRoot, "logos.schema_commitment");
+        {
+            const auto parsed = lcn::qt_host::view::ContractDescription::parseLcnbd(validLcnbd);
+            CHECK(parsed.has_value());
+            if (parsed.has_value()) {
+                CHECK((*parsed)->methods.size() == 1u);
+                const auto respAt = lcn::qt_host::view::ContractDescription::deref((*parsed)->methods[0].responseSchema);
+                CHECK(respAt.doc != nullptr);
+                const auto* field = lcn::qt_host::view::mapField(respAt, "commitment");
+                CHECK(field != nullptr);
+                if (field) {
+                    const auto resolved = lcn::qt_host::view::ContractDescription::deref({respAt.doc, field->node});
+                    CHECK(resolved.doc == &::logos::sdk::gen::doc_logos::document);
+                    CHECK(lcn::qt_host::view::isKind(resolved, ::logos::sdk::schema::NodeKind::Map));
+                }
+            }
+        }
+
+        const fs::path commonDir = root / "common_ref_view";
+        writeBytes(commonDir / "view.cbor", encodeViewCbor("Main.qml", "CommonRefView"));
+        writeBytes(commonDir / "backend.lcnbd", validLcnbd);
+        writeBytes(commonDir / "backend.schema.cbor", cbor::encode(cborMap({{"schema", cbor::Value::uint(1u)}})));
+        writeText(commonDir / "Main.qml",
+            "import QtQuick\n"
+            "import Logos.View 1.0\n"
+            "Item {\n"
+            "    property bool ready: Backend.ready\n"
+            "    property string model: ''\n"
+            "    property string suite: ''\n"
+            "    property string rootHex: ''\n"
+            "    property string errCode: ''\n"
+            "    function fetch() {\n"
+            "        Backend.getCommitment().then(function(r) {\n"
+            "            model = r.commitment.commitmentModel;\n"
+            "            suite = r.commitment.hashSuite;\n"
+            "            rootHex = r.commitment.schemaRoot;\n"
+            "        }, function(e) {\n"
+            "            errCode = e.code;\n"
+            "        });\n"
+            "    }\n"
+            "}\n");
+
+        MockRuntimeControl mockRc;
+        mockRc.delayOpenRoute = false;
+        auto rcBind = mockRc.binding();
+
+        MountState ms;
+        lcn::qt_host::resetQmlAdapterHostForTesting();
+        lcn::qt_host::setQmlAdapterHostAlive(true);
+        CHECK(lcn::qt_host::registerAdapterSurfaceHooks(onTestMount, onTestWithdraw, &ms) == 0);
+
+        const Bytes cfg = encodeConfig(commonDir.string());
+        const logos_module_init_input_t in = makeInitInput(cfg, &rcBind);
+        logos_module_context_t* ctx = nullptr;
+        const logos_result_t initRes = lcn::qt_host::qmlAdapterInitImpl(&in, &ctx, "common_ref_view");
+        CHECK(initRes.code == LOGOS_OK);
+        CHECK(ctx != nullptr && ms.rootItem != nullptr);
+        if (ctx && ms.rootItem) {
+            CHECK(waitUntil([&]() { return ms.rootItem->property("ready").toBool(); }));
+            QMetaObject::invokeMethod(ms.rootItem, "fetch");
+            CHECK(waitUntil([&]() {
+                return !ms.rootItem->property("model").toString().isEmpty()
+                    || !ms.rootItem->property("errCode").toString().isEmpty();
+            }));
+            CHECK(ms.rootItem->property("errCode").toString().isEmpty());
+            CHECK(ms.rootItem->property("model").toString() == QStringLiteral("logos.commitment-model.2026-10"));
+            CHECK(ms.rootItem->property("suite").toString() == QStringLiteral("logos.hash-suite.blake3-256"));
+            CHECK(ms.rootItem->property("rootHex").toString() == QString(64, QLatin1Char('c')));
+            lcn::qt_host::qmlAdapterDestroyImpl(ctx, "common_ref_view");
+        }
         lcn::qt_host::resetQmlAdapterHostForTesting();
     }
 
