@@ -144,23 +144,6 @@
         "type": "github"
       }
     },
-    "logos-view-module-runtime": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1797437379,
-        "narHash": "sha256-4ri1R+2dG7Ja4b41vF5Wz/erpbypUQVjV7In4OQp3LY=",
-        "owner": "logos-co",
-        "repo": "logos-view-module-runtime",
-        "rev": "4db03cdabb584faa8730282c826909ba38f0fb30",
-        "type": "github"
-      },
-      "original": {
-        "owner": "logos-co",
-        "repo": "logos-view-module-runtime",
-        "rev": "4db03cdabb584faa8730282c826909ba38f0fb30",
-        "type": "github"
-      }
-    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1783375776,
@@ -277,7 +260,6 @@
       "inputs": {
         "logos-core-nim": "logos-core-nim",
         "logos-sdk-common": "logos-sdk-common_2",
-        "logos-view-module-runtime": "logos-view-module-runtime",
         "nixpkgs": "nixpkgs_4"
       }
     }

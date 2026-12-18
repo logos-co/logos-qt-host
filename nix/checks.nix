@@ -114,11 +114,20 @@ in
   # `logos-sdk-common`'s recomputation from `schema/qt_view_config.cddl` (never hand-typed).
   qt-host-config-roots = pkgs.runCommand "lcn-qt-host-config-roots" { } ''
     ${namesRef}/bin/config_roots_ref ${src}/schema/qt_view_config.cddl qt_view.config >want.txt
+    wantModel=$(sed -n 's/^commitment_model=//p' want.txt)
+    wantProfile=$(sed -n 's/^hash_profile=//p' want.txt)
+    wantSuite=$(sed -n 's/^hash_suite=//p' want.txt)
     wantSchema=$(sed -n 's/^schema_root=//p' want.txt)
     wantSubtree=$(sed -n 's/^schema_subtree_root=//p' want.txt)
+    [ -n "$wantModel" ] || { echo "missing commitment_model"; exit 1; }
+    [ -n "$wantProfile" ] || { echo "missing hash_profile"; exit 1; }
+    [ -n "$wantSuite" ] || { echo "missing hash_suite"; exit 1; }
     [ ''${#wantSchema} -eq 64 ] || { echo "bad schema_root hex: $wantSchema"; exit 1; }
     [ ''${#wantSubtree} -eq 64 ] || { echo "bad schema_subtree_root hex: $wantSubtree"; exit 1; }
     hdr=${src}/host/src/QtViewConfigRoots.hpp
+    grep -Fq "\"$wantModel\"" "$hdr" || { echo "commitment_model mismatch in QtViewConfigRoots.hpp (want $wantModel)"; exit 1; }
+    grep -Fq "\"$wantProfile\"" "$hdr" || { echo "hash_profile mismatch in QtViewConfigRoots.hpp (want $wantProfile)"; exit 1; }
+    grep -Fq "\"$wantSuite\"" "$hdr" || { echo "hash_suite mismatch in QtViewConfigRoots.hpp (want $wantSuite)"; exit 1; }
     grep -Fq "\"$wantSchema\"" "$hdr" || { echo "schema_root mismatch in QtViewConfigRoots.hpp (want $wantSchema)"; exit 1; }
     grep -Fq "\"$wantSubtree\"" "$hdr" || { echo "schema_subtree_root mismatch in QtViewConfigRoots.hpp (want $wantSubtree)"; exit 1; }
     # Verify the 32-byte C++ arrays match the hex strings byte-for-byte too.
@@ -126,7 +135,7 @@ in
     gotSubtree=$(awk '/kQtViewConfigSubtreeRoot =/,/};/' "$hdr" | grep -oE '0x[0-9a-f]{2}' | sed 's/0x//' | tr -d '\n')
     [ "$gotSchema" = "$wantSchema" ] || { echo "kQtViewConfigSchemaRoot bytes ($gotSchema) != $wantSchema"; exit 1; }
     [ "$gotSubtree" = "$wantSubtree" ] || { echo "kQtViewConfigSubtreeRoot bytes ($gotSubtree) != $wantSubtree"; exit 1; }
-    echo "qt-host-config-roots: schema_root=$wantSchema schema_subtree_root=$wantSubtree match schema/qt_view_config.cddl" | tee $out
+    echo "qt-host-config-roots: model=$wantModel profile=$wantProfile suite=$wantSuite schema_root=$wantSchema schema_subtree_root=$wantSubtree match schema/qt_view_config.cddl" | tee $out
   '';
 
   # The emitter against tests/vectors/format1.txt and every released file; b3sum on each stub.
@@ -331,8 +340,8 @@ in
   # And the guard's C++ (guard/include, guard/src) as guard/.clang-format has it.
   format = pkgs.runCommand "lcn-qt-host-format" { nativeBuildInputs = [ pkgs.clang-tools ]; } ''
     cd ${src}
-    { find . -path ./guard -prune -o -path ./host/src -prune -o -path ./embed -prune -o \( -name '*.c' -o -name '*.h' \) -print
-      find guard/include guard/src host/src embed/include embed/src \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print; } | sort >$TMPDIR/files
+    { find . -path ./guard -prune -o -path ./host/src -prune -o -path ./embed -prune -o -path ./view-kit -prune -o -path ./view-kit-qml -prune -o \( -name '*.c' -o -name '*.h' \) -print
+      find guard/include guard/src host/src embed/include embed/src view-kit/include view-kit/src view-kit/cli view-kit-qml/include view-kit-qml/src \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print; } | sort >$TMPDIR/files
     clang-format --dry-run -Werror $(cat $TMPDIR/files)
     echo "format: $(wc -l <$TMPDIR/files) files as clang-format writes them" | tee $out
   '';

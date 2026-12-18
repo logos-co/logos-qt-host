@@ -13,14 +13,6 @@
     # (nix/host-pkgs.nix): this repository's own, the stable release-26.11 (Qt 6.12.1), its revision in
     # flake.lock. logos-sdk-common keeps its own nixpkgs for what it builds (the name test's reference).
     nixpkgs.url = "github:NixOS/nixpkgs/release-26.11";
-    # [G1160] TEMPORARY: the one list of QML modules a view may load,
-    # qt-sdk/include/logos/qt/view/qml_imports.hpp, which logos-qml-check reads too. Source only. A
-    # consumer that has its own logos-view-module-runtime input makes this one follow it, so the guard
-    # and logos-qml-check read one revision. Ends when the view kit moves into this repository.
-    logos-view-module-runtime = {
-      url = "github:logos-co/logos-view-module-runtime/4db03cdabb584faa8730282c826909ba38f0fb30";
-      flake = false;
-    };
   };
 
   outputs =
@@ -29,7 +21,6 @@
       nixpkgs,
       logos-sdk-common,
       logos-core-nim,
-      logos-view-module-runtime,
     }:
     let
       inherit (nixpkgs) lib;
@@ -59,6 +50,8 @@
           ./guard
           ./host
           ./embed
+          ./view-kit
+          ./view-kit-qml
           ./schema
         ];
       };
@@ -73,7 +66,12 @@
           };
           g = import ./nix/guard.nix {
             inherit hostPkgs src version;
-            qmlImportsDir = "${logos-view-module-runtime}/qt-sdk/include";
+          };
+          vk = import ./nix/view-kit.nix {
+            inherit hostPkgs src version;
+            stubcheckPkg = p.release;
+            guardPkg = g.guard;
+            lcnPkg = logos-core-nim.packages.${system}.lcn-pkg;
           };
           lcnMemberPkg = logos-core-nim.lib.mkLcnMember {
             pkgs = hostPkgs.extend logos-sdk-common.overlays.default;
@@ -83,6 +81,7 @@
             commonSrc = logos-sdk-common;
             stubcheckPkg = p.release;
             guardPkg = g.guard;
+            viewKitQmlPkg = vk.viewKitQml;
           };
           namesRef = import ./nix/names-ref.nix {
             common = logos-sdk-common;
@@ -98,11 +97,19 @@
             // {
               guard-tests = g.guardTests;
               guard-consumer = g.consumer;
+              view-kit = vk.viewKitTests;
+              view-kit-no-qt = vk.viewKitNoQtCheck;
+              view-kit-qml = vk.viewKitQmlTests;
+              view-kit-qml-no-widgets = vk.viewKitQmlNoWidgetsCheck;
+              view-kit-lcn-pkg-e2e = vk.viewKitLcnPkgE2E;
               qt-host = qh.qtHostTests;
               qt-host-no-widgets = qh.noWidgetsCheck;
             }
             // lib.optionalAttrs (g.guardSanitized != null) { guard-sanitizers = g.guardSanitized; }
             // lib.optionalAttrs (g.guardTidy != null) { guard-tidy = g.guardTidy; }
+            // lib.optionalAttrs (vk.viewKitSanitized != null) { view-kit-asan = vk.viewKitSanitized; }
+            // lib.optionalAttrs (vk.viewKitTidy != null) { view-kit-tidy = vk.viewKitTidy; }
+            // lib.optionalAttrs (vk.viewKitQmlSanitized != null) { view-kit-qml-asan = vk.viewKitQmlSanitized; }
             // lib.optionalAttrs (qh.qtHostSanitized != null) { qt-host-asan = qh.qtHostSanitized; }
             // lib.optionalAttrs (qh.qtHostTidy != null) { qt-host-tidy = qh.qtHostTidy; }
             // lib.optionalAttrs (qh.qtEmbedTests != null) { qt-embed = qh.qtEmbedTests; }
@@ -113,13 +120,19 @@
             // lib.optionalAttrs (qh.qtEmbedTidy != null) { qt-embed-tidy = qh.qtEmbedTidy; };
         in
         {
-          inherit hostPkgs p g qh checks;
+          inherit hostPkgs p g vk qh checks;
         };
       bySystem = forAllSystems perSystem;
     in
     {
       # [G1142] The Qt host's nixpkgs, for Basecamp and the port: they take Qt only from here.
-      lib.hostPkgsFor = hostPkgsFor;
+      lib = {
+        inherit hostPkgsFor;
+        # [G1213] Qt-free view checking and packaging helpers, parameterized by system.
+        checkQmlDirFor = system: bySystem.${system}.vk.checkQmlDir;
+        mkViewModuleFor = system: bySystem.${system}.vk.mkViewModule;
+        mkViewPackageFor = system: bySystem.${system}.vk.mkViewPackage;
+      };
       legacyPackages = forAllSystems (system: {
         inherit (bySystem.${system}) hostPkgs;
       });
@@ -138,6 +151,12 @@
           # The guard library (G1159), and the same with its tests run.
           lcn-qt-guard = s.g.guard;
           lcn-qt-guard-tests = s.g.guardTests;
+          # Qt-free view kit (`logos-qml-check`, `lcn-view-kit`, shared headers & schema) [G1210-G1213].
+          lcn-view-kit = s.vk.viewKit;
+          lcn-view-kit-tests = s.vk.viewKitTests;
+          # QtQuick-only `Logos.ViewKit` QML library (zero Qt Widgets) [G1214].
+          lcn-view-kit-qml = s.vk.viewKitQml;
+          lcn-view-kit-qml-tests = s.vk.viewKitQmlTests;
           # The Qt host programs and pure-C adapter shim (Q2, G1180-G1188). Kept separate from
           # `default` so headless consumers (logosd, D1) never pull Qt6 [Q2-C7].
           qt-host = s.qh.qtHost;

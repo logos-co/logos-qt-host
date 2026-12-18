@@ -21,6 +21,8 @@ The repository's name is provisional (RELEASING.md lists where it appears).
 | `guard/` | `liblcn_qt_guard` (`LcnQt::guard`, static): the QML sandbox, the window guard, a view's log and console, the QML resource checks; `LcnQt::guard_widgets`: the trusted-dialog helper and its activation guard (Qt Widgets); `LcnQt::guard_headers` for a module that only refuses Qt's path-handing modules on its own engines | `guard/README.md`, `docs/PRESENTATION-PROFILE.md` §7 |
 | `host/` | single-image Qt host programs (`bin/lcn-qt-view-host` with `QGuiApplication` + `LcnQt::guard` only, zero Qt Widgets, plus Linux Form A `WaylandViewSurface` + `FormAViewHost`; `bin/lcn-qt-host` with `QApplication` + `LcnQt::guard_widgets`), pure-C zero-Qt forwarding shim `libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}`, strict RFC 8949 deterministic CBOR decoder (`CborMin`), Form A control channel wire codec (`ChannelWire`), `O_NOFOLLOW` view-file validator (`ViewFiles`), and `QmlAdapter` | `docs/PRESENTATION-PROFILE.md` §2–§6, `docs/FORM-A-CHANNEL.md`, `docs/DECISIONS.md` G1180–G1187 |
 | `embed/` | (Linux) `LcnQt::embed` static library (linking `LcnQt::guard_headers` only): socketless `FormACompositor` (6-global allowlist, first-toplevel-only, `wl_shm_buffer_begin_access` `SIGBUS` guard, trusted-dialog keyboard focus revocation), `FormAChannelHost` (`qt-host.presentation.1` + 2 s heartbeat), and `FormAFileService` (§8 `O_NOFOLLOW` pick & `dirFd`-anchored atomic pipe save) | `docs/PRESENTATION-PROFILE.md` §4, §7–§9, `docs/FORM-A-CHANNEL.md`, `docs/DECISIONS.md` G1185–G1189 |
+| `view-kit/` | Qt-free view kit (`bin/logos-qml-check`, `bin/lcn-view-kit`, `lcn_view_kit_core`): canonical `<lcn/qt/qml_imports.hpp>` (retiring `G1160`), unified build-time QML/resource/`view.cbor` checker, deterministic stub & `manifest.edn` packager, multi-module `merge-manifest`, and Qt-free flake `lib` helpers | `docs/VIEW-KIT.md`, `docs/PRESENTATION-PROFILE.md` §2, §7.4, `docs/DECISIONS.md` G1210–G1216 |
+| `view-kit-qml/` | QtQuick-only `LcnQt::view_kit_qml` (`Logos.ViewKit` at `qrc:/qt/qml/Logos/ViewKit/`, zero Qt Widgets): `ViewTextContextMenu` (`Popup.Item`) and drop-in text controls (`ViewTextField`, `ViewTextArea`, `ViewSpinBox`, `ViewDoubleSpinBox`, `ViewComboBox`, `ViewSearchField`) | `docs/VIEW-KIT.md`, `docs/DECISIONS.md` G1214 |
 | `nix/host-pkgs.nix` | `hostPkgs`: the one nixpkgs for everything in the Qt host's process, Windows cross set included | `docs/DECISIONS.md` G1142 |
 | `tests/` | units, the name test against logos-sdk-common, the vectors, loader tests on every platform, W1 for Windows | `docs/STUB-FORMAT.md` §7 |
 
@@ -41,6 +43,8 @@ nix build .#qt-host            # single-image lcn-qt-view-host, lcn-qt-host, and
 nix build .#qt-host-tests      # the same with Q2/Q3 unit & E2E tests run
 nix build .#lcn-qt-embed       # (Linux) LcnQt::embed Form A compositor, channel host, and §8 file service
 nix build .#lcn-qt-embed-tests # (Linux) the same with Form A unit, compositor, and two-process E2E tests run
+nix build .#lcn-view-kit       # Qt-free view kit: logos-qml-check, lcn-view-kit, schema & canonical qml_imports.hpp
+nix build .#lcn-view-kit-qml   # QtQuick-only Logos.ViewKit QML library (zero Qt Widgets)
 ```
 
 **Qt and the libraries of the Qt host's process** come only from `hostPkgs`:

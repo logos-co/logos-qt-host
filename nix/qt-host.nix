@@ -11,6 +11,7 @@
   commonSrc,
   stubcheckPkg,
   guardPkg,
+  viewKitQmlPkg,
   lcnMemberPkg,
 }:
 let
@@ -50,6 +51,7 @@ let
       ] ++ linuxWaylandNative;
       buildInputs = [
         guardPkg
+        viewKitQmlPkg
         stubcheckPkg
         lcnMemberPkg
         qt6.qtbase
@@ -61,6 +63,7 @@ let
         "-DLCN_MEMBER_DIR=${lcnMemberPkg}"
         "-DLCN_STUBCHECK_DIR=${stubcheckPkg}"
         "-DLCN_GUARD_DIR=${guardPkg}"
+        "-DLCN_VIEW_KIT_QML_DIR=${viewKitQmlPkg}"
         "-DLCN_QT_QML_DIR=${qtQmlDir}"
         "-DLCN_QT_PLUGINS_DIR=${qtPluginsDir}"
         "-DLCN_BUILD_TESTS=${if tests then "ON" else "OFF"}"
@@ -110,6 +113,7 @@ let
       ];
       buildInputs = [
         guardPkg
+        viewKitQmlPkg
         qt6.qtbase
         qt6.qtdeclarative
         qt6.qtwayland
@@ -120,6 +124,7 @@ let
       cmakeFlags = [
         "-DLCN_QT_VERSION=${qt6.qtbase.version}"
         "-DLCN_GUARD_DIR=${guardPkg}"
+        "-DLCN_VIEW_KIT_QML_DIR=${viewKitQmlPkg}"
         "-DLCN_WAYLAND_PROTOCOLS_DIR=${hostPkgs.wayland-protocols}/share/wayland-protocols"
         "-DLCN_BUILD_TESTS=${if tests then "ON" else "OFF"}"
       ];
@@ -277,6 +282,7 @@ in
         ] ++ linuxWaylandNative;
         buildInputs = [
           guardPkg
+          viewKitQmlPkg
           stubcheckPkg
           lcnMemberPkg
           qt6.qtbase
@@ -289,6 +295,7 @@ in
           "-DLCN_MEMBER_DIR=${lcnMemberPkg}"
           "-DLCN_STUBCHECK_DIR=${stubcheckPkg}"
           "-DLCN_GUARD_DIR=${guardPkg}"
+          "-DLCN_VIEW_KIT_QML_DIR=${viewKitQmlPkg}"
           "-DLCN_QT_QML_DIR=${qtQmlDir}"
           "-DLCN_QT_PLUGINS_DIR=${qtPluginsDir}"
           "-DLCN_BUILD_TESTS=OFF"
@@ -320,6 +327,7 @@ in
         ];
         buildInputs = [
           guardPkg
+          viewKitQmlPkg
           qt6.qtbase
           qt6.qtdeclarative
           qt6.qtwayland
@@ -331,6 +339,7 @@ in
         cmakeFlags = [
           "-DLCN_QT_VERSION=${qt6.qtbase.version}"
           "-DLCN_GUARD_DIR=${guardPkg}"
+          "-DLCN_VIEW_KIT_QML_DIR=${viewKitQmlPkg}"
           "-DLCN_WAYLAND_PROTOCOLS_DIR=${hostPkgs.wayland-protocols}/share/wayland-protocols"
           "-DLCN_BUILD_TESTS=OFF"
           "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"

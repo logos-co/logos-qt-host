@@ -1,11 +1,10 @@
 # The guard library (guard/, G1159), built with hostPkgs' Qt, the only Qt it accepts: its CMake refuses
-# any other version, since it uses Qt's private API. `qmlImportsDir` is logos-view-module-runtime's
-# qt-sdk/include, the one list of QML modules a view may load (G1160).
+# any other version, since it uses Qt's private API. The canonical QML module list lives directly in
+# this repository's `include/lcn/qt/qml_imports.hpp` [G1210, retiring G1160].
 {
   hostPkgs,
   src,
   version,
-  qmlImportsDir,
 }:
 let
   qt6 = hostPkgs.qt6;
@@ -28,7 +27,6 @@ let
       ];
       cmakeFlags = [
         "-DLCN_QT_VERSION=${qt6.qtbase.version}"
-        "-DLCN_QML_IMPORTS_DIR=${qmlImportsDir}"
         "-DLCN_BUILD_TESTS=${if tests then "ON" else "OFF"}"
       ];
       # ASan and UBSan on the library and its tests (plan §6); Qt itself is not instrumented. Through
@@ -196,7 +194,6 @@ in
         dontWrapQtApps = true;
         cmakeFlags = [
           "-DLCN_QT_VERSION=${qt6.qtbase.version}"
-          "-DLCN_QML_IMPORTS_DIR=${qmlImportsDir}"
           "-DLCN_BUILD_TESTS=OFF"
           "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
         ];

@@ -332,13 +332,13 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 - **Status:** built and tested on the Mac, offscreen and on cocoa; on Linux (x86-64) offscreen, with ASan and UBSan,
   clang-tidy and the format check (`nix flake check`'s guard checks).
 
-### G1160: The list of QML modules comes from logos-view-module-runtime, a source-only input (temporary)
+### G1160: The list of QML modules comes from logos-view-module-runtime, a source-only input (temporary — superseded by G1210)
 - **Kind:** IMPL, temporary (planning's P1 yes) · **Specs:** none.
 - **Decision:** the flake takes logos-view-module-runtime as a source-only input (`flake = false`), for
   `qt-sdk/include/logos/qt/view/qml_imports.hpp`: the one list of QML modules a view may load, which
-  logos-qml-check reads too. Nothing of the runtime is built or linked. When the view kit moves here (phase 6),
+  logos-qml-check reads too. Nothing of the runtime is built or linked. When the view kit moves here (Q5),
   the list moves with it and the input goes.
-- **Status:** built.
+- **Status:** superseded by `G1210` (Q5 `view-kit`); temporary `logos-view-module-runtime` flake input removed.
 
 ### G1161: The embedder names itself; the library names no program
 - **Kind:** IMPL (q1 item 5 plan §9.10; Fable's plan review, the eleven strings) · **Specs:** none.
@@ -577,6 +577,53 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
   3. Revoking `logos-core-nim.display` via `update_permission_settings` triggered `rvStopExecution` (`G1134`), stopping `view_1` cleanly with graceful `withdraw` -> `withdraw_ack` (`withdrawn=forma_view:view_1`).
 - **Status:** verified (`x86_64-linux`).
 
+### G1210: Canonical `qml_imports.hpp` owned by `logos-qt-host` (retires `G1160`)
+- **Kind:** IMPL (Q5 `view-kit`, plan review `Q5-C5`) · **Specs:** `PRESENTATION-PROFILE.md` §3, §7.4.
+- **Decision:**
+  - `include/lcn/qt/qml_imports.hpp` (`namespace lcn::qt::qml_imports`, pure C++17, zero Qt) is the ONE canonical source of truth for allowed Qt QML modules, refused path-handing modules, shared `Logos.*` design-system modules, and reserved `Logos.*` host/runtime modules (`{"View", "ViewKit", "Testing"}`).
+  - `include/logos/qt/view/qml_imports.hpp` is shipped as a thin namespace-alias compatibility header (`namespace logos::qt::view::qml_imports = ::lcn::qt::qml_imports;`), while `guard/include/lcn/qt/{AllowedQtModules,SharedLogosModules}.h` include `<lcn/qt/qml_imports.hpp>` directly.
+  - The temporary `logos-view-module-runtime` flake input (`G1160`) is removed from `flake.nix` and `flake.lock`.
+- **Status:** built.
+
+### G1211: View module declaration, `lcn-view-kit` staging/packaging, and PM §4 / D1 integration
+- **Kind:** IMPL (Q5 `view-kit`, plan review `Q5-C1`) · **Specs:** `PM` §4, §7.1, §8; `CONFIGURATION` §2, §6; `PRESENTATION-PROFILE.md` §2.1–§2.3; `STUB-FORMAT.md` §1, §6.1.
+- **Decision:**
+  - `lcn-view-kit` (`view-kit/src/CborWriter.cpp`, `ViewPackager.cpp`) validates consumer-only view declarations (no `primary_contract`, `implements`, or `extends`), emits deterministic format-1 stubs via `liblcn_viewstub` (`lib/lib<mod>.view.{so,dylib,dll}` with `G73` platform mapping including `darwin-arm64` -> `darwin-aarch64`), isolates all view resources including deterministic `view.cbor` under `<module>/`, forbids `default_artifact` and `live_reconfiguration` on `qt_view.config`, and defaults `requested_permissions` to `logos-core-nim.display` (`{}`) and `logos-core-nim.host-ambient` (`{}`).
+  - Single-source-of-truth commitment identifiers (`"logos.commitment-model.2026-10"`, `"logos.hash-profile.2026-08.choice-index"`, `"logos.hash-suite.blake3-256"`) and roots live once in `host/src/QtViewConfigRoots.hpp` (verified against `logos-sdk-common` by `qt-host-config-roots`). `manifest.edn` emits 4-key `logos.schema_commitment` (no `schema_subtree_root`), while `config-decl` and `config-input` emit 5-key `logos.module_configuration.schema_commitment`.
+- **Status:** built; verified across all 4 desktop platforms with real `lcn-pkg` (`view-kit-lcn-pkg-e2e`).
+
+### G1212: Unified Qt-free build-time QML & resource checker (`logos-qml-check`)
+- **Kind:** IMPL (Q5 `view-kit`, plan review `Q5-C2`, `Q5-C3`) · **Specs:** `PRESENTATION-PROFILE.md` §2.2, §3, §7.4–§7.5.
+- **Decision:**
+  - `bin/logos-qml-check` absorbs both `logos-view-module-runtime`'s T1 source scanner (updating `Host` members with `density`/`densityChanged`) and `logos-module-builder`'s resource checks on top of shared `lcn::qt::resources::checkFolder` (`guard/src/ViewResources.cpp`) and `lcn::qt_host::validateViewResourceFolder` (`host/src/ViewFiles.cpp`).
+  - Hardens `[import-path]` and `[url]` against `qrc:`, leading `:/`, `\` anywhere, `..`, leading `/`, and external URL schemes; adds `[window]`, `[popup-type]`, `[net]`, `[open-url]`, `[dynamic-qml]` (including `.setData(` and `.loadUrl(`), `[filename]` (`isQt612UnregisterCrashName` with exact 3-char `.js` / 4-char `.qml`/`.mjs` suffix and Unicode uppercase parity, fixing `QmlSandbox.cpp`'s `chopped(4)` bug too), `[qmldir]` (matched via `isQmldir`, refusing reserved `QML`/`Qt*`/shared+reserved `Logos.<X>` declarations and symlinks even under `--no-resource-check`), and `[view-cbor]`.
+- **Status:** built; verified by `tst_qml_checker` and `tst_view_resources` parity tests.
+
+### G1213: Qt-free view-kit flake layering (`Q2-C7` preserved)
+- **Kind:** IMPL (Q5 `view-kit`) · **Specs:** none (`basecamp-refactor-plan.md` §1).
+- **Decision:**
+  - `packages.<sys>.default` stays pure C11 (`liblcn_viewstub`, `liblcn_stubcheck`, `lcn-viewstub`).
+  - `packages.<sys>.lcn-view-kit` (`bin/logos-qml-check`, `bin/lcn-view-kit`, `liblcn_view_kit_core.a`, `qt_view_config.cddl`, `qml_imports.hpp`) and flake `lib.{checkQmlDirFor,mkViewModuleFor,mkViewPackageFor}` are 100% Qt6-free (enforced by `checks.<sys>.view-kit-no-qt` over `exportReferencesGraph`).
+  - `packages.<sys>.lcn-view-kit-qml` (`LcnQt::view_kit_qml`) links `Qt6::{Core,Qml,Quick,QuickControls2}` ONLY with zero Qt Widgets (enforced by `view-kit-qml-no-widgets` and `qt-host-no-widgets`).
+- **Status:** built.
+
+### G1214: In-view `Popup.Item` text-control context menu (`Logos.ViewKit`) across Form A and Form B
+- **Kind:** IMPL (Q5 `view-kit`, `q1-item5-plan.md` §9.5, plan review `Q5-C4`, `Q5-C5`) · **Specs:** `PRESENTATION-PROFILE.md` §7.1–§7.3, §7.6.
+- **Decision:**
+  - `view-kit-qml/` embeds `qrc:/qt/qml/Logos/ViewKit/` via plain `.qrc` + `Q_INIT_RESOURCE(lcn_view_kit_qml)` (linked into both `lcn-qt-view-host` and `lcn-qt-host`, zero Qt Widgets), providing `ViewTextContextMenu` (`popupType: Popup.Item`, `property Item editor: null`, plain `MenuItem`s with zero `Action` shortcuts in `QShortcutMap`, password `echoMode` Cut/Copy disable, `readOnly` guards, and null-`editor` teardown safety) and drop-in controls `ViewTextField`, `ViewTextArea`, `ViewSpinBox`, `ViewDoubleSpinBox`, `ViewComboBox`, and `ViewSearchField`.
+  - On Linux Form A, `WaylandViewSurface::handlePointerButton` forwards `wl_pointer` `BTN_RIGHT` as `QMouseEvent(Qt::RightButton)` into the offscreen `QQuickWindow`, where Qt 6.12.1's `QQuickWindowPrivate::maybeSynthesizeContextMenuEvent` opens `ViewTextContextMenu` inside the `wl_shm` surface while preserving `G1167` refusal for unadapted plain Qt controls.
+- **Status:** built; verified in Form B (`tst_view_kit_qml`, editable & non-editable controls, offscreen + macOS Cocoa) and Linux Form A (`tst_form_a_e2e`).
+
+### G1215: Multi-module `merge-manifest` for backend + view `.lgx` packages
+- **Kind:** IMPL (Q5 `view-kit`, plan review `Q5-C5`) · **Specs:** `PM` §4, l.1114.
+- **Decision:** `lcn-view-kit merge-manifest` merges a backend `lcn-pkg pack --stage-only` stage (`manifest.cbor`) with a view `lcn-view-kit stage` (`view-stage.cbor`) into a combined `manifest.edn` + `variants/`, failing closed on mismatched `(variant id, platform)` sets, duplicate modules, duplicate artifact IDs/paths, symlinks, or any `module-binary` placed inside `<view_module>/`.
+- **Status:** built; verified by `tst_view_packager`.
+
+### G1216: Q5 verification & planted negative control evidence
+- **Kind:** evidence (Q5 `view-kit`) · **Specs:** `GEMINI.md` Rule 5.
+- **Decision:** Verified across Linux (`x86_64`) Nix flake checks (`view-kit`, `view-kit-no-qt`, `view-kit-asan`, `view-kit-tidy`, `view-kit-qml`, `view-kit-qml-no-widgets`, `view-kit-qml-asan`, `view-kit-lcn-pkg-e2e`, `qt-host`, `qt-host-no-widgets`, `qt-embed`, `guard-tests`, `qt-host-config-roots`, `format`), macOS (`aarch64-darwin`) offscreen + Cocoa runs, and all five planted negative controls (`NC-Q5-1`..`NC-Q5-5`).
+- **Status:** verified.
+
 ---
 
 | Row | Title | Kind | Section |
@@ -619,3 +666,10 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 | G1187 | single-image `LcnQt::embed` coupling via `lcn_trusted_qt_host_v1` (`register_channel_handler` & `register_trusted_dialog_observer`) | IMPL | host/embed |
 | G1188 | Form A §8 embedder-mediated file pick and `dirFd`-anchored atomic pipe save (`FormAFileService`) | IMPL | embed |
 | G1189 | Q3 live sandboxed `logos-core-nim` Runtime Form A integration evidence | evidence | embed |
+| G1210 | canonical `qml_imports.hpp` owned by `logos-qt-host` (retires `G1160`) | IMPL | view-kit |
+| G1211 | view module declaration, `lcn-view-kit` staging/packaging, and PM §4 / D1 integration | SPEC + IMPL | view-kit |
+| G1212 | unified Qt-free build-time QML & resource checker (`logos-qml-check`) | IMPL | view-kit |
+| G1213 | Qt-free view-kit flake layering (`Q2-C7` preserved) | IMPL | view-kit |
+| G1214 | in-view `Popup.Item` text-control context menu (`Logos.ViewKit`) across Form A and Form B | IMPL | view-kit-qml |
+| G1215 | multi-module `merge-manifest` for backend + view `.lgx` packages | IMPL | view-kit |
+| G1216 | Q5 verification & planted negative control evidence (`NC-Q5-1`..`NC-Q5-5`) | evidence | view-kit |

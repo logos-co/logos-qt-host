@@ -1,0 +1,48 @@
+# The Logos Qt View Kit
+
+The view kit builds, checks, and packages Logos Qt view modules for `qt-host.presentation.1` (`docs/PRESENTATION-PROFILE.md`), and provides in-view `Popup.Item` text controls (`Logos.ViewKit`) for Qt 6.12.1.
+
+## 1. Two Strictly Layered Outputs (`G1213`, `Q2-C7`)
+
+| Output | Contents | Qt Dependency |
+|---|---|---|
+| `packages.<sys>.lcn-view-kit` | `bin/logos-qml-check`, `bin/lcn-view-kit`, `lib/liblcn_view_kit_core.a`, `include/lcn/qt/qml_imports.hpp` (+ compat `include/logos/qt/view/qml_imports.hpp`), `share/lcn-view-kit/qt_view_config.cddl` | **None** (pure C++17 + C11; verified by `checks.<sys>.view-kit-no-qt`) |
+| `packages.<sys>.lcn-view-kit-qml` | `LcnQt::view_kit_qml` static library embedding `qrc:/qt/qml/Logos/ViewKit/` | Qt 6.12.1 `Core`, `Qml`, `Quick`, `QuickControls2` ONLY (**zero Qt Widgets**; verified by `checks.<sys>.view-kit-qml-no-widgets`) |
+
+Headless consumers (`packages.<sys>.default` and `packages.<sys>.lcn-view-kit`) never pull Qt6.
+
+## 2. Single Source of Truth for Allowed QML Imports (`G1210`)
+
+`include/lcn/qt/qml_imports.hpp` (with compatibility alias `include/logos/qt/view/qml_imports.hpp`) is the ONE canonical list read by both run-time `LcnQt::guard` (`AllowedQtModules.h`, `SharedLogosModules.h`) and build-time `logos-qml-check`. It retires `G1160`'s temporary `logos-view-module-runtime` flake input and adds `"ViewKit"` to `kReservedLogosModules` (`{"View", "ViewKit", "Testing"}`), preventing any untrusted view tree from shadowing `Logos.ViewKit`.
+
+## 3. Build-Time QML & Resource Checker (`logos-qml-check`, `G1212`)
+
+```sh
+logos-qml-check [--tests] [--module <uri>]... [--view-dir <dir>]
+                [--exempt-backend <rel>] [--no-resource-check] <file or folder>...
+logos-qml-check --list
+```
+
+Absorbs both `logos-view-module-runtime`'s T1 source scanner and `logos-module-builder`'s resource checks on top of `lcn::qt::resources::checkFolder` (`O_NOFOLLOW`) and `lcn::qt_host::validateViewResourceFolder`:
+- **`[import]` / `[import-path]`**: enforces `lcn/qt/qml_imports.hpp`, refuses `Use::Dependency` & `kRefusedQtModules`, refuses `..`, `\`, leading `/`, leading `:/`, and any URI scheme (`qrc:`, `http:`, `https:`, `file:`, etc.) in string imports, and refuses `--module` or `qmldir` `module` claiming `QML`, `Qt*`, or reserved/shared `Logos.<X>`.
+- **`[window]` / `[popup-type]`** (`PRESENTATION-PROFILE.md` §7.4): refuses `Window {}`, `ApplicationWindow {}`, and any `popupType` other than `Popup.Item`.
+- **`[type]` / `[net]` / `[url]` / `[open-url]` / `[dynamic-qml]` / `[file-write]`**: refuses `DropArea`, `FileDialog`, `FolderDialog`, `MessageDialog`, `ColorDialog`, `FontDialog`, `FolderListModel`, `Settings`, `StandardPaths`, `WorkerScript`, `XMLHttpRequest`, `WebSocket`, `fetch()`, external/`qrc:`/`:` URLs in `source:`/`setSource`/`Qt.createComponent`/`Qt.include`, `Qt.openUrlExternally`, `Qt.createQmlObject`, `.setData()`, `.loadUrl()`, `textDocument`, `saveToFile`, and `save(<arg>)`.
+- **`[symlink]` / `[resource]` / `[qmldir]` / `[filename]` / `[view-cbor]`**: refuses symlinks (`O_NOFOLLOW`, even under `--no-resource-check`), non-regular files, native code by name or magic bytes (ELF, Mach-O 32/64 thin & fat32/fat64, PE `MZ`), compiled QML (`.qmlc`/`.jsc`/`.mjsc`), HFS+-ignored Unicode characters, non-ASCII or plugin-loading `qmldir` (`isQmldir`), Qt 6.12.1 type-unregistration crash filenames (`G1165`, exact 3-char `.js` / 4-char `.qml`/`.mjs` suffix), and invalid `view.cbor` / `entry` / PNG `icon`.
+
+## 4. Packaging & D1 Integration (`lcn-view-kit`, `G1211`, `G1215`)
+
+- `lcn-view-kit emit-meta` encodes deterministic RFC 8949 §4.2.1 `view.cbor` (`qt_view.metadata` format 1).
+- `lcn-view-kit stage` validates the view folder with `logos-qml-check`, emits untouched format-1 stubs via `liblcn_viewstub` (`lib/lib<mod>.view.{so,dylib,dll}`), copies `schema/qt_view_config.cddl`, isolates all view resources under `<module>/`, and writes `manifest.edn` (4-key `logos.schema_commitment`, consumer-only, NO `default_artifact`, NO `live_reconfiguration`, exact `G73` platform mapping including `darwin-arm64` -> `darwin-aarch64`) + `view-stage.cbor`.
+- `lcn-view-kit merge-manifest` combines a backend stage (`manifest.cbor` from `lcn-pkg pack --stage-only`) with a view stage (`view-stage.cbor`) into a single multi-module `manifest.edn` + `variants/`, failing closed on mismatched `(variant id, platform)` sets, duplicate modules/IDs/paths, or any `module-binary` under `<view_module>/`.
+- `lcn-view-kit config-decl` / `config-input` emit 5-key `logos.module_configuration` CBOR envelopes using the single-source-of-truth roots in `host/src/QtViewConfigRoots.hpp`.
+- Flake `lib.{checkQmlDirFor,mkViewModuleFor,mkViewPackageFor}` expose Qt-free Nix builders with `dontStrip`/`dontPatchELF`/`dontFixup`/`dontFixDarwinDylibNames` (`STUB-FORMAT.md` §6.1).
+- Integrates with `logosd` D1 via `configure-module-install`: `resource = { subdir: "<mod>", config_field: "resource_folder" }`, `host_channels = [{ name: "surface", target_module: "<embedder>", require_display: true }]` (Form A), and `logos-core-nim.display` (`{}`) / `logos-core-nim.host-ambient` (`{}`).
+
+## 5. In-View Text-Control Context Menu (`Logos.ViewKit`, `G1214`)
+
+Qt 6.12.1's `Basic/impl/TextEditingContextMenu.qml` sets `popupType: Qt.platform.pluginName !== "wayland" ? Popup.Window : Popup.Item`, which `LcnQt::guard` refuses in both Form B (`cocoa`/`windows`) and Linux Form A (`QT_QPA_PLATFORM=offscreen`, `G1185`).
+
+`Logos.ViewKit` (embedded at `qrc:/qt/qml/Logos/ViewKit/` in `lcn-qt-view-host` and `lcn-qt-host`) provides:
+- `ViewTextContextMenu`: `Menu` with `popupType: Popup.Item`, `property Item editor: null`, plain `MenuItem`s (zero `Action` shortcuts in `QShortcutMap`), password `echoMode` Cut/Copy disable, `readOnly` guards, and null-`editor` teardown safety.
+- Drop-in controls: `ViewTextField`, `ViewTextArea`, `ViewSpinBox`, `ViewDoubleSpinBox`, `ViewComboBox`, and `ViewSearchField`.
+- On Linux Form A, `WaylandViewSurface::handlePointerButton` forwards `wl_pointer` right-click (`BTN_RIGHT`) as `QMouseEvent(Qt::RightButton)` to the offscreen `QQuickRenderControl` `QQuickWindow`, where Qt 6.12.1's `QQuickWindowPrivate::maybeSynthesizeContextMenuEvent` opens `ViewTextContextMenu` inside the `wl_shm` surface (`TestFormAE2E::formARightClickOpensInViewContextMenu`). Unadapted plain `TextField`/`TextArea` controls continue to be refused and logged under `G1167`.

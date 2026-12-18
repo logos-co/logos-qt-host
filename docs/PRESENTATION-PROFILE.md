@@ -235,7 +235,7 @@ qt_view.config = {
 
 ### 7.3 Inside its own area
 
-Menus, popups, combo boxes, tooltips and dialogs open inside the view's area (`Popup.Item`).
+Menus, popups, combo boxes, tooltips and dialogs open inside the view's area (`Popup.Item`). For Qt 6.12.1 text controls (whose default `Basic/impl/TextEditingContextMenu` requests `Popup.Window` outside Wayland and is refused under `G1167`), the view kit's `Logos.ViewKit` module (`qrc:/qt/qml/Logos/ViewKit/`) provides `ViewTextContextMenu` (`Popup.Item`) and drop-in controls (`ViewTextField`, `ViewTextArea`, `ViewSpinBox`, `ViewDoubleSpinBox`, `ViewComboBox`, `ViewSearchField`) [G1214].
 
 ### 7.4 The view kit's build-time check
 
