@@ -202,6 +202,7 @@ let
           stubcheckPkg
           lcnPkg
           hostPkgs.b3sum
+          hostPkgs.python3
         ];
       }
       ''
@@ -228,7 +229,45 @@ let
           echo "FAIL: --live-reconfiguration was accepted" >&2; exit 1
         fi
 
-        # Stage 4-platform view package (zero Qt6).
+        # Build two valid 4-key logos.schema_commitment deterministic CBOR hex strings for `--requires`.
+        req_single=$(python3 -c '
+        def enc_tstr(s):
+            b = s.encode(); n = len(b)
+            hdr = bytes([0x60 | n]) if n < 24 else bytes([0x78, n])
+            return hdr + b
+        def enc_bstr(b):
+            n = len(b)
+            hdr = bytes([0x40 | n]) if n < 24 else bytes([0x58, n])
+            return hdr + b
+        pairs = [
+            (enc_tstr("hash_suite"), enc_tstr("logos.hash-suite.blake3-256")),
+            (enc_tstr("schema_root"), enc_bstr(bytes([0x11] * 32))),
+            (enc_tstr("hash_profile"), enc_tstr("logos.hash-profile.2026-08.choice-index")),
+            (enc_tstr("commitment_model"), enc_tstr("logos.commitment-model.2026-10")),
+        ]
+        pairs.sort(key=lambda kv: (len(kv[0]), kv[0]))
+        print((bytes([0xa4]) + b"".join(k + v for k, v in pairs)).hex())
+        ')
+        req_all=$(python3 -c '
+        def enc_tstr(s):
+            b = s.encode(); n = len(b)
+            hdr = bytes([0x60 | n]) if n < 24 else bytes([0x78, n])
+            return hdr + b
+        def enc_bstr(b):
+            n = len(b)
+            hdr = bytes([0x40 | n]) if n < 24 else bytes([0x58, n])
+            return hdr + b
+        pairs = [
+            (enc_tstr("hash_suite"), enc_tstr("logos.hash-suite.blake3-256")),
+            (enc_tstr("schema_root"), enc_bstr(bytes([0x22] * 32))),
+            (enc_tstr("hash_profile"), enc_tstr("logos.hash-profile.2026-08.choice-index")),
+            (enc_tstr("commitment_model"), enc_tstr("logos.commitment-model.2026-10")),
+        ]
+        pairs.sort(key=lambda kv: (len(kv[0]), kv[0]))
+        print((bytes([0xa4]) + b"".join(k + v for k, v in pairs)).hex())
+        ')
+
+        # Stage 4-platform view package (zero Qt6), exercising both `--requires` cardinalities.
         lcn-view-kit stage \
           --package sample-view-app \
           --version 0.1.0 \
@@ -238,6 +277,8 @@ let
           --title "Sample View" \
           --icon icon.png \
           --schema-cddl ${viewKit}/share/lcn-view-kit/qt_view_config.cddl \
+          --requires "$req_single" \
+          --requires "$req_all=all-runtime-visible" \
           --platform linux-x86_64 \
           --platform linux-aarch64 \
           --platform darwin-arm64 \

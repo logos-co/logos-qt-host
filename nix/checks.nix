@@ -342,8 +342,11 @@ in
     cd ${src}
     { find . -path ./guard -prune -o -path ./host/src -prune -o -path ./embed -prune -o -path ./view-kit -prune -o -path ./view-kit-qml -prune -o \( -name '*.c' -o -name '*.h' \) -print
       find guard/include guard/src host/src embed/include embed/src view-kit/include view-kit/src view-kit/cli view-kit-qml/include view-kit-qml/src \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print; } | sort >$TMPDIR/files
+    find include/lcn/qt include/logos/qt/view -name '*.hpp' -print | sort >$TMPDIR/cpp_headers
     clang-format --dry-run -Werror $(cat $TMPDIR/files)
-    echo "format: $(wc -l <$TMPDIR/files) files as clang-format writes them" | tee $out
+    clang-format --style=file:guard/.clang-format --dry-run -Werror $(cat $TMPDIR/cpp_headers)
+    total=$(( $(wc -l <$TMPDIR/files) + $(wc -l <$TMPDIR/cpp_headers) ))
+    echo "format: $total files as clang-format writes them" | tee $out
   '';
 
   # Both ELF formats read by independent tools (binutils, elfutils).

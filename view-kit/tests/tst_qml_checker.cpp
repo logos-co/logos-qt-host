@@ -165,6 +165,21 @@ Item {
             std::pair{"import QtQuick\nImage { source: \":/icons/secret.png\" }\n", "url"},
             std::pair{"import QtQuick\nItem { function f() { l.setSource('qrc:/x.qml') } }\n", "url"},
             std::pair{"import QtQuick\nItem { function f() { Qt.createComponent(':/x.qml') } }\n", "url"},
+            std::pair{"import QtQuick\nItem { function f() { Qt.resolvedUrl('qrc:/qt/qml/Embedder/Secret.qml') } }\n",
+                "url"},
+            std::pair{"import QtQuick\nItem { function f() { Qt.resolvedUrl(':/icons/secret.png') } }\n", "url"},
+            // [Q5-R2] JS/QML string escapes (\xHH, \uHHHH, \u{H...}, octal, line continuations, templates)
+            std::pair{"import QtQuick\nLoader { source: \"\\x71rc:/qt/qml/Embedder/Secret.qml\" }\n", "url"},
+            std::pair{"import QtQuick\nLoader { source: `\\x71rc:/qt/qml/Embedder/Secret.qml` }\n", "url"},
+            std::pair{"import QtQuick\nImage { source: \"\\x3a/icons/secret.png\" }\n", "url"},
+            std::pair{"import QtQuick\nImage { source: \"\\161rc:/icons/secret.png\" }\n", "url"},
+            std::pair{"import QtQuick\nLoader { source: \"qr\\\nc:/qt/qml/Secret.qml\" }\n", "url"},
+            std::pair{"import \"\\u002e\\u002e/escape\"\nItem {}\n", "import-path"},
+            std::pair{"import \"\\u{2e}\\u{2e}/escape\"\nItem {}\n", "import-path"},
+            std::pair{"import \"sub\\x5c..\\x5cescape\"\nItem {}\n", "import-path"},
+            std::pair{"import QtQuick\nItem { property string bad: \"\\xZZ\" }\n", "string-escape"},
+            std::pair{"import QtQuick\nItem { property string bad: \"\\u12\" }\n", "string-escape"},
+            std::pair{"import QtQuick\nItem { property string bad: \"\\u{110000}\" }\n", "string-escape"},
             std::pair{"import QtQuick\nItem { function f() { Qt.openUrlExternally('https://a.test') } }\n", "open-url"},
             std::pair{"import QtQuick\nItem { function f() { Qt.createQmlObject('import QtQuick; Item{}', root) } }\n",
                 "dynamic-qml"},
@@ -260,6 +275,19 @@ void testResourceSymlinkQmldirAndViewCbor()
     rep = lcn::view_kit::checkPaths({dir}, opts);
     expect(!rep.ok() && hasRule(rep.findings, "qmldir"), "non-ASCII QMLDIR refused");
     ::unlink(qmldirPath.c_str());
+
+    // Plant Long-S .jſ and .mjſ scripts containing forbidden network calls -> MUST be scanned [Q5-R2].
+    const std::string longSJs = dir + "/evil.j\xc5\xbf";
+    writeFile(longSJs, "function f() { return new XMLHttpRequest(); }\n");
+    rep = lcn::view_kit::checkPaths({dir}, opts);
+    expect(!rep.ok() && hasRule(rep.findings, "net"), "Long-S .jſ script is scanned and refused [Q5-R2]");
+    ::unlink(longSJs.c_str());
+
+    const std::string longSMjs = dir + "/evil.mj\xc5\xbf";
+    writeFile(longSMjs, "export function f() { Qt.openUrlExternally('https://evil.test'); }\n");
+    rep = lcn::view_kit::checkPaths({dir}, opts);
+    expect(!rep.ok() && hasRule(rep.findings, "open-url"), "Long-S .mjſ module is scanned and refused [Q5-R2]");
+    ::unlink(longSMjs.c_str());
 
     // Corrupt view.cbor -> refused.
     writeFile(dir + "/view.cbor", "not-cbor");

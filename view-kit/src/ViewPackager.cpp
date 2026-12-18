@@ -451,11 +451,26 @@ bool stageViewPackage(const ViewStageOptions& opts, std::string& err)
     if (!resolvePermissions(opts.permissions, perms, err)) return false;
 
     // Validate optional `requires` commitment CBOR blobs (must be valid 4-key logos.schema_commitment maps).
-    std::vector<Bytes> reqCommitments;
-    for (const std::string& hexStr : opts.requiresHex) {
+    struct ReqEntry {
+        Bytes contractCbor;
+        std::string cardinality;
+    };
+    std::vector<ReqEntry> reqCommitments;
+    for (const std::string& rawSpec : opts.requiresHex) {
+        std::string hexPart = rawSpec;
+        std::string cardinality = "single";
+        const std::size_t eq = rawSpec.find('=');
+        if (eq != std::string::npos) {
+            hexPart = rawSpec.substr(0, eq);
+            cardinality = rawSpec.substr(eq + 1u);
+            if (cardinality != "single" && cardinality != "all-runtime-visible") {
+                err = "invalid cardinality '" + cardinality + "' in --requires (allowed: single, all-runtime-visible)";
+                return false;
+            }
+        }
         Bytes raw;
-        if (!hexDecode(hexStr, raw)) {
-            err = "invalid hex in --requires: " + hexStr;
+        if (!hexDecode(hexPart, raw)) {
+            err = "invalid hex in --requires: " + rawSpec;
             return false;
         }
         CborNode node;
@@ -467,10 +482,23 @@ bool stageViewPackage(const ViewStageOptions& opts, std::string& err)
             err = "--requires value must be a valid 4-key logos.schema_commitment deterministic CBOR map";
             return false;
         }
-        reqCommitments.push_back(std::move(raw));
+        reqCommitments.push_back(ReqEntry{std::move(raw), std::move(cardinality)});
     }
-    std::sort(reqCommitments.begin(), reqCommitments.end());
-    reqCommitments.erase(std::unique(reqCommitments.begin(), reqCommitments.end()), reqCommitments.end());
+    std::sort(reqCommitments.begin(), reqCommitments.end(), [](const ReqEntry& a, const ReqEntry& b) {
+        return std::tie(a.contractCbor, a.cardinality) < std::tie(b.contractCbor, b.cardinality);
+    });
+    for (std::size_t i = 1u; i < reqCommitments.size(); ++i) {
+        if (reqCommitments[i].contractCbor == reqCommitments[i - 1u].contractCbor
+            && reqCommitments[i].cardinality != reqCommitments[i - 1u].cardinality) {
+            err = "conflicting cardinality for duplicate --requires contract";
+            return false;
+        }
+    }
+    reqCommitments.erase(std::unique(reqCommitments.begin(), reqCommitments.end(),
+                             [](const ReqEntry& a, const ReqEntry& b) {
+                                 return a.contractCbor == b.contractCbor && a.cardinality == b.cardinality;
+                             }),
+        reqCommitments.end());
 
     // Read schema/qt_view_config.cddl without following symlinks.
     Bytes schemaBytes;
@@ -631,9 +659,10 @@ bool stageViewPackage(const ViewStageOptions& opts, std::string& err)
     modEntries.emplace_back(cborTstr("configuration"), std::move(cfgMap));
     if (!reqCommitments.empty()) {
         std::vector<Bytes> reqItems;
-        for (const Bytes& rcBytes : reqCommitments) {
+        for (const ReqEntry& req : reqCommitments) {
             std::vector<std::pair<Bytes, Bytes>> rEntries;
-            rEntries.emplace_back(cborTstr("contract"), rcBytes);
+            rEntries.emplace_back(cborTstr("contract"), req.contractCbor);
+            rEntries.emplace_back(cborTstr("cardinality"), cborTstr(req.cardinality));
             Bytes rMap;
             if (!cborMap(std::move(rEntries), rMap, err)) return false;
             reqItems.push_back(std::move(rMap));
@@ -845,7 +874,21 @@ bool mergeManifestStages(const MergeManifestOptions& opts, std::string& err)
         CborNode combinedArts;
         combinedArts.kind = CborNode::Kind::Array;
 
-        auto ingestArts = [&](const CborNode& arr, const std::string& stageRoot) -> bool {
+        auto isSafeRelArtifactPath = [](std::string_view p) -> bool {
+            if (p.empty() || p.front() == '/' || p.back() == '/') return false;
+            std::size_t pos = 0;
+            while (pos < p.size()) {
+                const std::size_t sl = p.find('/', pos);
+                const std::string_view seg = (sl == std::string_view::npos) ? p.substr(pos) : p.substr(pos, sl - pos);
+                if (seg.empty() || seg == "." || seg == "..") return false;
+                if (seg.find('\\') != std::string_view::npos) return false;
+                if (sl == std::string_view::npos) break;
+                pos = sl + 1u;
+            }
+            return true;
+        };
+
+        auto ingestArts = [&](const CborNode& arr, const std::string& stageRoot, bool isBackendStage) -> bool {
             for (const CborNode& a : arr.array) {
                 const CborNode* idN = a.lookup("id");
                 const CborNode* kindN = a.lookup("kind");
@@ -853,6 +896,10 @@ bool mergeManifestStages(const MergeManifestOptions& opts, std::string& err)
                 if (idN == nullptr || idN->kind != CborNode::Kind::Tstr || kindN == nullptr
                     || kindN->kind != CborNode::Kind::Tstr || pathN == nullptr || pathN->kind != CborNode::Kind::Tstr) {
                     err = "artifact entry missing id/kind/path in variant '" + k.id + "'";
+                    return false;
+                }
+                if (!isSafeRelArtifactPath(pathN->text)) {
+                    err = "unsafe artifact path '" + pathN->text + "' in variant '" + k.id + "'";
                     return false;
                 }
                 if (!seenIds.insert(idN->text).second) {
@@ -863,7 +910,13 @@ bool mergeManifestStages(const MergeManifestOptions& opts, std::string& err)
                     err = "duplicate artifact path '" + pathN->text + "' in variant '" + k.id + "'";
                     return false;
                 }
-                if (kindN->text == "module-binary" && pathN->text.rfind(viewPrefix, 0) == 0) {
+                const bool insideViewFolder = (pathN->text == viewMod || pathN->text.rfind(viewPrefix, 0) == 0);
+                if (isBackendStage && insideViewFolder) {
+                    err = "backend-stage artifact '" + pathN->text + "' (kind '" + kindN->text
+                        + "') cannot live inside view resource folder '" + viewPrefix + "'";
+                    return false;
+                }
+                if (!isBackendStage && kindN->text == "module-binary" && insideViewFolder) {
                     err = "module-binary artifact '" + pathN->text + "' cannot live inside view resource folder '"
                         + viewPrefix + "'";
                     return false;
@@ -887,8 +940,8 @@ bool mergeManifestStages(const MergeManifestOptions& opts, std::string& err)
             return true;
         };
 
-        if (!ingestArts(*bArts, opts.backendStageDir)) return false;
-        if (!ingestArts(*vArts, opts.viewStageDir)) return false;
+        if (!ingestArts(*bArts, opts.backendStageDir, true)) return false;
+        if (!ingestArts(*vArts, opts.viewStageDir, false)) return false;
 
         CborNode mergedVar;
         mergedVar.kind = CborNode::Kind::Map;

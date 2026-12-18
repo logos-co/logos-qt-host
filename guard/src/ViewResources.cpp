@@ -172,12 +172,12 @@ namespace {
 
 bool isQtIdentChar(char c)
 {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$';
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
 }
 
 // Decodes the first UTF-8 scalar value of `s` and classifies whether Qt's `QChar::isUpper()` can
-// consider it uppercase (exact for ASCII, Latin-1, Latin Extended-A, Greek, Cyrillic; conservative
-// fail-closed `true` for other non-ASCII codepoints >= U+0180).
+// consider it uppercase (exact for ASCII, Latin-1, Latin Extended-A, and Cyrillic U+0400..U+045F;
+// conservative fail-closed `true` for other non-ASCII codepoints >= U+0180).
 bool startsWithQtUpper(std::string_view s)
 {
     if (s.empty()) return false;
@@ -212,14 +212,9 @@ bool startsWithQtUpper(std::string_view s)
         if (cp <= 0x017Eu) return (cp & 1u) == 1u;
         return false;
     }
-    // Greek & Coptic (U+0370..U+03FF)
-    if (cp >= 0x0370u && cp <= 0x03FFu) {
-        return cp == 0x0386u || (cp >= 0x0388u && cp <= 0x038Au) || cp == 0x038Cu || (cp >= 0x038Eu && cp <= 0x038Fu)
-            || (cp >= 0x0391u && cp <= 0x03A1u) || (cp >= 0x03A3u && cp <= 0x03ABu);
-    }
     // Cyrillic (U+0400..U+045F)
     if (cp >= 0x0400u && cp <= 0x045Fu) return cp <= 0x042Fu;
-    // Conservative fail-closed for remaining Unicode scripts.
+    // Conservative fail-closed for remaining Unicode scripts (including Greek & Coptic U+0370..U+03FF).
     return true;
 }
 
@@ -231,7 +226,9 @@ bool isQt612UnregisterCrashName(std::string_view fileName)
     const std::string_view leaf = (slash == std::string_view::npos) ? fileName : fileName.substr(slash + 1u);
     const std::string lower = lowerAscii(std::string(leaf));
     std::size_t suffixLen = 0;
-    if (endsWith(lower, ".qml") || endsWith(lower, ".mjs")) {
+    if (endsWith(lower, ".mj\xc5\xbf")) {
+        suffixLen = 5u;
+    } else if (endsWith(lower, ".qml") || endsWith(lower, ".mjs") || endsWith(lower, ".j\xc5\xbf")) {
         suffixLen = 4u;
     } else if (endsWith(lower, ".js")) {
         suffixLen = 3u;
@@ -272,9 +269,13 @@ bool isQt612UnregisterCrashName(std::string_view fileName)
         if (tok == "const") return true;
         if (start > 0u && (base[start - 1u] == ',' || base[start - 1u] == '<')) {
             if (tok == "class" || tok == "struct" || tok == "enum" || tok == "unsigned" || tok == "signed") return true;
-            if ((tok == "short" || tok == "long") && base[i] == ' ') {
+            if ((tok == "int" || tok == "char" || tok == "short" || tok == "long") && base[i] == ' ') {
                 const std::string_view rest = base.substr(i + 1u);
-                if (rest.rfind("int", 0) == 0 && rest.size() > 3u && !isQtIdentChar(rest[3])) return true;
+                if (rest.rfind("unsigned", 0) == 0 && rest.size() > 8u && !isQtIdentChar(rest[8])) return true;
+                if (rest.rfind("signed", 0) == 0 && rest.size() > 6u && !isQtIdentChar(rest[6])) return true;
+                if ((tok == "short" || tok == "long") && rest.rfind("int", 0) == 0 && rest.size() > 3u
+                    && !isQtIdentChar(rest[3]))
+                    return true;
                 if (tok == "long" && rest.rfind("long", 0) == 0 && rest.size() > 4u && !isQtIdentChar(rest[4]))
                     return true;
             }

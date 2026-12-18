@@ -104,9 +104,41 @@ std::string checkForbiddenUrlLiteral(std::string_view u)
     return {};
 }
 
+int hexVal(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+void appendUtf8(std::string& out, std::uint32_t cp)
+{
+    if (cp <= 0x7Fu) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFu) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0xFFFFu) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0x10FFFFu) {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
 class Lexer {
 public:
-    explicit Lexer(std::string_view src) : s_(src) {}
+    Lexer(std::string_view src, const std::string& path, std::vector<Finding>& findings)
+        : s_(src),
+          path_(path),
+          findings_(findings)
+    {
+    }
 
     std::vector<Tok> run()
     {
@@ -142,7 +174,7 @@ public:
             const int line = line_;
             const int col = static_cast<int>(i_ - col0_) + 1;
             if (c == '"' || c == '\'') {
-                push(K::Str, quoted(c), line, col);
+                push(K::Str, quoted(c, line, col), line, col);
                 continue;
             }
             if (c == '`' || (c == '}' && !templ.empty() && templ.back() == braces)) {
@@ -152,12 +184,7 @@ public:
                 bool opened = false;
                 while (i_ < s_.size()) {
                     if (s_[i_] == '\\') {
-                        text += s_[i_];
-                        newlineAware();
-                        if (i_ < s_.size()) {
-                            text += s_[i_];
-                            newlineAware();
-                        }
+                        unescapeAfterBackslash(text, line, col);
                         continue;
                     }
                     if (s_[i_] == '`') {
@@ -224,14 +251,175 @@ private:
         out_.push_back(Tok{k, std::move(text), line, col, at_start_});
         at_start_ = false;
     }
-    std::string quoted(char q)
+    // Decodes a JS/QML escape or line continuation starting at `s_[i_] == '\\'` into UTF-8 [Q5-R2].
+    // Fails closed with a `string-escape` finding on malformed `\x` or `\u` escapes.
+    void unescapeAfterBackslash(std::string& out, int tokLine, int tokCol)
+    {
+        ++i_;  // consume '\\'
+        if (i_ >= s_.size()) {
+            findings_.push_back(Finding{path_, tokLine, tokCol, "string-escape", "unterminated escape in string"});
+            return;
+        }
+        // Line continuations: \\\r\n, \\\n, \\\r, \\\u2028, \\\u2029.
+        if (s_[i_] == '\r') {
+            ++i_;
+            if (i_ < s_.size() && s_[i_] == '\n') ++i_;
+            ++line_;
+            col0_ = i_;
+            return;
+        }
+        if (s_[i_] == '\n') {
+            ++i_;
+            ++line_;
+            col0_ = i_;
+            return;
+        }
+        if (i_ + 2u < s_.size() && static_cast<unsigned char>(s_[i_]) == 0xE2u
+            && static_cast<unsigned char>(s_[i_ + 1u]) == 0x80u
+            && (static_cast<unsigned char>(s_[i_ + 2u]) == 0xA8u || static_cast<unsigned char>(s_[i_ + 2u]) == 0xA9u)) {
+            i_ += 3u;
+            ++line_;
+            col0_ = i_;
+            return;
+        }
+
+        const char esc = s_[i_++];
+        switch (esc) {
+        case 'n':
+            out.push_back('\n');
+            return;
+        case 'r':
+            out.push_back('\r');
+            return;
+        case 't':
+            out.push_back('\t');
+            return;
+        case 'b':
+            out.push_back('\b');
+            return;
+        case 'f':
+            out.push_back('\f');
+            return;
+        case 'v':
+            out.push_back('\v');
+            return;
+        case '\\':
+        case '\'':
+        case '"':
+        case '`':
+            out.push_back(esc);
+            return;
+        case 'x': {
+            if (i_ + 1u >= s_.size()) {
+                findings_.push_back(
+                    Finding{path_, tokLine, tokCol, "string-escape", "malformed \\xHH escape in string literal"});
+                return;
+            }
+            const int h0 = hexVal(s_[i_]);
+            const int h1 = hexVal(s_[i_ + 1u]);
+            if (h0 < 0 || h1 < 0) {
+                findings_.push_back(
+                    Finding{path_, tokLine, tokCol, "string-escape", "malformed \\xHH escape in string literal"});
+                return;
+            }
+            i_ += 2u;
+            appendUtf8(out, static_cast<std::uint32_t>((h0 << 4) | h1));
+            return;
+        }
+        case 'u': {
+            if (i_ < s_.size() && s_[i_] == '{') {
+                ++i_;
+                std::uint32_t cp = 0;
+                std::size_t digits = 0;
+                bool overflow = false;
+                while (i_ < s_.size() && s_[i_] != '}') {
+                    const int hv = hexVal(s_[i_]);
+                    if (hv < 0) {
+                        findings_.push_back(Finding{
+                            path_, tokLine, tokCol, "string-escape", "malformed \\u{...} escape in string literal"});
+                        return;
+                    }
+                    if (cp > 0x10FFFFu) {
+                        overflow = true;
+                    } else {
+                        cp = (cp << 4) | static_cast<std::uint32_t>(hv);
+                    }
+                    ++digits;
+                    ++i_;
+                }
+                if (digits == 0u || i_ >= s_.size() || s_[i_] != '}' || overflow || cp > 0x10FFFFu) {
+                    findings_.push_back(Finding{
+                        path_, tokLine, tokCol, "string-escape", "malformed \\u{...} escape in string literal"});
+                    return;
+                }
+                ++i_;  // consume '}'
+                appendUtf8(out, cp);
+                return;
+            }
+            if (i_ + 3u >= s_.size()) {
+                findings_.push_back(
+                    Finding{path_, tokLine, tokCol, "string-escape", "malformed \\uHHHH escape in string literal"});
+                return;
+            }
+            std::uint32_t u16 = 0;
+            for (std::size_t k = 0; k < 4u; ++k) {
+                const int hv = hexVal(s_[i_ + k]);
+                if (hv < 0) {
+                    findings_.push_back(
+                        Finding{path_, tokLine, tokCol, "string-escape", "malformed \\uHHHH escape in string literal"});
+                    return;
+                }
+                u16 = (u16 << 4) | static_cast<std::uint32_t>(hv);
+            }
+            i_ += 4u;
+            // Combine UTF-16 surrogate pair if immediately followed by a low surrogate \uDC00..\uDFFF.
+            if (u16 >= 0xD800u && u16 <= 0xDBFFu && i_ + 5u < s_.size() && s_[i_] == '\\' && s_[i_ + 1u] == 'u') {
+                const int d0 = hexVal(s_[i_ + 2u]);
+                const int d1 = hexVal(s_[i_ + 3u]);
+                const int d2 = hexVal(s_[i_ + 4u]);
+                const int d3 = hexVal(s_[i_ + 5u]);
+                if (d0 >= 0 && d1 >= 0 && d2 >= 0 && d3 >= 0) {
+                    const std::uint32_t lo = static_cast<std::uint32_t>((d0 << 12) | (d1 << 8) | (d2 << 4) | d3);
+                    if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                        i_ += 6u;
+                        const std::uint32_t cp = 0x10000u + ((u16 - 0xD800u) << 10) + (lo - 0xDC00u);
+                        appendUtf8(out, cp);
+                        return;
+                    }
+                }
+            }
+            appendUtf8(out, u16);
+            return;
+        }
+        case '0':
+        case '1':
+        case '2':
+        case '3':
+        case '4':
+        case '5':
+        case '6':
+        case '7': {
+            std::uint32_t val = static_cast<std::uint32_t>(esc - '0');
+            const int maxMore = (esc <= '3') ? 2 : 1;
+            for (int m = 0; m < maxMore && i_ < s_.size() && s_[i_] >= '0' && s_[i_] <= '7'; ++m) {
+                val = (val << 3) | static_cast<std::uint32_t>(s_[i_++] - '0');
+            }
+            appendUtf8(out, val);
+            return;
+        }
+        default:
+            out.push_back(esc);
+            return;
+        }
+    }
+
+    std::string quoted(char q, int tokLine, int tokCol)
     {
         ++i_;
         std::string text;
-        while (i_ < s_.size() && s_[i_] != q && s_[i_] != '\n') {
-            if (s_[i_] == '\\' && i_ + 1u < s_.size()) {
-                text += s_[i_ + 1u];
-                i_ += 2u;
+        while (i_ < s_.size() && s_[i_] != q && s_[i_] != '\n' && s_[i_] != '\r') {
+            if (s_[i_] == '\\') {
+                unescapeAfterBackslash(text, tokLine, tokCol);
                 continue;
             }
             text += s_[i_++];
@@ -276,6 +464,8 @@ private:
     }
 
     std::string_view s_;
+    const std::string& path_;
+    std::vector<Finding>& findings_;
     std::size_t i_ = 0;
     std::size_t col0_ = 0;
     int line_ = 1;
@@ -323,7 +513,7 @@ struct Scanner {
     void scan(const std::string& file, std::string_view src, bool qml)
     {
         path = file;
-        t = Lexer(src).run();
+        t = Lexer(src, path, out).run();
         reported.clear();
         imports(qml);
         names(qml);
@@ -470,7 +660,7 @@ struct Scanner {
                         "type-unregistration crashes");
                     continue;
                 }
-                if ((m == "createComponent" || m == "include") && is(i + 3u, "(")) {
+                if ((m == "createComponent" || m == "include" || m == "resolvedUrl") && is(i + 3u, "(")) {
                     checkUrlArg(i + 4u, "Qt." + m);
                 }
             }
@@ -658,7 +848,8 @@ bool hasScannedExtension(std::string_view name)
     auto endsWith = [&](std::string_view ext) {
         return lower.size() >= ext.size() && lower.compare(lower.size() - ext.size(), ext.size(), ext) == 0;
     };
-    return endsWith(".qml") || endsWith(".js") || endsWith(".mjs");
+    // Match Long-S U+017F (UTF-8 C5 BF) variants `.jſ` / `.mjſ` alongside `.js` / `.mjs` [Q5-R2].
+    return endsWith(".qml") || endsWith(".js") || endsWith(".mjs") || endsWith(".j\xc5\xbf") || endsWith(".mj\xc5\xbf");
 }
 
 bool isQmlExtension(std::string_view name)

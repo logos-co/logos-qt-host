@@ -21,7 +21,8 @@ void usage(std::ostream& os)
           "  lcn-view-kit stage --package <name> --version <semver> --module <mod> --qml-dir <dir>\n"
           "                     --entry <rel.qml> --title <text> [--icon <rel.png>] [--stub-format 1]\n"
           "                     --schema-cddl <qt_view_config.cddl> [--platform <p>]... [--permission <perm>]...\n"
-          "                     [--requires <commitment-cbor-hex>]... [--qml-module <uri>]... [--tests] --out <dir>\n"
+          "                     [--requires <commitment-cbor-hex>[=single|all-runtime-visible]]... [--qml-module "
+          "<uri>]... [--tests] --out <dir>\n"
           "  lcn-view-kit merge-manifest --backend-stage <dir> --view-stage <dir> --out <dir>\n"
           "  lcn-view-kit config-decl --schema <qt_view_config.cddl> --out <decl.cbor>\n"
           "  lcn-view-kit config-input --resource-folder <abs-path> [--revision <n>] --out <input.cbor>\n";

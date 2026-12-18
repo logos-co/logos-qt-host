@@ -37,7 +37,8 @@ struct ViewStageOptions {
     std::string schemaCddlPath;
     std::vector<std::string> platforms;      // empty => current host platform
     std::vector<std::string> permissions;    // empty => {"display", "host-ambient"}
-    std::vector<std::string> requiresHex;    // deterministic CBOR hex of logos.schema_commitment
+    std::vector<std::string>
+        requiresHex;    // deterministic CBOR hex of logos.schema_commitment[=single|all-runtime-visible]
     std::set<std::string> extraQmlModules;
     bool tests = false;
     std::string outDir;

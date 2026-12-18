@@ -615,8 +615,8 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 - **Status:** built; verified in Form B (`tst_view_kit_qml`, editable & non-editable controls, offscreen + macOS Cocoa) and Linux Form A (`tst_form_a_e2e`).
 
 ### G1215: Multi-module `merge-manifest` for backend + view `.lgx` packages
-- **Kind:** IMPL (Q5 `view-kit`, plan review `Q5-C5`) · **Specs:** `PM` §4, l.1114.
-- **Decision:** `lcn-view-kit merge-manifest` merges a backend `lcn-pkg pack --stage-only` stage (`manifest.cbor`) with a view `lcn-view-kit stage` (`view-stage.cbor`) into a combined `manifest.edn` + `variants/`, failing closed on mismatched `(variant id, platform)` sets, duplicate modules, duplicate artifact IDs/paths, symlinks, or any `module-binary` placed inside `<view_module>/`.
+- **Kind:** IMPL (Q5 `view-kit`, plan review `Q5-C5`, code review `Q5-R1`) · **Specs:** `PM` §4, l.1114.
+- **Decision:** `lcn-view-kit merge-manifest` merges a backend `lcn-pkg pack --stage-only` stage (`manifest.cbor`) with a view `lcn-view-kit stage` (`view-stage.cbor`) into a combined `manifest.edn` + `variants/`, failing closed on mismatched `(variant id, platform)` sets, duplicate modules, duplicate artifact IDs/paths, unsafe/non-normalized paths, symlinks, **any** backend-stage artifact targeting `<view_module>` or `<view_module>/...` regardless of `kind` (`Q5-R1`), or any view-stage `module-binary` placed inside `<view_module>/`.
 - **Status:** built; verified by `tst_view_packager`.
 
 ### G1216: Q5 verification & planted negative control evidence

@@ -386,6 +386,19 @@ private slots:
         QTest::newRow("Unicode lower écran - Copy.qml") << QString::fromUtf8("qml/\xc3\xa9"
                                                                              "cran - Copy.qml")
                                                         << false;
+        // [Q5-R3] '$' not ident char, post-type unsigned/signed, Greek U+0370, Long-S .jſ/.mjſ.
+        QTest::newRow("Foo $Bar.qml") << "qml/Foo $Bar.qml" << true;
+        QTest::newRow("Foo$ Bar.qml") << "qml/Foo$ Bar.qml" << true;
+        QTest::newRow("Foo$const-a.qml") << "qml/Foo$const-a.qml" << true;
+        QTest::newRow("Foo,int unsigned-a.qml") << "qml/Foo,int unsigned-a.qml" << true;
+        QTest::newRow("Foo<char unsigned-a.qml") << "qml/Foo<char unsigned-a.qml" << true;
+        QTest::newRow("Foo,char signed-a.qml") << "qml/Foo,char signed-a.qml" << true;
+        QTest::newRow("Foo,short unsigned-a.qml") << "qml/Foo,short unsigned-a.qml" << true;
+        QTest::newRow("Foo,long signed-a.qml") << "qml/Foo,long signed-a.qml" << true;
+        QTest::newRow("Foo,int unsigned.qml (merges with _QMLTYPE_0)") << "qml/Foo,int unsigned.qml" << false;
+        QTest::newRow("Greek U+0370 - Copy.qml") << QString::fromUtf8("qml/\xcd\xb0 - Copy.qml") << true;
+        QTest::newRow("Long-S Main - Copy.j\xc5\xbf") << QString::fromUtf8("qml/Main - Copy.j\xc5\xbf") << true;
+        QTest::newRow("Long-S Mod (2).mj\xc5\xbf") << QString::fromUtf8("qml/Mod (2).mj\xc5\xbf") << true;
     }
     void aNameQtCannotUnregisterATypeByIsRefused()
     {

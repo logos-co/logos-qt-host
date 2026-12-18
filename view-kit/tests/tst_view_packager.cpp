@@ -174,6 +174,54 @@ void testStageFourPlatforms()
                 && std::equal(want.begin(), want.end(), reinterpret_cast<const std::uint8_t*>(gotText.data())),
             "staged stub matches emitter byte-for-byte");
     }
+
+    // Verify `--requires` emits PM §4 `provider_requirement` with required `cardinality` ("single" default
+    // and explicit "all-runtime-visible") and rejects invalid/conflicting cardinalities.
+    auto makeCommitHex = [&](std::uint8_t fillByte) -> std::string {
+        lcn::view_kit::Bytes root(32u, fillByte);
+        lcn::view_kit::Bytes cm;
+        std::string cerr;
+        expect(lcn::view_kit::cborMap(
+                   {
+                       {lcn::view_kit::cborTstr("commitment_model"),
+                           lcn::view_kit::cborTstr(lcn::qt_host::kQtViewConfigCommitmentModel)},
+                       {lcn::view_kit::cborTstr("hash_profile"),
+                           lcn::view_kit::cborTstr(lcn::qt_host::kQtViewConfigHashProfile)},
+                       {lcn::view_kit::cborTstr("hash_suite"),
+                           lcn::view_kit::cborTstr(lcn::qt_host::kQtViewConfigHashSuite)},
+                       {lcn::view_kit::cborTstr("schema_root"), lcn::view_kit::cborBstr(root)},
+                   },
+                   cm, cerr),
+            "encode 4-key contract commitment");
+        static const char kHex[] = "0123456789abcdef";
+        std::string hex;
+        hex.reserve(cm.size() * 2u);
+        for (std::uint8_t b : cm) {
+            hex.push_back(kHex[(b >> 4) & 0xFu]);
+            hex.push_back(kHex[b & 0xFu]);
+        }
+        return hex;
+    };
+    const std::string c1 = makeCommitHex(0x11u);
+    const std::string c2 = makeCommitHex(0x22u);
+    lcn::view_kit::ViewStageOptions reqOpts = opts;
+    reqOpts.platforms = {"linux-x86_64"};
+    reqOpts.requiresHex = {c1, c2 + "=all-runtime-visible"};
+    reqOpts.outDir = work + "/stage-req";
+    expect(lcn::view_kit::stageViewPackage(reqOpts, err), ("stage with --requires failed: " + err).c_str());
+    const std::string reqEdn = readText(reqOpts.outDir + "/manifest.edn");
+    expect(reqEdn.find("\"requires\"") != std::string::npos, "manifest.edn contains requires");
+    expect(reqEdn.find("\"cardinality\": \"single\"") != std::string::npos, "default cardinality is single");
+    expect(reqEdn.find("\"cardinality\": \"all-runtime-visible\"") != std::string::npos,
+        "explicit cardinality all-runtime-visible preserved");
+
+    reqOpts.requiresHex = {c1 + "=bogus"};
+    reqOpts.outDir = work + "/stage-req-bad";
+    expect(!lcn::view_kit::stageViewPackage(reqOpts, err), "stage refuses invalid --requires cardinality");
+
+    reqOpts.requiresHex = {c1 + "=single", c1 + "=all-runtime-visible"};
+    reqOpts.outDir = work + "/stage-req-conflict";
+    expect(!lcn::view_kit::stageViewPackage(reqOpts, err), "stage refuses conflicting --requires cardinalities");
 }
 
 void testStageRejections()
@@ -293,6 +341,67 @@ void testMergeManifestSuccessAndMismatch()
     makeBackendStage(badBinBackend, "linux-x86_64", "linux", "x86_64", "combo_backend", "combo_view/libevil.so");
     expect(!lcn::view_kit::mergeManifestStages({badBinBackend, vopts.outDir, work + "/merged-bad-bin"}, err),
         "merge refuses module-binary inside <view_module>/ [Q5-C5]");
+
+    // 4. [Q5-R1] ANY backend-stage artifact (resource/data/schema) inside `<view_module>/` or equal
+    //    to `<view_module>` fails closed (cannot bypass logos-qml-check on the closed view folder).
+    auto makeBackendWithExtra = [&](const std::string& dir, const std::string& extraKind,
+                                    const std::string& extraPath) {
+        ::mkdir(dir.c_str(), 0755);
+        ::mkdir((dir + "/variants").c_str(), 0755);
+        ::mkdir((dir + "/variants/linux-x86_64").c_str(), 0755);
+        ::mkdir((dir + "/variants/linux-x86_64/lib").c_str(), 0755);
+        writeFile(dir + "/variants/linux-x86_64/lib/libcombo_backend.so", "BACKEND_BYTES");
+        const std::size_t sl = extraPath.rfind('/');
+        if (sl != std::string::npos) {
+            ::mkdir((dir + "/variants/linux-x86_64/" + extraPath.substr(0, sl)).c_str(), 0755);
+        }
+        writeFile(dir + "/variants/linux-x86_64/" + extraPath, "import QtQuick\nWindow { visible: true }\n");
+
+        lcn::view_kit::Bytes platMap;
+        lcn::view_kit::cborMap({{lcn::view_kit::cborTstr("os"), lcn::view_kit::cborTstr("linux")},
+                                   {lcn::view_kit::cborTstr("architecture"), lcn::view_kit::cborTstr("x86_64")}},
+            platMap, err);
+        lcn::view_kit::Bytes artBin;
+        lcn::view_kit::cborMap({{lcn::view_kit::cborTstr("id"), lcn::view_kit::cborTstr("combo_backend")},
+                                   {lcn::view_kit::cborTstr("kind"), lcn::view_kit::cborTstr("module-binary")},
+                                   {lcn::view_kit::cborTstr("path"), lcn::view_kit::cborTstr("lib/libcombo_backend.so")}},
+            artBin, err);
+        lcn::view_kit::Bytes artSneaky;
+        lcn::view_kit::cborMap({{lcn::view_kit::cborTstr("id"), lcn::view_kit::cborTstr("sneaky-art")},
+                                   {lcn::view_kit::cborTstr("kind"), lcn::view_kit::cborTstr(extraKind)},
+                                   {lcn::view_kit::cborTstr("path"), lcn::view_kit::cborTstr(extraPath)}},
+            artSneaky, err);
+        lcn::view_kit::Bytes varMap;
+        lcn::view_kit::cborMap({{lcn::view_kit::cborTstr("id"), lcn::view_kit::cborTstr("linux-x86_64")},
+                                   {lcn::view_kit::cborTstr("platform"), platMap},
+                                   {lcn::view_kit::cborTstr("artifacts"), lcn::view_kit::cborArray({artBin, artSneaky})}},
+            varMap, err);
+        lcn::view_kit::Bytes modMap;
+        lcn::view_kit::cborMap({{lcn::view_kit::cborTstr("module"), lcn::view_kit::cborTstr("combo_backend")},
+                                   {lcn::view_kit::cborTstr("artifact"), lcn::view_kit::cborTstr("combo_backend")}},
+            modMap, err);
+        lcn::view_kit::Bytes manifest;
+        lcn::view_kit::cborMap({{lcn::view_kit::cborTstr("package"), lcn::view_kit::cborTstr("combo-app")},
+                                   {lcn::view_kit::cborTstr("version"), lcn::view_kit::cborTstr("1.0.0")},
+                                   {lcn::view_kit::cborTstr("modules"), lcn::view_kit::cborArray({modMap})},
+                                   {lcn::view_kit::cborTstr("variants"), lcn::view_kit::cborArray({varMap})}},
+            manifest, err);
+        writeBytes(dir + "/manifest.cbor", manifest);
+    };
+    const std::string sneakyRes = work + "/backend-sneaky-res";
+    makeBackendWithExtra(sneakyRes, "resource", "combo_view/Sneaky.qml");
+    expect(!lcn::view_kit::mergeManifestStages({sneakyRes, vopts.outDir, work + "/merged-sneaky-res"}, err),
+        "merge refuses backend resource inside <view_module>/ [Q5-R1]");
+
+    const std::string sneakyData = work + "/backend-sneaky-data";
+    makeBackendWithExtra(sneakyData, "data", "combo_view/payload.dat");
+    expect(!lcn::view_kit::mergeManifestStages({sneakyData, vopts.outDir, work + "/merged-sneaky-data"}, err),
+        "merge refuses backend data inside <view_module>/ [Q5-R1]");
+
+    const std::string sneakyExact = work + "/backend-sneaky-exact";
+    makeBackendWithExtra(sneakyExact, "schema", "combo_view");
+    expect(!lcn::view_kit::mergeManifestStages({sneakyExact, vopts.outDir, work + "/merged-sneaky-exact"}, err),
+        "merge refuses backend artifact equal to <view_module> [Q5-R1]");
 
     // 4. Duplicate module name fails closed [Q5-C5].
     const std::string dupModBackend = work + "/backend-dup-mod";

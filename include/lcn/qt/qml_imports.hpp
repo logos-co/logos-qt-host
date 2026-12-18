@@ -21,9 +21,9 @@ namespace lcn::qt::qml_imports {
 enum class Use { View, Dependency };
 
 struct Allowed {
-  std::string_view uri;
-  Use use;
-  std::string_view why;
+    std::string_view uri;
+    Use use;
+    std::string_view why;
 };
 
 // Of Qt's QML modules, these and no other.
@@ -42,13 +42,12 @@ inline constexpr Allowed kAllowedQtModules[] = {
     {"QtQuick.Templates", Use::View, "QtQuick.Controls loads it; the design system imports it as T"},
     {"QtQuick.Effects", Use::View, "MultiEffect; the design system imports it"},
     {"QtQuick.Shapes", Use::View, "Shape, ShapePath; the design system imports it"},
-    {"Qt.labs.qmlmodels", Use::View,
-     "TableModel, DelegateChooser; QtQuick.Controls' TableViewDelegate imports it"},
+    {"Qt.labs.qmlmodels", Use::View, "TableModel, DelegateChooser; QtQuick.Controls' TableViewDelegate imports it"},
 };
 
 struct Refused {
-  std::string_view uri;
-  std::string_view why;
+    std::string_view uri;
+    std::string_view why;
 };
 
 // Qt's modules that hand a view a file path, or write a file where the view says. Refused even inside
@@ -74,23 +73,26 @@ inline constexpr std::string_view kSharedLogosModules[] = {"Theme", "Controls", 
 inline constexpr std::string_view kReservedLogosModules[] = {"View", "ViewKit", "Testing"};
 
 // `QtQuick.Controls` -> `QtQuick/Controls`: the module's folder under an import root.
-inline std::string folderOf(std::string_view uri) {
-  std::string out(uri);
-  for (char &c : out)
-    if (c == '.') c = '/';
-  return out;
+inline std::string folderOf(std::string_view uri)
+{
+    std::string out(uri);
+    for (char& c : out)
+        if (c == '.') c = '/';
+    return out;
 }
 
-inline const Allowed *findAllowed(std::string_view uri) {
-  for (const auto &a : kAllowedQtModules)
-    if (a.uri == uri) return &a;
-  return nullptr;
+inline const Allowed* findAllowed(std::string_view uri)
+{
+    for (const auto& a : kAllowedQtModules)
+        if (a.uri == uri) return &a;
+    return nullptr;
 }
 
-inline const Refused *findRefused(std::string_view uri) {
-  for (const auto &r : kRefusedQtModules)
-    if (r.uri == uri) return &r;
-  return nullptr;
+inline const Refused* findRefused(std::string_view uri)
+{
+    for (const auto& r : kRefusedQtModules)
+        if (r.uri == uri) return &r;
+    return nullptr;
 }
 
 } // namespace lcn::qt::qml_imports
