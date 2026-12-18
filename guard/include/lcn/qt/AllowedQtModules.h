@@ -1,6 +1,6 @@
 #pragma once
 
-#include <logos/qt/view/qml_imports.hpp>
+#include <lcn/qt/qml_imports.hpp>
 
 #include <QString>
 #include <QStringList>
@@ -13,9 +13,9 @@
 
 namespace lcn::qt::sandbox {
 
-// The QML modules a view may load are one list, the view runtime's logos/qt/view/qml_imports.hpp
-// (F10; QML surface design §2 item 3), which logos-qml-check (T1) reads too. These adapt it for the
-// sandbox. Nothing else in the library lists a Qt module.
+// The QML modules a view may load are one list, logos-qt-host's canonical <lcn/qt/qml_imports.hpp>
+// [G1210], which logos-qml-check reads too. These adapt it for the sandbox. Nothing else in the
+// library lists a Qt module.
 //
 // An entry is one exact folder under each of Qt's import roots, and nothing under it: QtQml lets
 // neither QtQml/XmlListModel nor QtQml/WorkerScript in. Every other Qt module is blocked; QtWebView,
@@ -34,8 +34,8 @@ inline const QStringList& kAllowedQtModules()
 {
     static const QStringList v = [] {
         QStringList out;
-        for (const auto& a : logos::qt::view::qml_imports::kAllowedQtModules)
-            out << QString::fromStdString(logos::qt::view::qml_imports::folderOf(a.uri));
+        for (const auto& a : lcn::qt::qml_imports::kAllowedQtModules)
+            out << QString::fromStdString(lcn::qt::qml_imports::folderOf(a.uri));
         return out;
     }();
     return v;
@@ -46,8 +46,8 @@ inline const QStringList& kViewImportableQtModules()
 {
     static const QStringList v = [] {
         QStringList out;
-        for (const auto& a : logos::qt::view::qml_imports::kAllowedQtModules)
-            if (a.use == logos::qt::view::qml_imports::Use::View)
+        for (const auto& a : lcn::qt::qml_imports::kAllowedQtModules)
+            if (a.use == lcn::qt::qml_imports::Use::View)
                 out << QString::fromUtf8(a.uri.data(), static_cast<qsizetype>(a.uri.size()));
         return out;
     }();
@@ -67,13 +67,12 @@ struct RefusedQtModule {
 namespace detail {
 
 // Entry I, read as a constant expression so a module that includes this header through
-// RefusedModulesInterceptor.h (Basecamp's main_ui) never ODR-uses
-// logos::qt::view::qml_imports::kRefusedQtModules and stays free of logos::qt:: symbols under symbol-gate.
-// C++17: a function template, not a template lambda.
+// RefusedModulesInterceptor.h never ODR-uses lcn::qt::qml_imports::kRefusedQtModules and stays free
+// of extra symbols under symbol-gate. C++17: a function template, not a template lambda.
 template <std::size_t I> RefusedQtModule refusedQtModuleAt()
 {
-    constexpr std::string_view uri = logos::qt::view::qml_imports::kRefusedQtModules[I].uri;
-    constexpr std::string_view why = logos::qt::view::qml_imports::kRefusedQtModules[I].why;
+    constexpr std::string_view uri = lcn::qt::qml_imports::kRefusedQtModules[I].uri;
+    constexpr std::string_view why = lcn::qt::qml_imports::kRefusedQtModules[I].why;
     QString qUri = QString::fromUtf8(uri.data(), static_cast<qsizetype>(uri.size()));
     QString dir = qUri;
     dir.replace(QLatin1Char('.'), QLatin1Char('/'));
@@ -89,8 +88,8 @@ template <std::size_t... Is> std::vector<RefusedQtModule> refusedQtModules(std::
 
 inline const std::vector<RefusedQtModule>& kRefusedQtModules()
 {
-    static const std::vector<RefusedQtModule> v = detail::refusedQtModules(
-        std::make_index_sequence<std::size(logos::qt::view::qml_imports::kRefusedQtModules)>{});
+    static const std::vector<RefusedQtModule> v
+        = detail::refusedQtModules(std::make_index_sequence<std::size(lcn::qt::qml_imports::kRefusedQtModules)>{});
     return v;
 }
 

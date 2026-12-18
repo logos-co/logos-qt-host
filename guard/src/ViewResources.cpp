@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <system_error>
 
@@ -165,6 +166,121 @@ std::optional<std::string> qmldirProblem(std::string_view qmldir)
             return std::string("holds a byte outside ASCII, which Qt may read as a space");
     if (hasPluginLine(qmldir)) return std::string("loads a native plugin");
     return std::nullopt;
+}
+
+namespace {
+
+bool isQtIdentChar(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$';
+}
+
+// Decodes the first UTF-8 scalar value of `s` and classifies whether Qt's `QChar::isUpper()` can
+// consider it uppercase (exact for ASCII, Latin-1, Latin Extended-A, Greek, Cyrillic; conservative
+// fail-closed `true` for other non-ASCII codepoints >= U+0180).
+bool startsWithQtUpper(std::string_view s)
+{
+    if (s.empty()) return false;
+    const auto b0 = static_cast<unsigned char>(s[0]);
+    if (b0 < 0x80u) return b0 >= 'A' && b0 <= 'Z';
+
+    std::uint32_t cp = 0;
+    if (b0 >= 0xC2u && b0 <= 0xDFu && s.size() >= 2u) {
+        const auto b1 = static_cast<unsigned char>(s[1]);
+        if ((b1 & 0xC0u) != 0x80u) return true;
+        cp = ((static_cast<std::uint32_t>(b0 & 0x1Fu)) << 6) | static_cast<std::uint32_t>(b1 & 0x3Fu);
+    } else if (b0 >= 0xE0u && b0 <= 0xEFu && s.size() >= 3u) {
+        const auto b1 = static_cast<unsigned char>(s[1]);
+        const auto b2 = static_cast<unsigned char>(s[2]);
+        if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) return true;
+        cp = ((static_cast<std::uint32_t>(b0 & 0x0Fu)) << 12) | ((static_cast<std::uint32_t>(b1 & 0x3Fu)) << 6)
+            | static_cast<std::uint32_t>(b2 & 0x3Fu);
+    } else {
+        return true;
+    }
+
+    // Latin-1 Supplement (U+0080..U+00FF)
+    if (cp <= 0x00FFu) return (cp >= 0x00C0u && cp <= 0x00D6u) || (cp >= 0x00D8u && cp <= 0x00DEu);
+    // Latin Extended-A (U+0100..U+017F)
+    if (cp <= 0x017Fu) {
+        if (cp <= 0x0137u) return (cp & 1u) == 0u;
+        if (cp == 0x0138u) return false;
+        if (cp <= 0x0148u) return (cp & 1u) == 1u;
+        if (cp == 0x0149u) return false;
+        if (cp <= 0x0177u) return (cp & 1u) == 0u;
+        if (cp == 0x0178u) return true;
+        if (cp <= 0x017Eu) return (cp & 1u) == 1u;
+        return false;
+    }
+    // Greek & Coptic (U+0370..U+03FF)
+    if (cp >= 0x0370u && cp <= 0x03FFu) {
+        return cp == 0x0386u || (cp >= 0x0388u && cp <= 0x038Au) || cp == 0x038Cu || (cp >= 0x038Eu && cp <= 0x038Fu)
+            || (cp >= 0x0391u && cp <= 0x03A1u) || (cp >= 0x03A3u && cp <= 0x03ABu);
+    }
+    // Cyrillic (U+0400..U+045F)
+    if (cp >= 0x0400u && cp <= 0x045Fu) return cp <= 0x042Fu;
+    // Conservative fail-closed for remaining Unicode scripts.
+    return true;
+}
+
+}  // namespace
+
+bool isQt612UnregisterCrashName(std::string_view fileName)
+{
+    const std::size_t slash = fileName.rfind('/');
+    const std::string_view leaf = (slash == std::string_view::npos) ? fileName : fileName.substr(slash + 1u);
+    const std::string lower = lowerAscii(std::string(leaf));
+    std::size_t suffixLen = 0;
+    if (endsWith(lower, ".qml") || endsWith(lower, ".mjs")) {
+        suffixLen = 4u;
+    } else if (endsWith(lower, ".js")) {
+        suffixLen = 3u;
+    } else {
+        return false;
+    }
+    if (leaf.size() <= suffixLen) return false;
+    const std::string_view base = leaf.substr(0, leaf.size() - suffixLen);
+    if (!startsWithQtUpper(base)) return false;
+
+    // 1. Any ASCII whitespace that Qt's qNormalizeType alters or drops:
+    //    - non-' ' whitespace (\t, \n, \r, \v, \f),
+    //    - leading space,
+    //    - space whose left or right neighbor is not an ASCII identifier char
+    //      (note: `_QMLTYPE_0` immediately follows `base`, so right neighbor at end is '_').
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        const char c = base[i];
+        if (!isAsciiSpace(c)) continue;
+        if (c != ' ' || i == 0u) return true;
+        const char prev = base[i - 1u];
+        const char next = (i + 1u < base.size()) ? base[i + 1u] : '_';
+        if (!isQtIdentChar(prev) || !isQtIdentChar(next)) return true;
+    }
+
+    // 2. Standalone C++ type keywords rewritten by QMetaObject::normalizedType inside
+    //    `<base>_QMLTYPE_0*` or `QQmlListProperty<<base>_QMLTYPE_0>` (after `,` or `<`, or `const`).
+    for (std::size_t i = 0; i < base.size();) {
+        if (!isQtIdentChar(base[i])) {
+            ++i;
+            continue;
+        }
+        const std::size_t start = i;
+        while (i < base.size() && isQtIdentChar(base[i])) ++i;
+        // `_QMLTYPE_0` starts with '_' (an ident char), so a token reaching the end of `base`
+        // merges into `<tok>_QMLTYPE_0` and is NOT a standalone C++ keyword.
+        if (i == base.size()) break;
+        const std::string_view tok = base.substr(start, i - start);
+        if (tok == "const") return true;
+        if (start > 0u && (base[start - 1u] == ',' || base[start - 1u] == '<')) {
+            if (tok == "class" || tok == "struct" || tok == "enum" || tok == "unsigned" || tok == "signed") return true;
+            if ((tok == "short" || tok == "long") && base[i] == ' ') {
+                const std::string_view rest = base.substr(i + 1u);
+                if (rest.rfind("int", 0) == 0 && rest.size() > 3u && !isQtIdentChar(rest[3])) return true;
+                if (tok == "long" && rest.rfind("long", 0) == 0 && rest.size() > 4u && !isQtIdentChar(rest[4]))
+                    return true;
+            }
+        }
+    }
+    return false;
 }
 
 #if !defined(_WIN32)

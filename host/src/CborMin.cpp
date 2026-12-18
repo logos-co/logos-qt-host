@@ -463,7 +463,7 @@ ParseResult<ViewConfig> decodeViewConfigInput(const std::uint8_t* data, std::siz
                     std::size_t vb = 0;
                     std::size_t ve = 0;
                     if (!r.readTstr(sv, vb, ve, res.error)) return res;
-                    if (sv != "logos.hash-suite.blake3-256") {
+                    if (sv != kQtViewConfigHashSuite) {
                         res.versionMismatch = true;
                         res.error = "schema_commitment.hash_suite mismatch for qt_view.config";
                         return res;
@@ -488,7 +488,7 @@ ParseResult<ViewConfig> decodeViewConfigInput(const std::uint8_t* data, std::siz
                     std::size_t vb = 0;
                     std::size_t ve = 0;
                     if (!r.readTstr(sv, vb, ve, res.error)) return res;
-                    if (sv != "logos.hash-profile.2026-08.choice-index") {
+                    if (sv != kQtViewConfigHashProfile) {
                         res.versionMismatch = true;
                         res.error = "schema_commitment.hash_profile mismatch for qt_view.config";
                         return res;
@@ -499,7 +499,7 @@ ParseResult<ViewConfig> decodeViewConfigInput(const std::uint8_t* data, std::siz
                     std::size_t vb = 0;
                     std::size_t ve = 0;
                     if (!r.readTstr(sv, vb, ve, res.error)) return res;
-                    if (sv != "logos.commitment-model.2026-10") {
+                    if (sv != kQtViewConfigCommitmentModel) {
                         res.versionMismatch = true;
                         res.error = "schema_commitment.commitment_model mismatch for qt_view.config";
                         return res;

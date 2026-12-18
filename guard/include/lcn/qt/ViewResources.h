@@ -42,6 +42,11 @@ bool isCompiledQml(std::string_view path);
 // a line that loads a native plugin.
 std::optional<std::string> qmldirProblem(std::string_view qmldir);
 
+// A QML/JS/MJS document filename whose generated QML type name Qt 6.12.1 cannot unregister (pointer
+// or list type differs under QMetaObject::normalizedType), which ends the process when the view is
+// opened a second time [G1165, Q5-C3]. Pure C++17, zero Qt dependency.
+bool isQt612UnregisterCrashName(std::string_view fileName);
+
 // How one folder is checked.
 struct FolderRules {
     // The backend library the app declares, relative to the folder with `/` between elements (as

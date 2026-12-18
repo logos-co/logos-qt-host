@@ -13,16 +13,16 @@ set(CMAKE_AUTOMOC ON)
 # The library uses Qt's private API (the V4 frames, the qmldir parser, the shortcut map), which holds
 # for one Qt version only: hostPkgs' (nix/host-pkgs.nix), passed in by the flake, never typed here.
 set(LCN_QT_VERSION "" CACHE STRING "The one Qt version this library builds against (hostPkgs')")
-# logos-view-module-runtime's qt-sdk/include: the one list of QML modules a view may load
-# (logos/qt/view/qml_imports.hpp), which logos-qml-check reads too [G1160].
-set(LCN_QML_IMPORTS_DIR "" CACHE PATH "logos-view-module-runtime's qt-sdk/include folder")
+# Canonical list of QML modules a view may load (<lcn/qt/qml_imports.hpp> + compat
+# <logos/qt/view/qml_imports.hpp>), owned by logos-qt-host [G1210, retiring G1160].
+set(LCN_QML_IMPORTS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../include" CACHE PATH "Folder holding lcn/qt/qml_imports.hpp")
 option(LCN_BUILD_TESTS "Build the guard's tests" ON)
 
 if(LCN_QT_VERSION STREQUAL "")
   message(FATAL_ERROR "LCN_QT_VERSION must name hostPkgs' Qt version")
 endif()
-if(NOT EXISTS "${LCN_QML_IMPORTS_DIR}/logos/qt/view/qml_imports.hpp")
-  message(FATAL_ERROR "LCN_QML_IMPORTS_DIR must name logos-view-module-runtime's qt-sdk/include folder")
+if(NOT EXISTS "${LCN_QML_IMPORTS_DIR}/lcn/qt/qml_imports.hpp")
+  message(FATAL_ERROR "LCN_QML_IMPORTS_DIR must contain lcn/qt/qml_imports.hpp")
 endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network Qml Quick GuiPrivate QmlPrivate QuickPrivate QuickTemplates2Private QuickWidgets)
@@ -98,7 +98,10 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 install(TARGETS lcn_qt_guard lcn_qt_guard_widgets lcn_qt_guard_headers EXPORT LcnQtGuardTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/lcn DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-# The one list travels with the headers that read it, so a consumer needs no second include path.
+# The canonical QML import list (and compatibility header) travel with the guard headers so a
+# consumer needs no second include path [G1210].
+install(FILES "${LCN_QML_IMPORTS_DIR}/lcn/qt/qml_imports.hpp"
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/lcn/qt)
 install(FILES "${LCN_QML_IMPORTS_DIR}/logos/qt/view/qml_imports.hpp"
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/logos/qt/view)
 install(EXPORT LcnQtGuardTargets NAMESPACE LcnQt:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/LcnQtGuard)

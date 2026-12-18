@@ -77,13 +77,17 @@ const QStringList& offListQtModules(const QStringList& qtRoots)
 // only, a comma before a C++ word (`Shapes,class-a.qml`). Qt's own normalizedType decides.
 bool qtEndsTheProcessOnTheTypeOf(const QString& fileName)
 {
-    static const QStringList kDocumentSuffixes
-        = {QStringLiteral(".qml"), QStringLiteral(".js"), QStringLiteral(".mjs")};
-    if (fileName.size() <= 4
-        || std::none_of(kDocumentSuffixes.cbegin(), kDocumentSuffixes.cend(),
-            [&fileName](const QString& suffix) { return fileName.endsWith(suffix, Qt::CaseInsensitive); }))
+    // Strip the exact document suffix length (4 for .qml/.mjs, 3 for .js) [Q5-C3].
+    qsizetype suffixLen = 0;
+    if (fileName.endsWith(QStringLiteral(".qml"), Qt::CaseInsensitive)
+        || fileName.endsWith(QStringLiteral(".mjs"), Qt::CaseInsensitive))
+        suffixLen = 4;
+    else if (fileName.endsWith(QStringLiteral(".js"), Qt::CaseInsensitive))
+        suffixLen = 3;
+    else
         return false;
-    const QString base = fileName.chopped(4);
+    if (fileName.size() <= suffixLen) return false;
+    const QString base = fileName.chopped(suffixLen);
     if (!base.at(0).isUpper()) return false;
     const QByteArray name = base.toUtf8() + QByteArrayLiteral("_QMLTYPE_0");
     const QByteArray pointer = name + '*';

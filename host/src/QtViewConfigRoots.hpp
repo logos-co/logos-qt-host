@@ -1,13 +1,18 @@
 #pragma once
-// QtViewConfigRoots.hpp: exact 32-byte schema commitment roots for `schema/qt_view_config.cddl`
-// (`qt_view.config`), recomputed by `tests/names/config_roots_ref.nim` against `logos-sdk-common`
-// and verified on every build by the `qt-host-config-roots` flake check [SPEC CONFIG §6 l.203-206,
-// G1182, Q2-R1]. Do not hand-edit.
+// QtViewConfigRoots.hpp: exact 32-byte schema commitment roots and pinned commitment identifiers for
+// `schema/qt_view_config.cddl` (`qt_view.config`), recomputed by `tests/names/config_roots_ref.nim`
+// against `logos-sdk-common` and verified on every build by the `qt-host-config-roots` flake check
+// [SPEC CONFIG §6 l.203-206, G1182, Q2-R1, Q5-C1]. Do not hand-edit.
 
 #include <array>
 #include <cstdint>
 
 namespace lcn::qt_host {
+
+inline constexpr const char* kQtViewConfigRootRule = "qt_view.config";
+inline constexpr const char* kQtViewConfigCommitmentModel = "logos.commitment-model.2026-10";
+inline constexpr const char* kQtViewConfigHashProfile = "logos.hash-profile.2026-08.choice-index";
+inline constexpr const char* kQtViewConfigHashSuite = "logos.hash-suite.blake3-256";
 
 inline constexpr const char* kQtViewConfigSchemaRootHex
     = "b9da62e98a04c9759244ad368a8c87ce163db885b5b7a5f68783c7cc9f7944bf";

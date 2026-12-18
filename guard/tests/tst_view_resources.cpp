@@ -16,10 +16,7 @@ using namespace lcn::qt::resources;
 
 namespace {
 
-std::string bytes(std::initializer_list<unsigned char> b)
-{
-    return std::string(b.begin(), b.end());
-}
+std::string bytes(std::initializer_list<unsigned char> b) { return std::string(b.begin(), b.end()); }
 
 bool write(const QString& path, const QByteArray& data)
 {
@@ -91,16 +88,24 @@ private slots:
     void aQmldirByteOutsideAsciiRefusesIt()
     {
         const std::string outside = "holds a byte outside ASCII, which Qt may read as a space";
-        for (const char* line : {"plugin\xC2\xA0" "evil", "plugin\xE2\x80\x83" "evil", "\xE3\x80\x80plugin evil",
-                                 "optional\xE2\x80\x83plugin evil", "plugin\xC2\x85" "evil", "plugin\xE1\x9A\x80" "evil"}) {
+        for (const char* line : {"plugin\xC2\xA0"
+                                 "evil",
+                 "plugin\xE2\x80\x83"
+                 "evil",
+                 "\xE3\x80\x80plugin evil", "optional\xE2\x80\x83plugin evil",
+                 "plugin\xC2\x85"
+                 "evil",
+                 "plugin\xE1\x9A\x80"
+                 "evil"}) {
             const std::string q = std::string("module Foo\n") + line + "\n";
             QVERIFY2(!hasPluginLine(q), line);
             QCOMPARE(qmldirProblem(q).value_or(""), outside);
         }
         QCOMPARE(qmldirProblem("# caf\xC3\xA9\nmodule Foo\n").value_or(""), outside);
-        for (const char* line : {"plugin\tevil", "\vplugin evil", "plugin\fevil", "\rplugin evil", "optional\tplugin evil"})
+        for (const char* line :
+            {"plugin\tevil", "\vplugin evil", "plugin\fevil", "\rplugin evil", "optional\tplugin evil"})
             QCOMPARE(qmldirProblem(std::string("module Foo\n") + line + "\n").value_or(""),
-                     std::string("loads a native plugin"));
+                std::string("loads a native plugin"));
         QVERIFY(!qmldirProblem("module Foo\ntypeinfo foo.qmltypes\nMain 1.0 Main.qml\n"));
     }
 
@@ -108,11 +113,14 @@ private slots:
     void compiledQmlIsFoundByName()
     {
         for (const char* name : {"ui/qml/Main.qmlc", "ui/qml/Main.QMLC", "ui/qml/lib.jsc", "ui/qml/mod.mjsc",
-                                 "ui/qml/Mod.MJSC", "ui/qml/Main.qmlc.", "ui/qml/Main.qmlc ", "x.jsc",
-                                 "ui/qml/a.j\xC5\xBF" "c", "ui/qml/m.mj\xC5\xBF" "c"})
+                 "ui/qml/Mod.MJSC", "ui/qml/Main.qmlc.", "ui/qml/Main.qmlc ", "x.jsc",
+                 "ui/qml/a.j\xC5\xBF"
+                 "c",
+                 "ui/qml/m.mj\xC5\xBF"
+                 "c"})
             QVERIFY2(isCompiledQml(name), name);
         for (const char* name : {"ui/qml/Main.qml", "ui/qml/app.js", "ui/qml/mod.mjs", "ui/qml/Main.qmlcache",
-                                 "ui/qml/qmlc", "ui/qml/jsc", "ui/qmlc/Main.qml", ""})
+                 "ui/qml/qmlc", "ui/qml/jsc", "ui/qmlc/Main.qml", ""})
             QVERIFY2(!isCompiledQml(name), name);
     }
 
@@ -120,17 +128,42 @@ private slots:
     void anHfsIgnoredCharacterIsFound()
     {
         const std::pair<const char*, const char*> found[] = {
-            {"ui/qml/qml\xE2\x80\x8C" "dir", "U+200C"}, {"ui/qml/a.js\xE2\x80\x8D" "c", "U+200D"},
-            {"ui/qml/b.dy\xE2\x80\x8Flib", "U+200F"},   {"\xE2\x80\xAAqmldir", "U+202A"},
-            {"ui/\xE2\x80\xACqml/Main.qml", "U+202C"},  {"ui/qml/x\xE2\x80\xAE", "U+202E"},
-            {"ui/qml/\xE2\x81\xAA" "a.qml", "U+206A"},  {"ui/qml/a\xE2\x81\xAD.qml", "U+206D"},
-            {"ui/qml/a.qml\xE2\x81\xAF", "U+206F"},     {"\xEF\xBB\xBFui/qml/qmldir", "U+FEFF"},
+            {"ui/qml/qml\xE2\x80\x8C"
+             "dir",
+                "U+200C"},
+            {"ui/qml/a.js\xE2\x80\x8D"
+             "c",
+                "U+200D"},
+            {"ui/qml/b.dy\xE2\x80\x8Flib", "U+200F"},
+            {"\xE2\x80\xAAqmldir", "U+202A"},
+            {"ui/\xE2\x80\xACqml/Main.qml", "U+202C"},
+            {"ui/qml/x\xE2\x80\xAE", "U+202E"},
+            {"ui/qml/\xE2\x81\xAA"
+             "a.qml",
+                "U+206A"},
+            {"ui/qml/a\xE2\x81\xAD.qml", "U+206D"},
+            {"ui/qml/a.qml\xE2\x81\xAF", "U+206F"},
+            {"\xEF\xBB\xBFui/qml/qmldir", "U+FEFF"},
         };
         for (const auto& [name, cp] : found) QCOMPARE(hfsIgnoredChar(name).value_or(""), std::string(cp));
-        for (const char* name : {"ui/qml/qmldir", "ui/qml/Main.qml", "", "ab", "ui/qml/q\xE2\x80\x8B" "dir",
-                                 "ui/qml/q\xE2\x80\x90" "dir", "ui/qml/q\xE2\x80\xA9" "dir", "ui/qml/q\xE2\x80\xAF" "dir",
-                                 "ui/qml/q\xE2\x81\xA9" "dir", "ui/qml/q\xE2\x81\xB0" "dir", "ui/qml/q\xEF\xBB\xBE" "dir",
-                                 "ui/qml/caf\xC3\xA9.qml", "ui/qml/a.j\xC5\xBF" "c"})
+        for (const char* name : {"ui/qml/qmldir", "ui/qml/Main.qml", "", "ab",
+                 "ui/qml/q\xE2\x80\x8B"
+                 "dir",
+                 "ui/qml/q\xE2\x80\x90"
+                 "dir",
+                 "ui/qml/q\xE2\x80\xA9"
+                 "dir",
+                 "ui/qml/q\xE2\x80\xAF"
+                 "dir",
+                 "ui/qml/q\xE2\x81\xA9"
+                 "dir",
+                 "ui/qml/q\xE2\x81\xB0"
+                 "dir",
+                 "ui/qml/q\xEF\xBB\xBE"
+                 "dir",
+                 "ui/qml/caf\xC3\xA9.qml",
+                 "ui/qml/a.j\xC5\xBF"
+                 "c"})
             QVERIFY2(!hfsIgnoredChar(name), name);
     }
 
@@ -138,10 +171,10 @@ private slots:
     void aQmldirIsFoundWithoutCase()
     {
         for (const char* name : {"ui/qml/qmldir", "ui/qml/QMLDIR", "ui/qml/Qmldir", "ui/qml/QmlDir", "qmldir",
-                                 "ui/qml/qmldir.", "ui/qml/qmldir ", "ui/qml/QMLDIR. "})
+                 "ui/qml/qmldir.", "ui/qml/qmldir ", "ui/qml/QMLDIR. "})
             QVERIFY2(isQmldir(name), name);
-        for (const char* name : {"ui/qml/qmldir.txt", "ui/qml/myqmldir", "ui/qml/qmldir2", "ui/qml/qml_dir",
-                                 "ui/qmldir/Main.qml", ""})
+        for (const char* name :
+            {"ui/qml/qmldir.txt", "ui/qml/myqmldir", "ui/qml/qmldir2", "ui/qml/qml_dir", "ui/qmldir/Main.qml", ""})
             QVERIFY2(!isQmldir(name), name);
     }
 
@@ -158,22 +191,38 @@ private slots:
         QTest::addColumn<QString>("name");
         QTest::addColumn<QByteArray>("content");
         QTest::addColumn<QString>("refused");
-        QTest::newRow("ELF named x.png") << "icons/x.png" << QByteArray("\x7F" "ELF\x02\x01", 6)
+        QTest::newRow("ELF named x.png") << "icons/x.png"
+                                         << QByteArray("\x7F"
+                                                       "ELF\x02\x01",
+                                                6)
                                          << "icons/x.png: is native code";
-        QTest::newRow("fat 64") << "qml/data.bin" << QByteArray("\xCA\xFE\xBA\xBF", 4) << "qml/data.bin: is native code";
+        QTest::newRow("fat 64") << "qml/data.bin" << QByteArray("\xCA\xFE\xBA\xBF", 4)
+                                << "qml/data.bin: is native code";
         QTest::newRow("a .so by name") << "qml/libx.so" << QByteArray("x") << "qml/libx.so: is native code";
         QTest::newRow("QMLDIR loads a plugin") << "qml/sub/QMLDIR" << QByteArray("module Sub\nplugin evil\n")
                                                << "qml/sub/QMLDIR: is a qmldir that loads a native plugin";
         QTest::newRow("U+00A0 before plugin")
-            << "qml/sub/qmldir" << QByteArray("module Sub\nplugin\xC2\xA0" "evil\n")
+            << "qml/sub/qmldir"
+            << QByteArray("module Sub\nplugin\xC2\xA0"
+                          "evil\n")
             << "qml/sub/qmldir: is a qmldir that holds a byte outside ASCII, which Qt may read as a space";
-        QTest::newRow("a.j<U+017F>c") << QString::fromUtf8("qml/a.j\xC5\xBF" "c") << QByteArray("x")
-                                      << QString::fromUtf8("qml/a.j\xC5\xBF" "c: is compiled QML, which Qt's disk cache "
+        QTest::newRow("a.j<U+017F>c") << QString::fromUtf8("qml/a.j\xC5\xBF"
+                                                           "c")
+                                      << QByteArray("x")
+                                      << QString::fromUtf8("qml/a.j\xC5\xBF"
+                                                           "c: is compiled QML, which Qt's disk cache "
                                                            "could load in place of its source");
-        QTest::newRow("qml<U+200C>dir") << QString::fromUtf8("qml/qml\xE2\x80\x8C" "dir") << QByteArray("module X\n")
-                                         << QString::fromUtf8("qml/qml\xE2\x80\x8C" "dir: has U+200C in its name, "
-                                                              "which HFS+ ignores");
-        QTest::newRow("an ELF qmldir") << "qml/x/qmldir" << QByteArray("\x7F" "ELF", 4) << "qml/x/qmldir: is native code";
+        QTest::newRow("qml<U+200C>dir") << QString::fromUtf8("qml/qml\xE2\x80\x8C"
+                                                             "dir")
+                                        << QByteArray("module X\n")
+                                        << QString::fromUtf8("qml/qml\xE2\x80\x8C"
+                                                             "dir: has U+200C in its name, "
+                                                             "which HFS+ ignores");
+        QTest::newRow("an ELF qmldir") << "qml/x/qmldir"
+                                       << QByteArray("\x7F"
+                                                     "ELF",
+                                              4)
+                                       << "qml/x/qmldir: is native code";
     }
     void eachPlantedFileRefusesTheFolder()
     {
@@ -205,15 +254,18 @@ private slots:
     {
         QTest::addColumn<QString>("name");
         QTest::addColumn<QString>("refused");
-        QTest::newRow("qmldir") << QStringLiteral("extra/qmldir") << QStringLiteral("extra/qmldir: is a link named qmldir");
-        QTest::newRow("QMLDIR") << QStringLiteral("extra/QMLDIR") << QStringLiteral("extra/QMLDIR: is a link named qmldir");
+        QTest::newRow("qmldir") << QStringLiteral("extra/qmldir")
+                                << QStringLiteral("extra/qmldir: is a link named qmldir");
+        QTest::newRow("QMLDIR") << QStringLiteral("extra/QMLDIR")
+                                << QStringLiteral("extra/QMLDIR: is a link named qmldir");
         QTest::newRow("compiled QML") << QStringLiteral("extra/Main.qmlc")
                                       << QStringLiteral("extra/Main.qmlc: is a link named as compiled QML");
         QTest::newRow("a library") << QStringLiteral("extra/libx.so")
                                    << QStringLiteral("extra/libx.so: is a link named as native code");
-        QTest::newRow("a versioned library") << QStringLiteral("extra/libx.so.1")
-                                             << QStringLiteral("extra/libx.so.1: is a link named as native code");
-        QTest::newRow("a DLL") << QStringLiteral("extra/x.DLL") << QStringLiteral("extra/x.DLL: is a link named as native code");
+        QTest::newRow("a versioned library")
+            << QStringLiteral("extra/libx.so.1") << QStringLiteral("extra/libx.so.1: is a link named as native code");
+        QTest::newRow("a DLL") << QStringLiteral("extra/x.DLL")
+                               << QStringLiteral("extra/x.DLL: is a link named as native code");
     }
     void aLinkNamedAsQtReadsItIsRefusedInADevelopersFolderToo()
     {
@@ -252,20 +304,29 @@ private slots:
     {
         QTemporaryDir dir;
         plantPlainView(dir.path());
-        QVERIFY(write(dir.path() + "/lib/libbackend.so", QByteArray("\x7F" "ELF", 4)));
+        QVERIFY(write(dir.path() + "/lib/libbackend.so",
+            QByteArray("\x7F"
+                       "ELF",
+                4)));
         FolderRules rules;
         rules.exemptBackend = "lib/libbackend.so";
         QCOMPARE(refusedOf(dir.path(), rules), std::string());
-        QVERIFY(write(dir.path() + "/lib/libother.so", QByteArray("\x7F" "ELF", 4)));
+        QVERIFY(write(dir.path() + "/lib/libother.so",
+            QByteArray("\x7F"
+                       "ELF",
+                4)));
         QCOMPARE(refusedOf(dir.path(), rules), std::string("lib/libother.so: is native code"));
         // Exempt as native code only: under a compiled-QML name it is still refused.
         QTemporaryDir other;
         plantPlainView(other.path());
-        QVERIFY(write(other.path() + "/qml/x.qmlc", QByteArray("\x7F" "ELF", 4)));
+        QVERIFY(write(other.path() + "/qml/x.qmlc",
+            QByteArray("\x7F"
+                       "ELF",
+                4)));
         FolderRules qmlc;
         qmlc.exemptBackend = "qml/x.qmlc";
         QCOMPARE(refusedOf(other.path(), qmlc),
-                 std::string("qml/x.qmlc: is compiled QML, which Qt's disk cache could load in place of its source"));
+            std::string("qml/x.qmlc: is compiled QML, which Qt's disk cache could load in place of its source"));
     }
 
     void theWalkIsBounded()
@@ -303,19 +364,43 @@ private slots:
         QTest::newRow("control: a small letter first") << "qml/main - copy.qml" << false;
         QTest::newRow("control: not a document") << "qml/Main - Copy.txt" << false;
         QTest::newRow("control: a comma before a word, Shapes,round.qml") << "qml/Shapes,round.qml" << false;
+        // [Q5-C3] Exact 3-char .js suffix, C++ keywords, punctuation, and Unicode uppercase lead.
+        QTest::newRow("js single trailing space, A .js") << "qml/A .js" << false;
+        QTest::newRow("js double trailing space, A  .js") << "qml/A  .js" << true;
+        QTest::newRow("Foo,const-a.qml") << "qml/Foo,const-a.qml" << true;
+        QTest::newRow("Foo,const.qml (merges with _QMLTYPE_0)") << "qml/Foo,const.qml" << false;
+        QTest::newRow("Bar,unsigned-a.qml") << "qml/Bar,unsigned-a.qml" << true;
+        QTest::newRow("Bar,unsigned.qml (merges with _QMLTYPE_0)") << "qml/Bar,unsigned.qml" << false;
+        QTest::newRow("Foo,struct-a.qml") << "qml/Foo,struct-a.qml" << true;
+        QTest::newRow("Foo,enum-a.qml") << "qml/Foo,enum-a.qml" << true;
+        QTest::newRow("Foo,signed-a.qml") << "qml/Foo,signed-a.qml" << true;
+        QTest::newRow("Foo<1>.qml") << "qml/Foo<1>.qml" << false;
+        QTest::newRow("Foo*Bar.qml") << "qml/Foo*Bar.qml" << false;
+        QTest::newRow("Foo &Bar.qml") << "qml/Foo &Bar.qml" << true;
+        QTest::newRow("Unicode upper Écran - Copy.qml") << QString::fromUtf8("qml/\xc3\x89"
+                                                                             "cran - Copy.qml")
+                                                        << true;
+        QTest::newRow("Unicode upper Écran.qml") << QString::fromUtf8("qml/\xc3\x89"
+                                                                      "cran.qml")
+                                                 << false;
+        QTest::newRow("Unicode lower écran - Copy.qml") << QString::fromUtf8("qml/\xc3\xa9"
+                                                                             "cran - Copy.qml")
+                                                        << false;
     }
     void aNameQtCannotUnregisterATypeByIsRefused()
     {
         QFETCH(QString, file);
         QFETCH(bool, refused);
+        // [Q5-C3] Qt-free ViewResources::isQt612UnregisterCrashName must match Qt's QMetaObject::normalizedType.
+        QCOMPARE(isQt612UnregisterCrashName(file.toUtf8().toStdString()), refused);
         QTemporaryDir install;
         plantPlainView(install.path());
         QVERIFY(write(install.path() + "/" + file, "import QtQuick\nItem {}\n"));
         const QString entry = install.path() + "/qml/Main.qml";
         if (refused)
             QTest::ignoreMessage(QtWarningMsg,
-                                 QRegularExpression("^Refused the view of \"x\": .* has a name Qt 6\\.12\\.1 cannot "
-                                                    "unregister a type by .*so the view is not loaded$"));
+                QRegularExpression("^Refused the view of \"x\": .* has a name Qt 6\\.12\\.1 cannot "
+                                   "unregister a type by .*so the view is not loaded$"));
         const QString line = lcn::qt::sandbox::refuseViewFolders(install.path(), entry, QString(), false, "x");
         QCOMPARE(!line.isEmpty(), refused);
         // The same in a developer's source folder.
@@ -333,16 +418,18 @@ private slots:
         plantPlainView(source.path());
         const QString entry = source.path() + "/qml/Main.qml";
         QCOMPARE(lcn::qt::sandbox::untrustedRoots(install.path(), entry),
-                 QStringList({install.path(), source.path() + "/qml"}));
+            QStringList({install.path(), source.path() + "/qml"}));
         QCOMPARE(lcn::qt::sandbox::untrustedRoots(install.path(), install.path() + "/Main.qml"),
-                 QStringList({install.path()}));
+            QStringList({install.path()}));
         QCOMPARE(lcn::qt::sandbox::refuseViewFolders(install.path(), entry), QString());
 
         // A link in the source folder: refused unless it is a developer's; in the install folder always.
         QVERIFY(QFile::link(entry, source.path() + "/qml/.#Main.qml"));
-        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^Refused the view of \"x\": .*is a link, so the view is not loaded$"));
+        QTest::ignoreMessage(
+            QtWarningMsg, QRegularExpression("^Refused the view of \"x\": .*is a link, so the view is not loaded$"));
         QVERIFY(!lcn::qt::sandbox::refuseViewFolders(install.path(), entry, QString(), false, "x").isEmpty());
-        QTest::ignoreMessage(QtInfoMsg, QRegularExpression("^Skipped the link \".*/qml/\\.#Main\\.qml\" in the QML source folder of \"x\""));
+        QTest::ignoreMessage(QtInfoMsg,
+            QRegularExpression("^Skipped the link \".*/qml/\\.#Main\\.qml\" in the QML source folder of \"x\""));
         QCOMPARE(lcn::qt::sandbox::refuseViewFolders(install.path(), entry, QString(), true, "x"), QString());
         QVERIFY(QFile::link(install.path() + "/qml/Main.qml", install.path() + "/qml/.#Main.qml"));
         QTest::ignoreMessage(QtWarningMsg, QRegularExpression("^Refused the view of \"x\": .*is a link"));
