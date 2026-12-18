@@ -406,6 +406,13 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     inside the view's folder must make their type (Fable's review of Q1's leftovers plan, §2), so a refusal
     outside cannot be a probe that makes nothing. `TextSelection.document`, new, is the text's own `textDocument`, whose writes are
     the known limit: a row checks it is no other object.
+  - **A limit those two refusals show** (Fable's code review of Q1's leftovers, point 4): for a type named in QML
+    text, Qt looks for its file on disk first and asks the interceptor only if the file is there
+    (`qqmlimport.cpp` l.676, then l.688). So a view that is sandboxed but not confined can tell, from the two
+    errors ("… is not a type", or the interceptor's "Invalid null URL", `qqmltypeloader.cpp` l.299), whether a
+    file named like a QML type exists in a folder it names; it learns nothing of the file. In a confined view
+    host the folder cannot be read, and both cases give the first error (Basecamp's `wayland_isolation_test`
+    D and E show the two). No code changes for it.
   - **JS globals and `Qt`:** only `Qt.escapeHtml` is new, and the `URL` and `URLSearchParams` prototypes now have
     members; nothing loads. Types written in QML and singletons: the text-editing menu and its actions (G1167),
     `DoubleSpinBox`, `QtQuick.Color` and `QML.Easing`.
