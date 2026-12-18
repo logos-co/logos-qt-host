@@ -9,6 +9,8 @@
   src,
   version,
   commonSrc,
+  sdkCppSrc,
+  designSystemSrc,
   stubcheckPkg,
   guardPkg,
   viewKitQmlPkg,
@@ -19,9 +21,31 @@ let
   isLinux = hostPkgs.stdenv.hostPlatform.isLinux;
   qt6 = hostPkgs.qt6;
   typesDir = "${commonSrc}/logos_sdk_common/testing/generated";
+  sdkCppIncludeDir = "${sdkCppSrc}/include";
   qtQmlDir = "${qt6.qtdeclarative}/${qt6.qtbase.qtQmlPrefix}";
   qtPluginsDir = "${qt6.qtbase}/${qt6.qtbase.qtPluginPrefix}";
   ext = if hostPkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";
+
+  # [B2-C2] Build `Logos::DesignSystem` (`Logos.Theme`, `Logos.Icons`, `Logos.Controls`,
+  # `Logos.Layouts`) strictly against `hostPkgs`'s exact Qt 6.12.1 (zero `Qt6::Widgets`,
+  # static `/qt/qml` `RESOURCE_PREFIX` + `WHOLE_ARCHIVE` umbrella matching `QmlSandbox.cpp:109-112`).
+  designSystemPkg = hostPkgs.stdenv.mkDerivation {
+    pname = "logos-design-system";
+    version = "1.0.0";
+    src = designSystemSrc;
+    nativeBuildInputs = [
+      hostPkgs.cmake
+      hostPkgs.ninja
+    ];
+    buildInputs = [
+      qt6.qtbase
+      qt6.qtdeclarative
+    ];
+    dontWrapQtApps = true;
+    cmakeFlags = [
+      "-DCMAKE_BUILD_TYPE=Release"
+    ];
+  };
 
   linuxWaylandNative = lib.optionals isLinux [
     hostPkgs.pkg-config
@@ -52,6 +76,7 @@ let
       buildInputs = [
         guardPkg
         viewKitQmlPkg
+        designSystemPkg
         stubcheckPkg
         lcnMemberPkg
         qt6.qtbase
@@ -60,10 +85,12 @@ let
       cmakeFlags = [
         "-DLCN_QT_VERSION=${qt6.qtbase.version}"
         "-DLCN_TYPES_DIR=${typesDir}"
+        "-DLCN_SDK_CPP_DIR=${sdkCppIncludeDir}"
         "-DLCN_MEMBER_DIR=${lcnMemberPkg}"
         "-DLCN_STUBCHECK_DIR=${stubcheckPkg}"
         "-DLCN_GUARD_DIR=${guardPkg}"
         "-DLCN_VIEW_KIT_QML_DIR=${viewKitQmlPkg}"
+        "-DLCN_DESIGN_SYSTEM_DIR=${designSystemPkg}"
         "-DLCN_QT_QML_DIR=${qtQmlDir}"
         "-DLCN_QT_PLUGINS_DIR=${qtPluginsDir}"
         "-DLCN_BUILD_TESTS=${if tests then "ON" else "OFF"}"
@@ -283,6 +310,7 @@ in
         buildInputs = [
           guardPkg
           viewKitQmlPkg
+          designSystemPkg
           stubcheckPkg
           lcnMemberPkg
           qt6.qtbase
@@ -292,10 +320,12 @@ in
         cmakeFlags = [
           "-DLCN_QT_VERSION=${qt6.qtbase.version}"
           "-DLCN_TYPES_DIR=${typesDir}"
+          "-DLCN_SDK_CPP_DIR=${sdkCppIncludeDir}"
           "-DLCN_MEMBER_DIR=${lcnMemberPkg}"
           "-DLCN_STUBCHECK_DIR=${stubcheckPkg}"
           "-DLCN_GUARD_DIR=${guardPkg}"
           "-DLCN_VIEW_KIT_QML_DIR=${viewKitQmlPkg}"
+          "-DLCN_DESIGN_SYSTEM_DIR=${designSystemPkg}"
           "-DLCN_QT_QML_DIR=${qtQmlDir}"
           "-DLCN_QT_PLUGINS_DIR=${qtPluginsDir}"
           "-DLCN_BUILD_TESTS=OFF"
@@ -303,7 +333,8 @@ in
         ] ++ linuxWaylandFlags;
         installPhase = ''
           cd ..
-          files=$(ls src/*.cpp adapter_shim/*.c)
+          files=$(find src -name '*.cpp' | sort)
+          files="$files adapter_shim/lcn_qml_adapter.c"
           clang-tidy -p build --quiet $files
           mkdir -p $out
           echo "qt-host tidy: $(echo $files | wc -w) files, no finding" | tee $out/result

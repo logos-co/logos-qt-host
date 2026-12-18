@@ -127,31 +127,41 @@ bool belongsToView(QObject* obj)
     return isViewEngine(qmlEngine(obj));
 }
 
-// Set on a QLineEdit of an open trusted dialog once it is seen with an echo mode other than Normal: it
-// stays a secret field for the guard while the dialog is open, so a "show password" switch gives the
-// caret back to no view (Fable's code review §6).
-constexpr char kSecretFieldProperty[] = "lcnSecretField";
+// Internal marker set alongside `kSecretFieldProperty` when `TrustedDialog` automatically marked a
+// `QLineEdit` from its echo mode, so closing the dialog resets only auto-marked line edits while
+// preserving `lcnSecretField = true` explicitly set on custom undo-free secret QWidgets [B1-C2].
+constexpr char kSecretFieldAutoProperty[] = "lcnSecretFieldAuto";
 
-// Whether `obj` is a secret field of an open trusted dialog.
+// Whether `obj` is a secret field of an open trusted dialog: either any QWidget explicitly marked
+// with `lcnSecretField = true` or a QLineEdit seen with an echo mode other than Normal [G1166, B1-C2].
 bool isSecretField(QObject* obj)
 {
-    auto* field = qobject_cast<QLineEdit*>(obj);
-    if (!field) return false;
-    auto* dialog = qobject_cast<QDialog*>(field->window());
+    auto* widget = qobject_cast<QWidget*>(obj);
+    if (!widget) return false;
+    auto* dialog = qobject_cast<QDialog*>(widget->window());
     if (!dialog || !state().open.contains(dialog)) return false;
-    if (field->echoMode() != QLineEdit::Normal) field->setProperty(kSecretFieldProperty, true);
-    return field->property(kSecretFieldProperty).toBool();
+    if (auto* field = qobject_cast<QLineEdit*>(widget); field && field->echoMode() != QLineEdit::Normal) {
+        field->setProperty(kSecretFieldProperty, true);
+        field->setProperty(kSecretFieldAutoProperty, true);
+    }
+    return widget->property(kSecretFieldProperty).toBool();
 }
 
-// At each opening the dialog's fields are secret as their echo mode says, and stay so until it closes.
+// At each opening the dialog's QLineEdit fields are secret as their echo mode says, and stay so until
+// it closes. Widgets explicitly marked `lcnSecretField = true` keep their property across reopens.
 void markSecretFields(QDialog* dialog, bool open)
 {
     const QList<QLineEdit*> fields = dialog->findChildren<QLineEdit*>();
     for (QLineEdit* field : fields) {
-        if (!open)
-            field->setProperty(kSecretFieldProperty, QVariant());
-        else if (field->echoMode() != QLineEdit::Normal)
+        if (!open) {
+            if (field->property(kSecretFieldAutoProperty).toBool()) {
+                field->setProperty(kSecretFieldProperty, QVariant());
+                field->setProperty(kSecretFieldAutoProperty, QVariant());
+            }
+        } else if (field->echoMode() != QLineEdit::Normal) {
             field->setProperty(kSecretFieldProperty, true);
+            field->setProperty(kSecretFieldAutoProperty, true);
+        }
     }
 }
 
@@ -319,7 +329,7 @@ private:
     // plan review §3.2]. The rest as QWidget::event answers them.
     static bool answerForSecretField(QObject* obj, QInputMethodQueryEvent* query)
     {
-        auto* field = qobject_cast<QLineEdit*>(obj);
+        auto* field = qobject_cast<QWidget*>(obj);
         if (!field || !engaged() || !isSecretField(field)) return false;
         updateInputMethodBlock();  // a field made secret after it took the focus
         const QRectF fixed(

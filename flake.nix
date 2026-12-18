@@ -9,6 +9,20 @@
     # overlay via `hostPkgs.extend logos-sdk-common.overlays.default` so mkLcnMember works on
     # nixpkgs release-26.11 even before core relocks to v0.1.14.
     logos-core-nim.url = "github:logos-co/logos-core-nim/a4e431b388a7ead7475c2494ee298ecf9807a267";
+    # Header-only C++20 SDK (S1 async RC / RouteSet / CBOR / schema / wipe) powering `Logos.View 1.0`
+    # in `QmlAdapter` (`B2-C1`). Source-only (`flake = false`) so headless packages pull zero extra nodes.
+    logos-sdk-cpp = {
+      url = "github:logos-co/logos-sdk-cpp/f25f36c736d559301ffb434e6a4be3fcc2d01f4e";
+      flake = false;
+    };
+    # Static QML modules (`Logos.Theme`, `Logos.Icons`, `Logos.Controls`, `Logos.Layouts`) built
+    # against `hostPkgs`'s exact Qt 6.12.1 and linked into `lcn-qt-view-host` & `lcn-qt-host` via
+    # `Logos::DesignSystem` (`WHOLE_ARCHIVE`, zero `Qt6::Widgets`) [B2-C2]. Source-only
+    # (`flake = false`) so headless packages pull zero Qt and `flake.lock` gets zero extra nixpkgs.
+    logos-design-system = {
+      url = "github:logos-co/logos-design-system/3154821d5eba598004b3e89208688183474e9c37";
+      flake = false;
+    };
     # [G1142, G1158] Qt and everything in the Qt host's process come from this nixpkgs
     # (nix/host-pkgs.nix): this repository's own, the stable release-26.11 (Qt 6.12.1), its revision in
     # flake.lock. logos-sdk-common keeps its own nixpkgs for what it builds (the name test's reference).
@@ -21,6 +35,8 @@
       nixpkgs,
       logos-sdk-common,
       logos-core-nim,
+      logos-sdk-cpp,
+      logos-design-system,
     }:
     let
       inherit (nixpkgs) lib;
@@ -79,6 +95,8 @@
           qh = import ./nix/qt-host.nix {
             inherit hostPkgs src version lcnMemberPkg;
             commonSrc = logos-sdk-common;
+            sdkCppSrc = logos-sdk-cpp;
+            designSystemSrc = logos-design-system;
             stubcheckPkg = p.release;
             guardPkg = g.guard;
             viewKitQmlPkg = vk.viewKitQml;

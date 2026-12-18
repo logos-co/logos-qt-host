@@ -211,7 +211,9 @@ int main()
         }
     }
 
-  // 3. Malformed `trusted-native.list` beside a copied host binary MUST stop startup with exit 70.
+  // 3. Malformed `trusted-native.list` beside a copied `lcn-qt-host` MUST stop startup with exit 70,
+  //    while `lcn-qt-view-host` ignores `trusted-native.list` altogether (`trustedList = nullptr`
+  //    defense-in-depth when both hosts share `<prefix>/bin/`) [B1 §0.3 #3].
     {
         char tmpl[] = "/tmp/lcn_e2e_badlist_XXXXXX";
         char* rawTmp = ::mkdtemp(tmpl);
@@ -222,18 +224,34 @@ int main()
             const fs::path libexecDir = tmpRoot / "libexec/lcn-qt-host";
             fs::create_directories(binDir);
             fs::create_directories(libexecDir);
-            const fs::path copiedBin = binDir / "lcn-qt-view-host";
-            fs::copy_file(LCN_VIEW_HOST_BIN, copiedBin, fs::copy_options::overwrite_existing);
-            ::chmod(copiedBin.c_str(), 0755);
-      // Place malformed trusted-native.list beside copied binary (missing LF, bad syntax).
+            const fs::path copiedHost = binDir / "lcn-qt-host";
+            const fs::path copiedViewHost = binDir / "lcn-qt-view-host";
+            fs::copy_file(LCN_QT_HOST_BIN, copiedHost, fs::copy_options::overwrite_existing);
+            fs::copy_file(LCN_VIEW_HOST_BIN, copiedViewHost, fs::copy_options::overwrite_existing);
+            ::chmod(copiedHost.c_str(), 0755);
+            ::chmod(copiedViewHost.c_str(), 0755);
+            fs::copy_file(LCN_ADAPTER_SHIM_BIN,
+                libexecDir / fs::path(LCN_ADAPTER_SHIM_BIN).filename(), fs::copy_options::overwrite_existing);
+      // Place malformed trusted-native.list beside both binaries (missing LF, bad syntax).
             {
                 std::ofstream os(binDir / "trusted-native.list", std::ios::binary | std::ios::trunc);
                 os << "NOT_A_VALID_LINE";
             }
-            const auto r = runHostProcess(copiedBin.string(), {parentFlag}, true, 10, 2000);
-            CHECK(!r.timedOut);
-            CHECK(r.exitCode == 70);
-            CHECK(r.stderrText.find("trusted-native list error") != std::string::npos);
+            // (a) `lcn-qt-host` MUST refuse malformed trusted-native.list with exit 70.
+            {
+                const auto r = runHostProcess(copiedHost.string(), {parentFlag}, true, 10, 2000);
+                CHECK(!r.timedOut);
+                CHECK(r.exitCode == 70);
+                CHECK(r.stderrText.find("trusted-native list error") != std::string::npos);
+            }
+            // (b) `lcn-qt-view-host` MUST ignore trusted-native.list completely and reach Qt startup!
+            {
+                const auto r = runHostProcess(copiedViewHost.string(), {parentFlag, "-qmljsdebugger=port:18998,block"},
+                    true, 15, 2000, "Ignoring \"-qmljsdebugger=");
+                CHECK(!r.timedOut);
+                CHECK(r.stderrText.find("trusted-native list error") == std::string::npos);
+                CHECK(r.stderrText.find("Ignoring \"-qmljsdebugger=port:18998,block\"") != std::string::npos);
+            }
 
             std::error_code ec;
             fs::remove_all(tmpRoot, ec);

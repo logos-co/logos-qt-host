@@ -25,6 +25,23 @@
         "type": "github"
       }
     },
+    "logos-design-system": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797610913,
+        "narHash": "sha256-sEc/x8XcBcNhE1ueHmqjcuj9pyQbueFU2FuAGX7v4AU=",
+        "owner": "logos-co",
+        "repo": "logos-design-system",
+        "rev": "3154821d5eba598004b3e89208688183474e9c37",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-co",
+        "repo": "logos-design-system",
+        "rev": "3154821d5eba598004b3e89208688183474e9c37",
+        "type": "github"
+      }
+    },
     "logos-lips": {
       "flake": false,
       "locked": {
@@ -117,6 +134,23 @@
         "owner": "logos-co",
         "repo": "logos-sdk-common",
         "rev": "b9a9a3a0ae7a4e1221210333b18fd050b765b08c",
+        "type": "github"
+      }
+    },
+    "logos-sdk-cpp": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797569328,
+        "narHash": "sha256-aNzEBNec4XPMesh5xvHOr5gbPXQe9Ett3lQWDtADDMc=",
+        "owner": "logos-co",
+        "repo": "logos-sdk-cpp",
+        "rev": "f25f36c736d559301ffb434e6a4be3fcc2d01f4e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-co",
+        "repo": "logos-sdk-cpp",
+        "rev": "f25f36c736d559301ffb434e6a4be3fcc2d01f4e",
         "type": "github"
       }
     },
@@ -259,7 +293,9 @@
     "root": {
       "inputs": {
         "logos-core-nim": "logos-core-nim",
+        "logos-design-system": "logos-design-system",
         "logos-sdk-common": "logos-sdk-common_2",
+        "logos-sdk-cpp": "logos-sdk-cpp",
         "nixpkgs": "nixpkgs_4"
       }
     }

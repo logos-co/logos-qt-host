@@ -624,6 +624,35 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 - **Decision:** Verified across Linux (`x86_64`) Nix flake checks (`view-kit`, `view-kit-no-qt`, `view-kit-asan`, `view-kit-tidy`, `view-kit-qml`, `view-kit-qml-no-widgets`, `view-kit-qml-asan`, `view-kit-lcn-pkg-e2e`, `qt-host`, `qt-host-no-widgets`, `qt-embed`, `guard-tests`, `qt-host-config-roots`, `format`), macOS (`aarch64-darwin`) offscreen + Cocoa runs, and all five planted negative controls (`NC-Q5-1`..`NC-Q5-5`).
 - **Status:** verified.
 
+### G1217: Custom `lcnSecretField` `QWidget` protection in `TrustedDialog` (`B1-C2`)
+- **Kind:** IMPL (Phase 5 Wave 0a, `B1-C2`) · **Specs:** `CONSENT-PROMPT.md` §2.3, `G1166`.
+- **Decision:**
+  - Generalized `isSecretField` and `answerForSecretField` in `guard/src/TrustedDialog.cpp` from `QLineEdit*` to any `QWidget*` inside an open trusted `QDialog`, honoring `widget->property("lcnSecretField").toBool()` (exported as `lcn::qt::kSecretFieldProperty` in `guard/include/lcn/qt/TrustedDialog.h`) so custom undo-free secret inputs receive full `G1166` caret, focus, and `QInputMethodQueryEvent` protection.
+  - Added internal `lcnSecretFieldAuto` tracking so `markSecretFields(dialog, false)` clears only auto-marked `QLineEdit`s on dialog close while preserving `lcnSecretField = true` set on custom `QWidget`s across dialog reopens.
+- **Status:** built; verified by `tst_trusted_dialog::aViewSeesNoCaretOfACustomSecretWidget` + planted negative control `NC-B1-C2`.
+
+### G1218: Pre-sandbox bundle-local Qt paths, ambient env exclusion, beside-program embedder name, and `lcn-qt-view-host` `trustedList = nullptr` (`B1-C4`, `B1 §0.3`)
+- **Kind:** IMPL (Phase 5 Wave 0a, `B1-C4`, `B1 §0.3`) · **Specs:** `HOST-PROGRAM.md` §9, `G1153`, `Q2-C4`.
+- **Decision:**
+  - Extracted pure C++17 `host/src/HostPaths.{hpp,cpp}` to resolve `resolvedQmlDir` (`<prefix>/lib/qt-6/qml` or macOS `<Contents>/Resources/qt/qml`), `resolvedPluginsDir` (`<prefix>/lib/qt-6/plugins` or macOS `<Contents>/PlugIns`), and `appLibDir` (`<prefix>/lib` or macOS `<Contents>/Frameworks`) from the canonical executable path strictly **before** `lcn_member_sandbox`.
+  - When bundle-local Qt directories exist, `buildSandboxExtraReadOnly` and `qputenv("QML2_IMPORT_PATH", ...)` / `qputenv("QT_PLUGIN_PATH", ...)` pass **only** those bundle-local directories (never `/nix/store` fallbacks); ambient `QML_IMPORT_PATH`, `QML2_IMPORT_PATH`, and `QT_PLUGIN_PATH` are never added to `extra.read_only`.
+  - When `--embedder-name=` is omitted, `resolveBesideEmbedderName` reads an optional one-line `embedder-name.txt` beside the executable (or macOS `<Contents>/Resources/embedder-name.txt`, falling back to `CFBundleDisplayName`/`CFBundleName` in `<Contents>/Info.plist`) under the `G1153` beside-program rule (never argv, env, or daemon configuration), validated with `validateOneLineText` (`CONSENT-PROMPT.md` §2.2).
+  - `lcn-qt-view-host` (`!LCN_QT_HOST_WITH_WIDGETS`) sets `trustedList = nullptr` without loading any sibling `trusted-native.list`, as defense-in-depth when both hosts share `<prefix>/bin/`.
+- **Status:** built; verified by `tst_host_paths`, `tst_qt_host_e2e`, and planted negative controls `NC-B1-C4-env` and `NC-B1-C4-trustlist`.
+
+### G1219: `Logos.View 1.0` over `S1` `RouteSet` and static `Logos::DesignSystem` in single-image Qt hosts (`B2-C1`, `B2-C2`, `O4`)
+- **Kind:** IMPL (Phase 5 Wave 0a, `B2-C1`, `B2-C2`) · **Specs:** `PRESENTATION-PROFILE.md` §6, §8.1, `CONSENT-PROMPT.md` §2.2, `G1035`, `G1109`.
+- **Decision:**
+  - Implemented `Logos.View 1.0` (`Backend` + `Host`, protected via `qmlProtectModule("Logos.View", 1)`) in `host/src/view/` (`lcn_logos_view`, zero `Qt6::Widgets`) and wired it into `QmlAdapter`:
+    - Reads optional paired `<view_module>/backend.lcnbd` and `<view_module>/backend.schema.cbor` via `openat(..., O_NOFOLLOW | O_CLOEXEC)` (failing closed on half-present pairs, symlinks, or oversized files).
+    - Backs `Backend` with `RuntimeRouteSession` over `S1` `logos-sdk-cpp` `logos::sdk::RouteSet::from_raw`, opening the route asynchronously off the GUI thread (`prepare_open_route`) and cutting `RouteSet` + cancelling in-flight calls/transfers strictly **before** `engine->setInterrupted(true)` and `onWithdraw` (`G1109`).
+    - Completely omits `PromptField`, `PromptRequest`, and `HostServices::prompt` (`O4`); `Surface::build` refuses `.lcnbd` methods declaring `sensitive_request` without `_as_typed` (and transfer `init` with `sensitive_request`) fail-closed.
+    - Preserves `.lcnbd` `_as_typed` / `_to_show` / `_as_typed_to_show` sensitive markings and `[G1035]` CBOR byte & tree wiping (`FileReadResult` and `CallResult` RAII wipe plus `setMarkedWipeProbe`).
+    - Enforces `CONSENT-PROMPT.md` §2.2 one-line control/bidi checks in `ViewHost::checkTitle` and `ViewHost::checkFilters` (`PRESENTATION-PROFILE.md` §8.1) and caps open read files at 8 (`kMaxOpenReadFiles`).
+    - Wires `Host` (`HostServices`) to Linux Form A `FormAViewHost` (`FormAHostServices`) and exposes `registerAdapterHostServicesFactory` for Q4's Form B registry.
+  - Linked `Logos::DesignSystem` (`Logos.Theme`, `Logos.Icons`, `Logos.Controls`, `Logos.Layouts`; built against `hostPkgs` Qt 6.12.1 with static `/qt/qml` `RESOURCE_PREFIX` + `WHOLE_ARCHIVE`, zero `Qt6::Widgets`) into both `lcn-qt-view-host` and `lcn-qt-host` (`B2-C2`), keeping `qt-host-no-widgets` green while `LogosTextArea` right-click `LogosTextContextMenu` (`Popup.Item`) works inside sandboxed views.
+- **Status:** built; verified by `tst_logos_view`, `qt-host-no-widgets`, `qt-host-asan`, `qt-host-tidy`, and planted negative controls `NC-B2-C1-G1109`, `NC-B2-C1-bidi`, and `NC-B2-C1-wipe`.
+
 ---
 
 | Row | Title | Kind | Section |
@@ -673,3 +702,6 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 | G1214 | in-view `Popup.Item` text-control context menu (`Logos.ViewKit`) across Form A and Form B | IMPL | view-kit-qml |
 | G1215 | multi-module `merge-manifest` for backend + view `.lgx` packages | IMPL | view-kit |
 | G1216 | Q5 verification & planted negative control evidence (`NC-Q5-1`..`NC-Q5-5`) | evidence | view-kit |
+| G1217 | custom `lcnSecretField` `QWidget` protection in `TrustedDialog` (`B1-C2`) | IMPL | guard |
+| G1218 | pre-sandbox bundle-local Qt paths, ambient env exclusion, beside-program embedder name, and `lcn-qt-view-host` `trustedList = nullptr` (`B1-C4`, `B1 §0.3`) | IMPL | host |
+| G1219 | `Logos.View 1.0` over `S1` `RouteSet` (zero `Host.prompt`, `O4`) and static `Logos::DesignSystem` in single-image Qt hosts (`B2-C1`, `B2-C2`) | IMPL | host |

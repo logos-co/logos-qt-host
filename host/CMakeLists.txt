@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.24)
 # The Qt host programs and real QML adapter [G1180-G1188]:
 #   - `libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}`: zero-Qt, zero-LcnQt::guard pure-C
 #     forwarding shim [Q2-C1].
@@ -12,9 +12,11 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 set(CMAKE_AUTOMOC ON)
 
 # Never enable QML debugging or QML preview in any host target (guard/README.md).
@@ -23,10 +25,12 @@ add_compile_definitions(QT_NO_QML_DEBUGGER)
 
 set(LCN_QT_VERSION "" CACHE STRING "The one Qt version this host builds against (hostPkgs')")
 set(LCN_TYPES_DIR "" CACHE PATH "Folder holding logos_types.h (from logos-sdk-common)")
+set(LCN_SDK_CPP_DIR "" CACHE PATH "Include directory holding logos/sdk/consumer.hpp (from logos-sdk-cpp)")
 set(LCN_MEMBER_DIR "" CACHE PATH "Prefix holding include/lcn/member.h and lib/liblcn_member.* (from logos-core-nim)")
 set(LCN_STUBCHECK_DIR "" CACHE PATH "Prefix holding liblcn_stubcheck.a, liblcn_viewstub.a, liblcn_blake3.a and include/lcn/")
 set(LCN_GUARD_DIR "" CACHE PATH "Prefix holding LcnQtGuard CMake config")
 set(LCN_VIEW_KIT_QML_DIR "" CACHE PATH "Prefix holding LcnQtViewKitQml CMake config")
+set(LCN_DESIGN_SYSTEM_DIR "" CACHE PATH "Prefix holding LogosDesignSystem CMake config [B2-C2]")
 set(LCN_QT_QML_DIR "" CACHE PATH "Build-time Qt QML import dir for --sandbox extra.read_only")
 set(LCN_QT_PLUGINS_DIR "" CACHE PATH "Build-time Qt plugins dir for --sandbox extra.read_only")
 option(LCN_BUILD_TESTS "Build Q2 Qt host tests" ON)
@@ -37,6 +41,9 @@ endif()
 if(NOT EXISTS "${LCN_TYPES_DIR}/logos_types.h")
   message(FATAL_ERROR "LCN_TYPES_DIR must contain logos_types.h")
 endif()
+if(NOT EXISTS "${LCN_SDK_CPP_DIR}/logos/sdk/consumer.hpp")
+  message(FATAL_ERROR "LCN_SDK_CPP_DIR must contain logos/sdk/consumer.hpp")
+endif()
 if(NOT EXISTS "${LCN_MEMBER_DIR}/include/lcn/member.h")
   message(FATAL_ERROR "LCN_MEMBER_DIR must contain include/lcn/member.h")
 endif()
@@ -44,10 +51,11 @@ if(NOT EXISTS "${LCN_STUBCHECK_DIR}/include/lcn/stubcheck.h")
   message(FATAL_ERROR "LCN_STUBCHECK_DIR must contain include/lcn/stubcheck.h")
 endif()
 
-list(PREPEND CMAKE_PREFIX_PATH "${LCN_GUARD_DIR}" "${LCN_VIEW_KIT_QML_DIR}")
+list(PREPEND CMAKE_PREFIX_PATH "${LCN_GUARD_DIR}" "${LCN_VIEW_KIT_QML_DIR}" "${LCN_DESIGN_SYSTEM_DIR}")
 find_package(LcnQtGuard CONFIG REQUIRED)
 find_package(LcnQtViewKitQml CONFIG REQUIRED)
-find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 Widgets QuickWidgets)
+find_package(LogosDesignSystem CONFIG REQUIRED)
+find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Core CorePrivate Gui Network Qml Quick QuickControls2 Widgets QuickWidgets)
 
 find_library(LCN_MEMBER_LIB NAMES lcn_member PATHS "${LCN_MEMBER_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
 find_library(LCN_STUBCHECK_LIB NAMES lcn_stubcheck PATHS "${LCN_STUBCHECK_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
@@ -84,14 +92,38 @@ if(APPLE)
     BUILD_WITH_INSTALL_NAME_DIR ON)
 endif()
 
-# 2. Pure C++17 non-Qt core (deterministic CBOR decoder, O_NOFOLLOW view file validator, Form A wire codec).
+# 2. Pure C++17 non-Qt core (deterministic CBOR decoder, O_NOFOLLOW view file validator, Form A wire codec, bundle paths).
 add_library(lcn_qt_host_cbor STATIC
   src/CborMin.cpp
   src/ChannelWire.cpp
+  src/HostPaths.cpp
   src/ViewFiles.cpp)
 target_include_directories(lcn_qt_host_cbor PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(lcn_qt_host_cbor PRIVATE ${LCN_CXX_WARNINGS})
 set_target_properties(lcn_qt_host_cbor PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# 2b. `Logos.View 1.0` runtime (Backend + Host over S1 RouteSet; zero Qt Widgets!) [B2-C1].
+add_library(lcn_logos_view STATIC
+  src/view/Codec.cpp
+  src/view/QtMainExecutor.cpp
+  src/view/RouteSession.cpp
+  src/view/ViewBackend.cpp
+  src/view/ViewCall.cpp
+  src/view/ViewContext.cpp
+  src/view/ViewHost.cpp
+  src/view/ViewListModel.cpp)
+target_include_directories(lcn_logos_view PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${LCN_SDK_CPP_DIR}"
+  "${LCN_TYPES_DIR}")
+target_link_libraries(lcn_logos_view PUBLIC
+  lcn_qt_host_cbor
+  LcnQt::guard_headers
+  Qt6::Core
+  Qt6::CorePrivate
+  Qt6::Qml)
+target_compile_options(lcn_logos_view PRIVATE ${LCN_CXX_WARNINGS})
+set_target_properties(lcn_logos_view PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # On Linux, generate xdg-shell client protocol bindings for Form A `lcn-qt-view-host` [G1185].
 set(LCN_FORMA_VIEW_SOURCES "")
@@ -128,7 +160,8 @@ if(UNIX AND NOT APPLE)
   set_target_properties(lcn_xdg_shell_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
   set(LCN_FORMA_VIEW_SOURCES
     src/WaylandViewSurface.cpp
-    src/FormAViewHost.cpp)
+    src/FormAViewHost.cpp
+    src/view/FormAHostServices.cpp)
   set(LCN_FORMA_VIEW_LIBS
     lcn_xdg_shell_client
     PkgConfig::WAYLAND_CLIENT
@@ -156,13 +189,16 @@ function(lcn_add_qt_host_exe target with_widgets guard_target)
     "${CMAKE_CURRENT_SOURCE_DIR}/../include"
     "${CMAKE_CURRENT_SOURCE_DIR}/adapter_shim"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${LCN_SDK_CPP_DIR}"
     "${LCN_TYPES_DIR}"
     "${LCN_MEMBER_DIR}/include"
     "${LCN_STUBCHECK_DIR}/include")
   target_link_libraries(${target} PRIVATE
     lcn_qt_host_cbor
+    lcn_logos_view
     ${guard_target}
     LcnQt::view_kit_qml
+    Logos::DesignSystem
     Qt6::QuickControls2
     "${LCN_MEMBER_LIB}"
     "${LCN_STUBCHECK_LIB}"

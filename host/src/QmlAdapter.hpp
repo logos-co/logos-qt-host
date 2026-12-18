@@ -8,8 +8,14 @@
 #include "lcn/qml_adapter.h"
 #include "lcn/trusted_qt_host.h"
 #include "lcn_qml_adapter_host.h"
+#include "view/RouteSession.hpp"
+#include "view/ViewHost.hpp"
 
+#include <functional>
+#include <memory>
 #include <string>
+
+class QQmlEngine;
 
 namespace lcn::qt_host {
 
@@ -17,6 +23,11 @@ struct AdapterHostConfig {
   // Application library directory passed to `lcn::qt::sandbox::configure` (e.g. `<bin>/../lib`).
     std::string appLibDir;
 };
+
+using HostServicesFactory
+    = std::function<std::unique_ptr<view::HostServices>(const std::string& moduleName, QQmlEngine* engine)>;
+using RouteSessionFactory = std::function<std::shared_ptr<view::IRouteSession>(
+    const std::string& moduleName, const logos_runtime_control_binding_t* rc)>;
 
 // Initializes the single-image adapter with host configuration and returns the vtable to pass to
 // `lcn_qml_adapter_bind_host`.
@@ -27,6 +38,14 @@ int registerAdapterEngineSetup(lcn_engine_setup_fn fn, void* user);
 
 // Registers optional mount/withdraw surface callbacks (invoked synchronously on GUI thread).
 int registerAdapterSurfaceHooks(lcn_view_mount_fn onMount, lcn_view_withdraw_fn onWithdraw, void* user);
+
+// Registers a factory creating per-view `Logos.View 1.0` `HostServices` (wired to Form A
+// `FormAViewHost` on Linux, and hookable by Q4's Form B registry) [B2-C1]. Pass empty function
+// to unregister. Returns 0 on success, -1 if already registered.
+int registerAdapterHostServicesFactory(HostServicesFactory fn);
+
+// Test seam: overrides `RuntimeRouteSession` creation for unit tests (pass empty to restore).
+void setAdapterRouteSessionFactoryForTesting(RouteSessionFactory fn);
 
 // Marks whether the host Qt application event loop is able to service cross-thread calls [Q2-R2].
 // Set to false only after `runHostMain` has finished draining `lcn_member_run`.

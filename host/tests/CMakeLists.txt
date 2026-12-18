@@ -18,6 +18,13 @@ target_link_libraries(tst_channel_wire PRIVATE lcn_qt_host_cbor)
 target_compile_options(tst_channel_wire PRIVATE ${LCN_CXX_WARNINGS})
 add_test(NAME channel_wire COMMAND tst_channel_wire)
 
+# 2c. Pure C++17 pre-sandbox bundle path resolution, sandbox RO allowlist, and beside-program
+#     embedder-name.txt / macOS Info.plist unit tests (zero Qt) [B1-C4, B1 §0.3].
+add_executable(tst_host_paths tst_host_paths.cpp)
+target_link_libraries(tst_host_paths PRIVATE lcn_qt_host_cbor)
+target_compile_options(tst_host_paths PRIVATE ${LCN_CXX_WARNINGS})
+add_test(NAME host_paths COMMAND tst_host_paths)
+
 # 3. Single-image QML adapter + pure-C shim + real emitted view stub + ViewLog NC4 + sandbox NC3.
 add_executable(tst_qml_adapter
   tst_qml_adapter.cpp
@@ -26,11 +33,14 @@ target_include_directories(tst_qml_adapter PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
   "${CMAKE_CURRENT_SOURCE_DIR}/../adapter_shim"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+  "${LCN_SDK_CPP_DIR}"
   "${LCN_TYPES_DIR}"
   "${LCN_STUBCHECK_DIR}/include")
 target_link_libraries(tst_qml_adapter PRIVATE
   lcn_qt_host_cbor
+  lcn_logos_view
   LcnQt::guard
+  Logos::DesignSystem
   Qt6::QuickControls2
   Qt6::Test
   "${LCN_VIEWSTUB_LIB}"
@@ -53,10 +63,12 @@ target_include_directories(tst_qt_host_trusted_dialog PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
   "${CMAKE_CURRENT_SOURCE_DIR}/../adapter_shim"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+  "${LCN_SDK_CPP_DIR}"
   "${LCN_TYPES_DIR}"
   "${LCN_STUBCHECK_DIR}/include")
 target_link_libraries(tst_qt_host_trusted_dialog PRIVATE
   lcn_qt_host_cbor
+  lcn_logos_view
   LcnQt::guard_widgets
   Qt6::QuickControls2
   Qt6::Test
@@ -88,6 +100,44 @@ target_compile_definitions(tst_qt_host_e2e PRIVATE
 add_dependencies(tst_qt_host_e2e lcn-qt-view-host lcn-qt-host lcn_qml_adapter)
 add_test(NAME qt_host_e2e COMMAND tst_qt_host_e2e)
 
+# 6. `Logos.View 1.0` (`Backend` + `Host`) over S1 `RouteSet` + Form A `SCM_RIGHTS` E2E +
+#    sensitive CBOR wipe (`G1035`) + control/bidi refusal (`CONSENT-PROMPT.md §2.2`) +
+#    `G1109` route cut before withdraw + `O4` prompt removal [B2-C1].
+set(TST_LOGOS_VIEW_SOURCES
+  tst_logos_view.cpp
+  ../src/QmlAdapter.cpp)
+if(UNIX AND NOT APPLE)
+  list(APPEND TST_LOGOS_VIEW_SOURCES
+    ../src/WaylandViewSurface.cpp
+    ../src/FormAViewHost.cpp
+    ../src/view/FormAHostServices.cpp)
+endif()
+add_executable(tst_logos_view ${TST_LOGOS_VIEW_SOURCES})
+target_include_directories(tst_logos_view PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../adapter_shim"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+  "${LCN_SDK_CPP_DIR}"
+  "${LCN_TYPES_DIR}"
+  "${LCN_STUBCHECK_DIR}/include"
+  ${LCN_FORMA_VIEW_INCLUDES})
+target_link_libraries(tst_logos_view PRIVATE
+  lcn_qt_host_cbor
+  lcn_logos_view
+  LcnQt::guard
+  Logos::DesignSystem
+  Qt6::QuickControls2
+  Qt6::Test
+  "${LCN_VIEWSTUB_LIB}"
+  "${LCN_BLAKE3_LIB}"
+  ${LCN_FORMA_VIEW_LIBS})
+if(NOT WIN32)
+  target_link_libraries(tst_logos_view PRIVATE ${CMAKE_DL_LIBS})
+endif()
+target_compile_options(tst_logos_view PRIVATE ${LCN_CXX_WARNINGS})
+target_compile_definitions(tst_logos_view PRIVATE QT_NO_QML_DEBUGGER)
+add_test(NAME logos_view COMMAND tst_logos_view)
+
 # Install host test binaries so apple-checks / platform sessions can run them outside Nix sandbox.
-install(TARGETS tst_qt_host_trusted_dialog tst_qml_adapter tst_qt_host_e2e
+install(TARGETS tst_qt_host_trusted_dialog tst_qml_adapter tst_qt_host_e2e tst_logos_view tst_host_paths
   RUNTIME DESTINATION libexec/lcn-qt-host-tests)

@@ -16,10 +16,12 @@
 #include <QVariantList>
 #include <QVariantMap>
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 class QQmlEngine;
 class QQuickItem;
@@ -66,11 +68,19 @@ public:
     Q_INVOKABLE quint64 finishSave(quint64 id, quint64 totalBytes);
     Q_INVOKABLE void abortSave(quint64 id);
 
+    // Typed C++ file operations for `Logos.View 1.0` `HostServices` (`SCM_RIGHTS` fds, max 8 open
+    // read fds, zero QByteArray copy on sensitive save chunks) [B2-C1].
+    bool readPickedFileExact(
+        quint64 id, quint64 offset, quint32 maxBytes, std::vector<std::uint8_t>& out, std::string& err);
+    bool writeSaveChunk(
+        quint64 id, const std::uint8_t* data, std::size_t len, std::uint64_t& totalWrittenOut, std::string& err);
+
 signals:
     void activeChanged(bool active);
     void densityChanged(const QString& density);
     void surfaceAttachedChanged(bool attached);
     void refusedReasonChanged(const QString& reason);
+    void channelDropped();
 
     void pickCompleted(quint64 seq, quint64 id, const QString& name, quint64 size);
     void pickFailed(quint64 seq, const QString& code, const QString& message);

@@ -46,3 +46,8 @@ Qt 6.12.1's `Basic/impl/TextEditingContextMenu.qml` sets `popupType: Qt.platform
 - `ViewTextContextMenu`: `Menu` with `popupType: Popup.Item`, `property Item editor: null`, plain `MenuItem`s (zero `Action` shortcuts in `QShortcutMap`), password `echoMode` Cut/Copy disable, `readOnly` guards, and null-`editor` teardown safety.
 - Drop-in controls: `ViewTextField`, `ViewTextArea`, `ViewSpinBox`, `ViewDoubleSpinBox`, `ViewComboBox`, and `ViewSearchField`.
 - On Linux Form A, `WaylandViewSurface::handlePointerButton` forwards `wl_pointer` right-click (`BTN_RIGHT`) as `QMouseEvent(Qt::RightButton)` to the offscreen `QQuickRenderControl` `QQuickWindow`, where Qt 6.12.1's `QQuickWindowPrivate::maybeSynthesizeContextMenuEvent` opens `ViewTextContextMenu` inside the `wl_shm` surface (`TestFormAE2E::formARightClickOpensInViewContextMenu`). Unadapted plain `TextField`/`TextArea` controls continue to be refused and logged under `G1167`.
+
+## 6. Runtime `Logos.View 1.0` & Shared `Logos::DesignSystem` (`G1219`)
+
+- `QmlAdapter` registers `Logos.View 1.0` (`Backend` + `Host`, protected with `qmlProtectModule("Logos.View", 1)`) backed by `S1` `logos-sdk-cpp` `RouteSet` over optional paired `<view_module>/backend.lcnbd` + `<view_module>/backend.schema.cbor` (`O_NOFOLLOW`), with async route open off the GUI thread, `G1109` route cut before `engine->setInterrupted(true)` and `onWithdraw`, `[G1035]` sensitive CBOR wiping, `CONSENT-PROMPT.md` §2.2 control/bidi enforcement in `ViewHost`, and complete removal of `Host.prompt` (`O4`).
+- Both `lcn-qt-view-host` and `lcn-qt-host` statically link `Logos::DesignSystem` (`Logos.Theme`, `Logos.Icons`, `Logos.Controls`, `Logos.Layouts` at `qrc:/qt/qml/Logos/...`, zero `Qt6::Widgets`), built against `hostPkgs`'s exact Qt 6.12.1.

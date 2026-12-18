@@ -1,8 +1,10 @@
 #include "QtHostApp.hpp"
 
+#include "HostPaths.hpp"
 #include "QmlAdapter.hpp"
 #if defined(__linux__) && !LCN_QT_HOST_WITH_WIDGETS
 #include "FormAViewHost.hpp"
+#include "view/FormAHostServices.hpp"
 #endif
 
 #include <lcn/member.h>
@@ -46,7 +48,6 @@
 #include <mutex>
 #include <string>
 #include <string_view>
-#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -143,90 +144,6 @@ std::string executableRealPath()
         return {};
     }
     return std::string(realBuf);
-}
-
-std::string parentDir(const std::string& path)
-{
-    const std::size_t slash = path.rfind('/');
-    if (slash == std::string::npos || slash == 0u) return "/";
-    return path.substr(0, slash);
-}
-
-bool dirExists(const std::string& p)
-{
-    struct stat st{};
-    return ::stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
-}
-
-bool pathIsUnder(const std::string& p, const char* root)
-{
-    const std::size_t rlen = std::strlen(root);
-    if (p.size() < rlen) return false;
-    if (p.compare(0, rlen, root) != 0) return false;
-    return p.size() == rlen || p[rlen] == '/';
-}
-
-// Builds minimal, canonicalized, deduplicated `extra.read_only` entries for `--sandbox` [Q2-C4].
-// NEVER includes `"/nix/store"` (which would collide with C2's resource_dir overlap check); skips
-// OS roots already granted by sandbox_linux.c / sandbox_darwin.c.
-std::vector<std::string> buildSandboxExtraReadOnly(const std::string& adapterDir)
-{
-    std::vector<std::string> raw;
-    auto pushColonList = [&](const char* val) {
-        if (val == nullptr || val[0] == '\0') return;
-        std::string_view sv(val);
-        std::size_t pos = 0;
-        while (pos <= sv.size()) {
-            const std::size_t colon = sv.find(':', pos);
-            const std::string_view part
-                = colon == std::string_view::npos ? sv.substr(pos) : sv.substr(pos, colon - pos);
-            if (!part.empty()) raw.emplace_back(part);
-            if (colon == std::string_view::npos) break;
-            pos = colon + 1u;
-        }
-    };
-
-    if (!adapterDir.empty()) raw.push_back(adapterDir);
-#ifdef LCN_QT_QML_DIR
-    pushColonList(LCN_QT_QML_DIR);
-#endif
-#ifdef LCN_QT_PLUGINS_DIR
-    pushColonList(LCN_QT_PLUGINS_DIR);
-#endif
-    pushColonList(std::getenv("QML2_IMPORT_PATH"));
-    pushColonList(std::getenv("QML_IMPORT_PATH"));
-    pushColonList(std::getenv("QT_PLUGIN_PATH"));
-#if defined(__APPLE__)
-    raw.emplace_back("/Library/Fonts");
-#endif
-
-    std::vector<std::string> out;
-    constexpr std::size_t kMaxExtraRo = 16u;
-    for (const std::string& cand : raw) {
-        if (out.size() >= kMaxExtraRo) break;
-        char realBuf[PATH_MAX];
-        if (::realpath(cand.c_str(), realBuf) == nullptr) continue;
-        const std::string canon(realBuf);
-        if (canon.empty() || canon == "/" || canon == "/nix/store") continue;
-        if (!dirExists(canon)) continue;
-#if defined(__APPLE__)
-        if (pathIsUnder(canon, "/System") || pathIsUnder(canon, "/usr/lib")) continue;
-#else
-        if (pathIsUnder(canon, "/usr/lib") || pathIsUnder(canon, "/usr/lib64") || pathIsUnder(canon, "/lib")
-            || pathIsUnder(canon, "/lib64")) {
-            continue;
-        }
-#endif
-        bool dup = false;
-        for (const std::string& existing : out) {
-            if (existing == canon) {
-                dup = true;
-                break;
-            }
-        }
-        if (!dup) out.push_back(canon);
-    }
-    return out;
 }
 
 // Before-load hook: delegates to liblcn_stubcheck (TRUSTED-NATIVE.md §3, G1152).
@@ -378,6 +295,7 @@ int runHostMain(int argc, char** argv)
 #else
         "lcn-qt-view-host";
 #endif
+    bool embedderNameFromCli = false;
     std::vector<char*> memberArgv;
     std::vector<char*> qtArgv;
     if (argc > 0 && argv != nullptr && argv[0] != nullptr) {
@@ -396,6 +314,7 @@ int runHostMain(int argc, char** argv)
             const std::string_view val = arg.substr(std::strlen("--embedder-name="));
             if (!val.empty() && val.size() <= 128u) {
                 embedderName = std::string(val);
+                embedderNameFromCli = true;
             }
             continue;
         }
@@ -425,36 +344,52 @@ int runHostMain(int argc, char** argv)
     lcn_host_start(memberArgc, memberArgv.data(), &fds);
 
   // 3. Load trusted-native.list beside our executable BEFORE sandbox lockdown [G1153].
+  //    Defense-in-depth [B1 §0.3 #3]: `lcn-qt-view-host` ONLY ever runs format-1 view stubs,
+  //    never trusted-native modules, so it always passes `trustedList = nullptr` and ignores any
+  //    sibling `trusted-native.list` even when both hosts sit in `<prefix>/bin/`.
     HostState hostState{};
     char errBuf[512];
     errBuf[0] = '\0';
+#if LCN_QT_HOST_WITH_WIDGETS
     if (lcn_tn_load_beside_program(&hostState.trustedList, errBuf, sizeof(errBuf)) != 0) {
         std::fprintf(stderr, "%s: trusted-native list error: %s\n", memberArgv[0], errBuf);
         return 70;
     }
+#else
+    hostState.trustedList = nullptr;
+#endif
 
-  // 4. Resolve our executable folder and load our private zero-Qt `liblcn_qml_adapter` shim by
-  //    full path (`<exeDir>/../libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}`), then bind
-  //    this single host image's C++ QML adapter into it BEFORE sandbox & member start [Q2-C1].
+  // 4. Resolve executable folder, bundle-local Qt paths, optional beside-program embedder name,
+  //    and load our private zero-Qt `liblcn_qml_adapter` shim by full path BEFORE `lcn_member_sandbox`
+  //    [Q2-C1, B1-C4, B1 §0.3 #1/#2].
     const std::string selfPath = executableRealPath();
     if (selfPath.empty()) {
         std::fprintf(stderr, "%s: cannot determine executable path\n", memberArgv[0]);
         lcn_tn_free(hostState.trustedList);
         return 70;
     }
-    const std::string exeDir = parentDir(selfPath);
-    const std::string prefixDir = parentDir(exeDir);
-    const std::string appLibDir = prefixDir + "/lib";
-    const std::string adapterDir = prefixDir + "/libexec/lcn-qt-host";
-#if defined(__APPLE__)
-    const std::string adapterPath = adapterDir + "/liblcn_qml_adapter.dylib";
+    const std::string_view fallbackQmlDir =
+#ifdef LCN_QT_QML_DIR
+        LCN_QT_QML_DIR;
 #else
-    const std::string adapterPath = adapterDir + "/liblcn_qml_adapter.so";
+        "";
 #endif
+    const std::string_view fallbackPluginsDir =
+#ifdef LCN_QT_PLUGINS_DIR
+        LCN_QT_PLUGINS_DIR;
+#else
+        "";
+#endif
+    const ResolvedHostPaths hostPaths = resolveHostPaths(selfPath, fallbackQmlDir, fallbackPluginsDir);
+    if (!embedderNameFromCli) {
+        if (auto besideName = resolveBesideEmbedderName(selfPath); besideName.has_value()) {
+            embedderName = std::move(*besideName);
+        }
+    }
 
-    hostState.adapterHandle = ::dlopen(adapterPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+    hostState.adapterHandle = ::dlopen(hostPaths.adapterPath.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (hostState.adapterHandle == nullptr) {
-        std::fprintf(stderr, "%s: failed to load %s: %s\n", memberArgv[0], adapterPath.c_str(), ::dlerror());
+        std::fprintf(stderr, "%s: failed to load %s: %s\n", memberArgv[0], hostPaths.adapterPath.c_str(), ::dlerror());
         lcn_tn_free(hostState.trustedList);
         return 70;
     }
@@ -476,7 +411,7 @@ int runHostMain(int argc, char** argv)
     }
 
     AdapterHostConfig adapterCfg{};
-    adapterCfg.appLibDir = appLibDir;
+    adapterCfg.appLibDir = hostPaths.appLibDir;
     const lcn_qml_adapter_host_vtable_t* vtable = initQmlAdapterHost(adapterCfg);
     if (bindFn(vtable) != 0) {
         std::fprintf(stderr, "%s: failed to bind QML adapter host vtable\n", memberArgv[0]);
@@ -485,7 +420,7 @@ int runHostMain(int argc, char** argv)
     }
 
   // 5. Create member handle and (if --sandbox) apply OS confinement WHILE SINGLE-THREADED before
-  //    constructing Qt [Q2-C4, HOST-PROGRAM.md §9].
+  //    constructing Qt [Q2-C4, B1-C4, HOST-PROGRAM.md §9].
     lcn_member_hooks_t hooks{};
     hooks.size = sizeof(hooks);
     hooks.flags = LCN_MEMBER_RETURN;
@@ -503,7 +438,7 @@ int runHostMain(int argc, char** argv)
     }
 
     if (fds.sandbox != 0) {
-        const std::vector<std::string> roStrings = buildSandboxExtraReadOnly(adapterDir);
+        const std::vector<std::string> roStrings = buildSandboxExtraReadOnly(hostPaths);
         std::vector<const char*> roPtrs;
         roPtrs.reserve(roStrings.size());
         for (const std::string& s : roStrings) roPtrs.push_back(s.c_str());
@@ -536,16 +471,16 @@ int runHostMain(int argc, char** argv)
     qputenv("QML_DISABLE_DISK_CACHE", "1");
     qunsetenv("QML_IMPORT_PATH");
     qunsetenv("QML_PLUGIN_PATH");
-#ifdef LCN_QT_QML_DIR
-    if (LCN_QT_QML_DIR[0] != '\0') {
-        qputenv("QML2_IMPORT_PATH", LCN_QT_QML_DIR);
+    if (!hostPaths.resolvedQmlDir.empty()) {
+        qputenv("QML2_IMPORT_PATH", hostPaths.resolvedQmlDir.c_str());
+    } else {
+        qunsetenv("QML2_IMPORT_PATH");
     }
-#endif
-#ifdef LCN_QT_PLUGINS_DIR
-    if (LCN_QT_PLUGINS_DIR[0] != '\0') {
-        qputenv("QT_PLUGIN_PATH", LCN_QT_PLUGINS_DIR);
+    if (!hostPaths.resolvedPluginsDir.empty()) {
+        qputenv("QT_PLUGIN_PATH", hostPaths.resolvedPluginsDir.c_str());
+    } else {
+        qunsetenv("QT_PLUGIN_PATH");
     }
-#endif
 #if defined(__linux__)
     qputenv("QT_QUICK_BACKEND", "software");
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
@@ -610,6 +545,8 @@ int runHostMain(int argc, char** argv)
     };
     (void)registerAdapterEngineSetup(formAEngineSetup, &formAHost);
     (void)registerAdapterSurfaceHooks(formAMount, formAWithdraw, &formAHost);
+    (void)registerAdapterHostServicesFactory(
+        [&formAHost](const std::string&, QQmlEngine* eng) { return view::createFormAHostServices(&formAHost, eng); });
     (void)tableRegisterChannelHandler(&hostState, formAChannel, &formAHost);
 #endif
 
@@ -650,6 +587,7 @@ int runHostMain(int argc, char** argv)
 
 #if defined(__linux__) && !LCN_QT_HOST_WITH_WIDGETS
     (void)tableRegisterChannelHandler(&hostState, nullptr, nullptr);
+    (void)registerAdapterHostServicesFactory({});
     (void)registerAdapterSurfaceHooks(nullptr, nullptr, nullptr);
     (void)registerAdapterEngineSetup(nullptr, nullptr);
 #endif

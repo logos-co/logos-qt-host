@@ -261,4 +261,80 @@ ParseResult<ValidatedViewFiles> validateViewResourceFolder(const std::string& re
     return res;
 }
 
+ParseResult<ViewBackendFiles> loadOptionalViewBackendFiles(const std::string& canonicalResourceFolder)
+{
+    ParseResult<ViewBackendFiles> res;
+    if (canonicalResourceFolder.empty() || canonicalResourceFolder[0] != '/' || canonicalResourceFolder == "/") {
+        res.error = "resource_folder must be an absolute non-root path";
+        return res;
+    }
+
+    const int dfd = ::open(canonicalResourceFolder.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) {
+        res.error = std::string("resource_folder cannot be opened as directory: ") + std::strerror(errno);
+        return res;
+    }
+    ScopedFd rootFd(dfd);
+
+    enum class OptionalStatus { Missing, Present, Error };
+    auto readOptional = [&](const char* name, std::vector<std::uint8_t>& out, std::string& err) -> OptionalStatus {
+        int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC;
+#ifdef O_NONBLOCK
+        flags |= O_NONBLOCK;
+#endif
+        const int fd = ::openat(rootFd.get(), name, flags);
+        if (fd < 0) {
+            if (errno == ENOENT) return OptionalStatus::Missing;
+            if (errno == ELOOP) {
+                err = std::string("symlink refused while resolving '") + name + "'";
+            } else {
+                err = std::string("cannot open '") + name + "': " + std::strerror(errno);
+            }
+            return OptionalStatus::Error;
+        }
+        ScopedFd fileFd(fd);
+        struct stat st{};
+        if (::fstat(fileFd.get(), &st) != 0) {
+            err = std::string("fstat failed for '") + name + "'";
+            return OptionalStatus::Error;
+        }
+        if (!S_ISREG(st.st_mode)) {
+            err = std::string("'") + name + "' is not a regular file";
+            return OptionalStatus::Error;
+        }
+        if (st.st_size <= 0 || static_cast<std::uint64_t>(st.st_size) > kMaxBackendDescBytes) {
+            err = std::string("'") + name + "' size must be 1..4194304 bytes";
+            return OptionalStatus::Error;
+        }
+        if (!readAllBounded(fileFd.get(), kMaxBackendDescBytes, out, err)) {
+            return OptionalStatus::Error;
+        }
+        if (out.empty()) {
+            err = std::string("'") + name + "' is empty";
+            return OptionalStatus::Error;
+        }
+        return OptionalStatus::Present;
+    };
+
+    ViewBackendFiles out;
+    const OptionalStatus lcnbdSt = readOptional("backend.lcnbd", out.lcnbdBytes, res.error);
+    if (lcnbdSt == OptionalStatus::Error) return res;
+
+    const OptionalStatus schemaSt = readOptional("backend.schema.cbor", out.schemaCborBytes, res.error);
+    if (schemaSt == OptionalStatus::Error) return res;
+
+    if (lcnbdSt == OptionalStatus::Missing && schemaSt == OptionalStatus::Missing) {
+        out.present = false;
+        res.value = std::move(out);
+        return res;
+    }
+    if (lcnbdSt != OptionalStatus::Present || schemaSt != OptionalStatus::Present) {
+        res.error = "backend.lcnbd and backend.schema.cbor must both be present or both absent";
+        return res;
+    }
+    out.present = true;
+    res.value = std::move(out);
+    return res;
+}
+
 }  // namespace lcn::qt_host

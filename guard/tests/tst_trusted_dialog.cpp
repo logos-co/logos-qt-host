@@ -38,6 +38,62 @@ enum class Form { OwnWindow, Widget };
 // aViewSeesNoCaretOfASecretField's field.
 enum class Field { Secret, ShownSecret, ShownSecretMinimised, Ordinary };
 
+// Custom undo-free secret QWidget (NOT a QLineEdit) carrying `lcnSecretField = true` [B1-C2].
+class CustomSecretWidget final : public QWidget {
+public:
+    explicit CustomSecretWidget(QWidget* parent = nullptr) : QWidget(parent)
+    {
+        setFocusPolicy(Qt::StrongFocus);
+        setAttribute(Qt::WA_InputMethodEnabled, true);
+        setProperty(kSecretFieldProperty, true);
+        setMinimumSize(140, 26);
+    }
+
+    QString text() const { return m_text; }
+
+    QVariant inputMethodQuery(Qt::InputMethodQuery query) const override
+    {
+        const qreal x = 4.0 + static_cast<qreal>(m_text.size()) * 8.0;
+        switch (query) {
+        case Qt::ImEnabled:
+            return isEnabled();
+        case Qt::ImCursorRectangle:
+        case Qt::ImAnchorRectangle:
+            return QRectF(x, 4.0, 2.0, 16.0);
+        case Qt::ImCursorPosition:
+        case Qt::ImAnchorPosition:
+        case Qt::ImAbsolutePosition:
+            return static_cast<int>(m_text.size());
+        case Qt::ImSurroundingText:
+            return m_text;
+        case Qt::ImHints:
+            return int(Qt::ImhHiddenText | Qt::ImhSensitiveData | Qt::ImhNoPredictiveText);
+        default:
+            return QWidget::inputMethodQuery(query);
+        }
+    }
+
+protected:
+    void keyPressEvent(QKeyEvent* e) override
+    {
+        if (e->key() == Qt::Key_Backspace) {
+            if (!m_text.isEmpty()) m_text.chop(1);
+        } else if (!e->text().isEmpty()) {
+            m_text += e->text();
+        } else {
+            QWidget::keyPressEvent(e);
+            return;
+        }
+        e->accept();
+        if (auto* im = QGuiApplication::inputMethod()) {
+            im->update(Qt::ImCursorRectangle | Qt::ImAnchorRectangle | Qt::ImCursorPosition | Qt::ImSurroundingText);
+        }
+    }
+
+private:
+    QString m_text;
+};
+
 class TrustedDialogTest : public QObject {
     Q_OBJECT
 
@@ -720,6 +776,96 @@ private slots:
             QVERIFY2(tellings > atTyping, "the control's input method was told nothing, so the check proves nothing");
         }
         dialog->reject();
+    }
+
+    // [B1-C2] A custom undo-free secret QWidget (not QLineEdit) carrying `lcnSecretField = true`
+    // inside an open trusted dialog gets full G1166 caret, surrounding-text, and input-method signal
+    // isolation, and retains `lcnSecretField = true` when the dialog is closed and reopened.
+    void aViewSeesNoCaretOfACustomSecretWidget_data()
+    {
+        QTest::addColumn<bool>("guarded");
+        QTest::newRow("guarded") << true;
+        QTest::newRow("control") << false;
+    }
+    void aViewSeesNoCaretOfACustomSecretWidget()
+    {
+        QFETCH(bool, guarded);
+        setActivationGuardOffForTesting(!guarded);
+        const QByteArray qml = "import QtQuick\n"
+                               "Item { id: root; width: 300; height: 200\n"
+                               "  property int signals: 0\n"
+                               "  Connections { target: Qt.inputMethod\n"
+                               "    function onCursorRectangleChanged() { root.signals += 1 }\n"
+                               "    function onAnchorRectangleChanged() { root.signals += 1 } }\n"
+                               "  Connections { target: InputMethod\n"
+                               "    function onCursorRectangleChanged() { root.signals += 1 }\n"
+                               "    function onAnchorRectangleChanged() { root.signals += 1 } }\n"
+                               "  function sample() { return String(Qt.inputMethod.cursorRectangle) + ' '\n"
+                               "    + String(Qt.inputMethod.anchorRectangle) + ' ' + String(InputMethod.cursorRectangle) } }\n";
+        auto v = show(Form::OwnWindow, qml);
+        QVERIFY(v);
+
+        auto dialog = std::make_unique<QDialog>(m_main);
+        dialog->setWindowTitle(QStringLiteral("Custom Secret"));
+        auto* layout = new QVBoxLayout(dialog.get());
+        auto* custom = new CustomSecretWidget(dialog.get());
+        layout->addWidget(custom);
+        trustDialog(dialog.get());
+
+        auto openAndFocus = [&]() -> bool {
+            dialog->setWindowModality(Qt::WindowModal);
+            dialog->open();
+            if (!QTest::qWaitForWindowExposed(dialog.get())) return false;
+            dialog->activateWindow();
+            if (!QTest::qWaitForWindowActive(dialog.get())) return false;
+            custom->setFocus();
+            return custom->hasFocus();
+        };
+
+        // First open, then close and reopen to verify `lcnSecretField` is not wiped on hide.
+        QVERIFY(openAndFocus());
+        dialog->reject();
+        QVERIFY(!anyTrustedDialogOpen());
+        QVERIFY(custom->property(kSecretFieldProperty).toBool());
+
+        QVERIFY(openAndFocus());
+        QCOMPARE(QGuiApplication::inputMethod()->signalsBlocked(), guarded);
+        QCoreApplication::processEvents();
+        v->root->setProperty("signals", 0);
+
+        QStringList samples;
+        const auto sample = [&] {
+            QVariant out;
+            QMetaObject::invokeMethod(v->root, "sample", Q_RETURN_ARG(QVariant, out));
+            samples << out.toString();
+        };
+        sample();
+        for (const QChar c : QStringLiteral("abcdefgh")) {
+            QTest::sendKeyEvent(QTest::Click, custom, Qt::Key(Qt::Key_A + (c.unicode() - u'a')), QString(c), Qt::NoModifier);
+            sample();
+        }
+        QTest::sendKeyEvent(QTest::Click, custom, Qt::Key_Backspace, QString(), Qt::NoModifier);
+        sample();
+
+        QInputMethodQueryEvent qEv(Qt::ImCursorRectangle | Qt::ImCursorPosition | Qt::ImSurroundingText);
+        QCoreApplication::sendEvent(custom, &qEv);
+        const int signalCount = v->root->property("signals").toInt();
+        samples.removeDuplicates();
+        QCOMPARE(custom->text(), QStringLiteral("abcdefg"));
+        dialog->reject();
+
+        if (!guarded) {
+            QVERIFY2(signalCount > 0 && samples.size() > 1,
+                     "the control's view saw no caret for CustomSecretWidget, so the check proves nothing");
+            QCOMPARE(qEv.value(Qt::ImCursorPosition).toInt(), 7);
+            QCOMPARE(qEv.value(Qt::ImSurroundingText).toString(), QStringLiteral("abcdefg"));
+            return;
+        }
+        QCOMPARE(signalCount, 0);
+        QCOMPARE(samples.size(), 1);
+        QCOMPARE(qEv.value(Qt::ImCursorRectangle).toRectF().width(), 1.0);
+        QCOMPARE(qEv.value(Qt::ImCursorPosition).toInt(), 0);
+        QCOMPARE(qEv.value(Qt::ImSurroundingText).toString(), QString());
     }
 };
 

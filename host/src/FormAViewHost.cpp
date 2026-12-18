@@ -8,6 +8,7 @@
 #include <QQuickItem>
 #include <QSocketNotifier>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <ctime>
@@ -343,6 +344,7 @@ void FormAViewHost::dropChannelOnly()
     }
     // Close active save pipes (an interrupted save cannot commit without the channel).
     openSaves_.clear();
+    emit channelDropped();
 }
 
 void FormAViewHost::closeAllFileHandles()
@@ -450,6 +452,67 @@ void FormAViewHost::abortSave(quint64 id)
         msg.id = id;
         enqueueAndFlush(msg);
     }
+}
+
+bool FormAViewHost::readPickedFileExact(
+    quint64 id, quint64 offset, quint32 maxBytes, std::vector<std::uint8_t>& out, std::string& err)
+{
+    out.clear();
+    const auto it = openPicks_.find(id);
+    if (it == openPicks_.end() || !it->second.fd.valid()) {
+        err = "unknown or closed picked file id";
+        return false;
+    }
+    if (maxBytes == 0u) {
+        err = "read length must be positive";
+        return false;
+    }
+    const std::size_t capped = std::min<std::size_t>(maxBytes, std::size_t{1024u} * 1024u);
+    out.resize(capped);
+    ssize_t n = 0;
+    do {
+        n = ::pread(it->second.fd.get(), out.data(), capped, static_cast<off_t>(offset));
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        out.clear();
+        err = std::string("pread failed: ") + std::strerror(errno);
+        return false;
+    }
+    out.resize(static_cast<std::size_t>(n));
+    return true;
+}
+
+bool FormAViewHost::writeSaveChunk(
+    quint64 id, const std::uint8_t* data, std::size_t len, std::uint64_t& totalWrittenOut, std::string& err)
+{
+    const auto it = openSaves_.find(id);
+    if (it == openSaves_.end() || !it->second.pipeWr.valid()) {
+        err = "unknown or closed save target id";
+        return false;
+    }
+    if (data == nullptr || len == 0u || len > std::size_t{1024u} * 1024u) {
+        err = "save write chunk must be 1..1048576 bytes";
+        return false;
+    }
+    if (it->second.written + len > it->second.maxBytes) {
+        err = "save write exceeds max_bytes";
+        return false;
+    }
+    std::size_t total = 0;
+    while (total < len) {
+        ssize_t n = 0;
+        do {
+            n = ::write(it->second.pipeWr.get(), data + total, len - total);
+        } while (n < 0 && errno == EINTR);
+        if (n <= 0) {
+            err = std::string("save pipe write failed: ") + (n < 0 ? std::strerror(errno) : "closed");
+            return false;
+        }
+        total += static_cast<std::size_t>(n);
+    }
+    it->second.written += total;
+    totalWrittenOut = it->second.written;
+    return true;
 }
 
 }  // namespace lcn::qt_host

@@ -31,15 +31,17 @@
 //   view meanwhile deletes the window (hide() or close() alone leave it to come back).
 // - keeps a secret field's caret from the views [Fable's item 5 plan review §3.2; code review §2, §6]:
 //   Qt.inputMethod and the InputMethod singleton describe the whole program's focused field, so a view
-//   would see the caret of a password move (its length, deletions and timing). While a field of an open
-//   dialog with an echo mode other than Normal has the focus, the signals of
+//   would see the caret of a password move (its length, deletions and timing). While a secret field of an
+//   open dialog has the focus — either a QLineEdit with an echo mode other than Normal, or any QWidget
+//   with the dynamic Qt property `lcnSecretField` (`kSecretFieldProperty`) set to true (for custom
+//   undo-free secret inputs per CONSENT-PROMPT.md §2.3) — the signals of
 //   QGuiApplication::inputMethod() are blocked (only then: the platform's own input context listens to
 //   them too, and places the candidate window by them on Windows and with IBus), and the field answers
 //   the caret, anchor, position and text queries of QInputMethodQueryEvent with fixed values. As the focus
 //   enters such a field, and as the field moves, the signal goes out once more, with the fixed answer:
 //   IBus places the candidate window only by it, and would keep the caret of the field the focus came
-//   from, or the field's old place. A field stays secret while its dialog is open once it was, through a
-//   "show password" switch.
+//   from, or the field's old place. A QLineEdit stays secret while its dialog is open once it was, through
+//   a "show password" switch; a widget explicitly carrying `lcnSecretField = true` keeps it across reopens.
 //
 // What a view can still do: Qt.inputMethod's commit(), reset(), hide() and show() act on the dialog's
 // input method, so a view can disturb an input method in use in the dialog, though it learns nothing from
@@ -60,6 +62,11 @@ namespace lcn::qt {
 
 // The helper is `dialog`'s child with this name (a test takes it away for its controls).
 inline constexpr char kTrustedDialogHelper[] = "lcnTrustedDialog";
+
+// Dynamic Qt property marking any QWidget child of an open trusted QDialog as a secret field
+// protected by G1166 input-method caret/signal isolation (also set automatically on QLineEdit
+// children with echoMode() != QLineEdit::Normal).
+inline constexpr char kSecretFieldProperty[] = "lcnSecretField";
 
 // Makes `dialog` a trusted dialog, before it is shown. Once per dialog: a second call returns the
 // helper already there. Needs the application object.
