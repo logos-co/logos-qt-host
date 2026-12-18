@@ -1,6 +1,9 @@
 #include "QtHostApp.hpp"
 
 #include "QmlAdapter.hpp"
+#if defined(__linux__) && !LCN_QT_HOST_WITH_WIDGETS
+#include "FormAViewHost.hpp"
+#endif
 
 #include <lcn/member.h>
 #include <lcn/stubcheck.h>
@@ -39,6 +42,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -60,7 +64,62 @@ struct HostState {
     lcn_tn_list* trustedList = nullptr;
     void* adapterHandle = nullptr;
     std::atomic<bool> appAlive{false};
+
+    std::mutex channelMu;
+    lcn_host_channel_fn channelFn = nullptr;
+    void* channelUser = nullptr;
+
+#if LCN_QT_HOST_WITH_WIDGETS
+    lcn_trusted_dialog_observer_fn dialogObserverFn = nullptr;
+    void* dialogObserverUser = nullptr;
+    int openTrustedDialogs = 0;
+#endif
 };
+
+#if LCN_QT_HOST_WITH_WIDGETS
+class TrustedDialogTracker final : public QObject {
+public:
+    TrustedDialogTracker(HostState* host, QDialog* dlg) : QObject(dlg), host_(host), dlg_(dlg)
+    {
+        if (dlg_ != nullptr) {
+            dlg_->installEventFilter(this);
+            if (dlg_->isVisible()) markOpen(true);
+        }
+    }
+    ~TrustedDialogTracker() override { markOpen(false); }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* ev) override
+    {
+        if (watched == dlg_) {
+            if (ev->type() == QEvent::Show) {
+                markOpen(true);
+            } else if (ev->type() == QEvent::Hide || ev->type() == QEvent::Close) {
+                markOpen(false);
+            }
+        }
+        return QObject::eventFilter(watched, ev);
+    }
+
+private:
+    void markOpen(bool open)
+    {
+        if (open == isOpen_ || host_ == nullptr) return;
+        isOpen_ = open;
+        const bool wasAny = host_->openTrustedDialogs > 0;
+        host_->openTrustedDialogs += open ? 1 : -1;
+        if (host_->openTrustedDialogs < 0) host_->openTrustedDialogs = 0;
+        const bool nowAny = host_->openTrustedDialogs > 0;
+        if (wasAny != nowAny && host_->dialogObserverFn != nullptr) {
+            host_->dialogObserverFn(host_->dialogObserverUser, nowAny ? 1 : 0);
+        }
+    }
+
+    HostState* host_ = nullptr;
+    QDialog* dlg_ = nullptr;
+    bool isOpen_ = false;
+};
+#endif
 
 HostState* g_activeHost = nullptr;
 lcn_trusted_qt_host_v1_t g_trustedTable{};
@@ -205,16 +264,52 @@ void runOnMainHook(void* hostData, void (*fn)(void*), void* arg)
 
 [[maybe_unused]] const lcn_member_run_on_main_fn kRunOnMainSigCheck = &runOnMainHook;
 
-void onChannelHook(
-    void* /*hostData*/, const char* /*channel*/, const char* /*peerModule*/, const char* /*peerInstance*/, int fd)
+void onChannelHook(void* hostData, const char* channel, const char* peerModule, const char* peerInstance, int fd)
 {
-  // Q2 closes unexpected host channels cleanly; Q3 registers Form A control/Wayland handling.
+    auto* st = static_cast<HostState*>(hostData);
+    lcn_host_channel_fn fn = nullptr;
+    void* user = nullptr;
+    if (st != nullptr) {
+        std::lock_guard<std::mutex> lock(st->channelMu);
+        fn = st->channelFn;
+        user = st->channelUser;
+    }
+    if (fn != nullptr) {
+        fn(user, channel, peerModule, peerInstance, fd);
+        return;
+    }
     if (fd >= 0) {
         ::close(fd);
     }
 }
 
 [[maybe_unused]] const lcn_member_channel_fn kOnChannelSigCheck = &onChannelHook;
+
+int tableRegisterChannelHandler(void* hostCtx, lcn_host_channel_fn fn, void* user)
+{
+    auto* st = static_cast<HostState*>(hostCtx);
+    if (st == nullptr) return -1;
+    std::lock_guard<std::mutex> lock(st->channelMu);
+    if (fn != nullptr && st->channelFn != nullptr) return -1;
+    st->channelFn = fn;
+    st->channelUser = fn != nullptr ? user : nullptr;
+    return 0;
+}
+
+#if LCN_QT_HOST_WITH_WIDGETS
+int tableRegisterTrustedDialogObserver(void* hostCtx, lcn_trusted_dialog_observer_fn fn, void* user)
+{
+    auto* st = static_cast<HostState*>(hostCtx);
+    if (st == nullptr) return -1;
+    if (fn != nullptr && st->dialogObserverFn != nullptr) return -1;
+    st->dialogObserverFn = fn;
+    st->dialogObserverUser = fn != nullptr ? user : nullptr;
+    if (fn != nullptr && st->openTrustedDialogs > 0) {
+        fn(user, 1);
+    }
+    return 0;
+}
+#endif
 
 int tableRegisterEngineSetup(void* /*hostCtx*/, lcn_engine_setup_fn fn, void* user)
 {
@@ -237,9 +332,15 @@ void tableRefuseViewDrops(void* /*hostCtx*/, void* qobject)
 }
 
 #if LCN_QT_HOST_WITH_WIDGETS
-void* tableTrustDialog(void* /*hostCtx*/, void* qdialog)
+void* tableTrustDialog(void* hostCtx, void* qdialog)
 {
-    return lcn::qt::trustDialog(static_cast<QDialog*>(qdialog));
+    auto* dlg = static_cast<QDialog*>(qdialog);
+    QObject* helper = lcn::qt::trustDialog(dlg);
+    auto* st = static_cast<HostState*>(hostCtx);
+    if (st != nullptr && dlg != nullptr && helper != nullptr) {
+        new TrustedDialogTracker(st, dlg);
+    }
+    return helper;
 }
 #endif
 
@@ -445,7 +546,16 @@ int runHostMain(int argc, char** argv)
     }
 #endif
 #if defined(__linux__)
+    qputenv("QT_QUICK_BACKEND", "software");
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+#if !LCN_QT_HOST_WITH_WIDGETS
+    // [G1185, Q3] Form A Linux view host renders strictly via QQuickRenderControl + direct
+    // libwayland-client over C2's `surface` channel — NEVER ambient DISPLAY / WAYLAND_DISPLAY!
+    qunsetenv("DISPLAY");
+    qunsetenv("WAYLAND_DISPLAY");
+    qunsetenv("WAYLAND_SOCKET");
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+#endif
 #endif
 
 #if LCN_QT_HOST_WITH_WIDGETS
@@ -472,12 +582,34 @@ int runHostMain(int argc, char** argv)
     g_trustedTable.refuse_view_drops = &tableRefuseViewDrops;
 #if LCN_QT_HOST_WITH_WIDGETS
     g_trustedTable.trust_dialog = &tableTrustDialog;
+    g_trustedTable.register_channel_handler = &tableRegisterChannelHandler;
+    g_trustedTable.register_trusted_dialog_observer = &tableRegisterTrustedDialogObserver;
 #else
     g_trustedTable.trust_dialog = nullptr;
+    g_trustedTable.register_channel_handler = &tableRegisterChannelHandler;
+    g_trustedTable.register_trusted_dialog_observer = nullptr;
 #endif
     g_activeHost = &hostState;
     hostState.appAlive.store(true, std::memory_order_release);
     setQmlAdapterHostAlive(true);
+
+#if defined(__linux__) && !LCN_QT_HOST_WITH_WIDGETS
+    // Wire Form A view-host channel client & Wayland presenter as default view-host handlers [Q3-C7].
+    FormAViewHost formAHost;
+    auto formAEngineSetup = [](void* user, const char* mod, void* eng) {
+        static_cast<FormAViewHost*>(user)->onEngineSetup(mod, static_cast<QQmlEngine*>(eng));
+    };
+    auto formAMount
+        = [](void* user, const lcn_view_surface_info_t* info) { static_cast<FormAViewHost*>(user)->onMount(info); };
+    auto formAWithdraw
+        = [](void* user, const lcn_view_surface_info_t* info) { static_cast<FormAViewHost*>(user)->onWithdraw(info); };
+    auto formAChannel = [](void* user, const char* ch, const char* pm, const char* pi, int fd) {
+        static_cast<FormAViewHost*>(user)->onChannelFromMemberThread(ch, pm, pi, fd);
+    };
+    (void)registerAdapterEngineSetup(formAEngineSetup, &formAHost);
+    (void)registerAdapterSurfaceHooks(formAMount, formAWithdraw, &formAHost);
+    (void)tableRegisterChannelHandler(&hostState, formAChannel, &formAHost);
+#endif
 
   // 7. Start the `lcn_member_run` worker thread from `QTimer::singleShot(0, &app, ...)` so an
   //    immediate member exit cannot race ahead of `app.exec()` [Q2-C3].
@@ -513,6 +645,12 @@ int runHostMain(int argc, char** argv)
     if (worker.joinable()) {
         worker.join();
     }
+
+#if defined(__linux__) && !LCN_QT_HOST_WITH_WIDGETS
+    (void)tableRegisterChannelHandler(&hostState, nullptr, nullptr);
+    (void)registerAdapterSurfaceHooks(nullptr, nullptr, nullptr);
+    (void)registerAdapterEngineSetup(nullptr, nullptr);
+#endif
 
     g_activeHost = nullptr;
     lcn_member_free(member);

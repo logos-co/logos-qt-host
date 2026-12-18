@@ -40,6 +40,14 @@ typedef struct {
 typedef void (*lcn_view_mount_fn)(void *user, const lcn_view_surface_info_t *info);
 typedef void (*lcn_view_withdraw_fn)(void *user, const lcn_view_surface_info_t *info);
 typedef void (*lcn_engine_setup_fn)(void *user, const char *module_name, void *qml_engine);
+/* Invoked on liblcn_member's channel-delivery thread (NOT the Qt GUI thread) when Runtime opens
+ * a host channel to this process [Q3-C3, Q3-C7]. All three `const char*` pointers are borrowed
+ * only until this callback returns; the handler takes ownership of `fd` (must close or transfer). */
+typedef void (*lcn_host_channel_fn)(void *user, const char *channel_name, const char *peer_module,
+                                    const char *peer_instance_id, int fd);
+/* Invoked synchronously on the Qt GUI thread whenever the count of open `trust_dialog` dialogs
+ * transitions between 0 and >0 (`any_open` == 1 when open, 0 when all closed) [Q3-C4]. */
+typedef void (*lcn_trusted_dialog_observer_fn)(void *user, int any_open);
 
 typedef struct {
   uint32_t size;    /* sizeof(lcn_trusted_qt_host_v1_t) */
@@ -65,6 +73,14 @@ typedef struct {
   /* Single-image forwarding hook to lcn::qt::trustDialog(QDialog*).
    * NULL in `lcn-qt-view-host` (which links no Qt Widgets); non-NULL in `lcn-qt-host`. */
   void *(*trust_dialog)(void *host_ctx, void *qdialog); /* QDialog* -> QObject* helper */
+
+  /* Registers a handler for C2 `on_channel` deliveries (passing NULL unregisters; when no handler
+   * is registered, the host closes delivered fds) [Q3-C7]. Returns 0 on success, -1 on error. */
+  int (*register_channel_handler)(void *host_ctx, lcn_host_channel_fn fn, void *user);
+
+  /* Registers an observer notified on the Qt GUI thread when `trust_dialog` dialogs open/close
+   * (passing NULL unregisters) [Q3-C4]. NULL in `lcn-qt-view-host`; non-NULL in `lcn-qt-host`. */
+  int (*register_trusted_dialog_observer)(void *host_ctx, lcn_trusted_dialog_observer_fn fn, void *user);
 } lcn_trusted_qt_host_v1_t;
 
 /* Exported by the single host executable image; returns the process's active v1 table or NULL if

@@ -12,6 +12,12 @@ target_link_libraries(tst_view_files PRIVATE lcn_qt_host_cbor)
 target_compile_options(tst_view_files PRIVATE ${LCN_CXX_WARNINGS})
 add_test(NAME view_files COMMAND tst_view_files)
 
+# 2b. Pure C++17 Form A control channel wire codec & SCM_RIGHTS framing tests (zero Qt).
+add_executable(tst_channel_wire tst_channel_wire.cpp)
+target_link_libraries(tst_channel_wire PRIVATE lcn_qt_host_cbor)
+target_compile_options(tst_channel_wire PRIVATE ${LCN_CXX_WARNINGS})
+add_test(NAME channel_wire COMMAND tst_channel_wire)
+
 # 3. Single-image QML adapter + pure-C shim + real emitted view stub + ViewLog NC4 + sandbox NC3.
 add_executable(tst_qml_adapter
   tst_qml_adapter.cpp

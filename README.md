@@ -2,8 +2,9 @@
 
 The Qt pieces of Logos Basecamp that sit between Logos Core and Basecamp itself: the view-stub emitter,
 the before-load stub check and trusted-native list, the QML sandbox and window guard, the single-image Qt
-host programs (`lcn-qt-view-host`, `lcn-qt-host`) and pure-C `liblcn_qml_adapter` shim, and later the Form A
-compositor library (Q3), Form B shared-host registry (Q4), and view kit (Q5). Logos Core, the SDKs and logosd
+host programs (`lcn-qt-view-host`, `lcn-qt-host`) and pure-C `liblcn_qml_adapter` shim, the Linux Form A
+compositor and channel embedder library (`LcnQt::embed`), and later the Form B shared-host registry (Q4)
+and view kit (Q5). Logos Core, the SDKs and logosd
 hold no Qt code; this repository holds all of it, and nothing Basecamp-named.
 
 The repository's name is provisional (RELEASING.md lists where it appears).
@@ -18,7 +19,8 @@ The repository's name is provisional (RELEASING.md lists where it appears).
 | `include/lcn/trusted_qt_host.h` | pure-C single-image host table (`lcn_trusted_qt_host_v1`) exported by the Qt host executable for trusted-native modules | `docs/DECISIONS.md` G1180 |
 | `schema/qt_view_config.cddl` | canonical CDDL configuration schema (`qt_view.config`) verified against `logos-sdk-common` | `docs/PRESENTATION-PROFILE.md` §2.3 |
 | `guard/` | `liblcn_qt_guard` (`LcnQt::guard`, static): the QML sandbox, the window guard, a view's log and console, the QML resource checks; `LcnQt::guard_widgets`: the trusted-dialog helper and its activation guard (Qt Widgets); `LcnQt::guard_headers` for a module that only refuses Qt's path-handing modules on its own engines | `guard/README.md`, `docs/PRESENTATION-PROFILE.md` §7 |
-| `host/` | single-image Qt host programs (`bin/lcn-qt-view-host` with `QGuiApplication` + `LcnQt::guard` only, zero Qt Widgets; `bin/lcn-qt-host` with `QApplication` + `LcnQt::guard_widgets`), pure-C zero-Qt forwarding shim `libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}`, strict RFC 8949 deterministic CBOR decoder (`CborMin`), `O_NOFOLLOW` view-file validator (`ViewFiles`), and `QmlAdapter` | `docs/PRESENTATION-PROFILE.md` §2–§3, `docs/DECISIONS.md` G1180–G1184 |
+| `host/` | single-image Qt host programs (`bin/lcn-qt-view-host` with `QGuiApplication` + `LcnQt::guard` only, zero Qt Widgets, plus Linux Form A `WaylandViewSurface` + `FormAViewHost`; `bin/lcn-qt-host` with `QApplication` + `LcnQt::guard_widgets`), pure-C zero-Qt forwarding shim `libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}`, strict RFC 8949 deterministic CBOR decoder (`CborMin`), Form A control channel wire codec (`ChannelWire`), `O_NOFOLLOW` view-file validator (`ViewFiles`), and `QmlAdapter` | `docs/PRESENTATION-PROFILE.md` §2–§6, `docs/FORM-A-CHANNEL.md`, `docs/DECISIONS.md` G1180–G1187 |
+| `embed/` | (Linux) `LcnQt::embed` static library (linking `LcnQt::guard_headers` only): socketless `FormACompositor` (6-global allowlist, first-toplevel-only, `wl_shm_buffer_begin_access` `SIGBUS` guard, trusted-dialog keyboard focus revocation), `FormAChannelHost` (`qt-host.presentation.1` + 2 s heartbeat), and `FormAFileService` (§8 `O_NOFOLLOW` pick & `dirFd`-anchored atomic pipe save) | `docs/PRESENTATION-PROFILE.md` §4, §7–§9, `docs/FORM-A-CHANNEL.md`, `docs/DECISIONS.md` G1185–G1189 |
 | `nix/host-pkgs.nix` | `hostPkgs`: the one nixpkgs for everything in the Qt host's process, Windows cross set included | `docs/DECISIONS.md` G1142 |
 | `tests/` | units, the name test against logos-sdk-common, the vectors, loader tests on every platform, W1 for Windows | `docs/STUB-FORMAT.md` §7 |
 
@@ -36,7 +38,9 @@ nix run .#regen-vectors        # rewrite tests/vectors/format1.txt from the emit
 nix build .#lcn-qt-guard       # the guard library (guard/README.md)
 nix build .#lcn-qt-guard-tests # the same, its tests run, the guard's rows installed for a run on real windows
 nix build .#qt-host            # single-image lcn-qt-view-host, lcn-qt-host, and zero-Qt liblcn_qml_adapter shim
-nix build .#qt-host-tests      # the same with Q2 unit/E2E tests run
+nix build .#qt-host-tests      # the same with Q2/Q3 unit & E2E tests run
+nix build .#lcn-qt-embed       # (Linux) LcnQt::embed Form A compositor, channel host, and §8 file service
+nix build .#lcn-qt-embed-tests # (Linux) the same with Form A unit, compositor, and two-process E2E tests run
 ```
 
 **Qt and the libraries of the Qt host's process** come only from `hostPkgs`:

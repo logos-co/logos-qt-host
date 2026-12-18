@@ -331,8 +331,8 @@ in
   # And the guard's C++ (guard/include, guard/src) as guard/.clang-format has it.
   format = pkgs.runCommand "lcn-qt-host-format" { nativeBuildInputs = [ pkgs.clang-tools ]; } ''
     cd ${src}
-    { find . -path ./guard -prune -o -path ./host/src -prune -o \( -name '*.c' -o -name '*.h' \) -print
-      find guard/include guard/src host/src \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print; } | sort >$TMPDIR/files
+    { find . -path ./guard -prune -o -path ./host/src -prune -o -path ./embed -prune -o \( -name '*.c' -o -name '*.h' \) -print
+      find guard/include guard/src host/src embed/include embed/src \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print; } | sort >$TMPDIR/files
     clang-format --dry-run -Werror $(cat $TMPDIR/files)
     echo "format: $(wc -l <$TMPDIR/files) files as clang-format writes them" | tee $out
   '';

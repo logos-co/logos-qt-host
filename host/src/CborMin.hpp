@@ -41,13 +41,20 @@ template <typename T> struct ParseResult {
 // Strict UTF-8 validation (rejects overlongs, surrogates U+D800..U+DFFF, > U+10FFFF).
 bool isValidUtf8(std::string_view s);
 
+// RFC 8949 §4.2.1 raw wire key bytewise comparison (`prev` < `curr` strictly).
+bool wireKeyStrictlyLess(
+    const std::uint8_t* prevPtr, std::size_t prevLen, const std::uint8_t* currPtr, std::size_t currLen);
+
 // `qt_view.relative_path` (PRESENTATION-PROFILE.md §2.2): 1..255 bytes, valid UTF-8, uses `/`,
 // no leading/trailing `/`, no empty/`./..` component, no `\`, no control bytes.
 bool validateRelativePath(std::string_view s, std::string* errOut = nullptr);
 
-// `qt_view.metadata.title` (PRESENTATION-PROFILE.md §2.2 + CONSENT-PROMPT.md §2.2, Q2-C6):
-// valid UTF-8 1..64 bytes, single line: rejects all C0 (U+0000..U+001F), DEL (U+007F), all C1
-// (U+0080..U+009F), U+2028..U+2029, U+061C, U+200E..U+200F, U+202A..U+202E, U+2066..U+2069.
+// General one-line text validator (`CONSENT-PROMPT.md §2.2`, `PRESENTATION-PROFILE.md §2.2, §8.1`):
+// valid UTF-8 `1..maxBytes` bytes, single line: rejects all C0 (U+0000..U+001F), DEL (U+007F),
+// all C1 (U+0080..U+009F), U+2028..U+2029, U+061C, U+200E..U+200F, U+202A..U+202E, U+2066..U+2069.
+bool validateOneLineText(std::string_view s, std::size_t maxBytes, std::string* errOut = nullptr);
+
+// `qt_view.metadata.title` (1..64 bytes, delegates to `validateOneLineText`).
 bool validateOneLineTitle(std::string_view s, std::string* errOut = nullptr);
 
 // Decodes `qt_view.config = { resource_folder: tstr .size (1..4096) }`.

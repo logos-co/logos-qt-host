@@ -1,10 +1,9 @@
-# The Qt host programs (`bin/lcn-qt-view-host`, `bin/lcn-qt-host`) and zero-Qt pure-C forwarding
-# adapter shim (`libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}`) [G1180-G1188, Q2-C1..Q2-C7].
+# The Qt host programs (`bin/lcn-qt-view-host`, `bin/lcn-qt-host`), zero-Qt pure-C forwarding
+# adapter shim (`libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}`), and Linux Form A embedder
+# library (`LcnQt::embed`) [G1180-G1189, Q2-C1..Q2-C7, Q3-C1..Q3-C7].
 #
-# Built with hostPkgs' Qt (nix/host-pkgs.nix), LcnQt::guard / LcnQt::guard_widgets (nix/guard.nix),
-# liblcn_stubcheck / liblcn_viewstub (nix/packages.nix), and liblcn_member from logos-core-nim
-# (`mkLcnMember { pkgs = hostPkgs; }`). Kept strictly separate from `packages.<sys>.default` so
-# headless consumers like `logosd` (D1) never pull Qt6 [Q2-C7].
+# Kept strictly separate from `packages.<sys>.default` so headless consumers like `logosd` (D1)
+# never pull Qt6 or Wayland [Q2-C7].
 {
   hostPkgs,
   src,
@@ -16,13 +15,27 @@
 }:
 let
   inherit (hostPkgs) lib;
+  isLinux = hostPkgs.stdenv.hostPlatform.isLinux;
   qt6 = hostPkgs.qt6;
   typesDir = "${commonSrc}/logos_sdk_common/testing/generated";
   qtQmlDir = "${qt6.qtdeclarative}/${qt6.qtbase.qtQmlPrefix}";
   qtPluginsDir = "${qt6.qtbase}/${qt6.qtbase.qtPluginPrefix}";
   ext = if hostPkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";
 
-  buildWith =
+  linuxWaylandNative = lib.optionals isLinux [
+    hostPkgs.pkg-config
+    hostPkgs.wayland-scanner
+  ];
+  linuxWaylandHostInputs = lib.optionals isLinux [
+    hostPkgs.wayland
+    hostPkgs.wayland-protocols
+    hostPkgs.libxkbcommon
+  ];
+  linuxWaylandFlags = lib.optionals isLinux [
+    "-DLCN_WAYLAND_PROTOCOLS_DIR=${hostPkgs.wayland-protocols}/share/wayland-protocols"
+  ];
+
+  buildHostWith =
     {
       tests,
       sanitize ? false,
@@ -34,14 +47,14 @@ let
       nativeBuildInputs = [
         hostPkgs.cmake
         hostPkgs.ninja
-      ];
+      ] ++ linuxWaylandNative;
       buildInputs = [
         guardPkg
         stubcheckPkg
         lcnMemberPkg
         qt6.qtbase
         qt6.qtdeclarative
-      ];
+      ] ++ linuxWaylandHostInputs;
       cmakeFlags = [
         "-DLCN_QT_VERSION=${qt6.qtbase.version}"
         "-DLCN_TYPES_DIR=${typesDir}"
@@ -51,7 +64,7 @@ let
         "-DLCN_QT_QML_DIR=${qtQmlDir}"
         "-DLCN_QT_PLUGINS_DIR=${qtPluginsDir}"
         "-DLCN_BUILD_TESTS=${if tests then "ON" else "OFF"}"
-      ];
+      ] ++ linuxWaylandFlags;
       env = lib.optionalAttrs sanitize {
         NIX_CFLAGS_COMPILE = "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer";
         NIX_CFLAGS_LINK = "-fsanitize=address,undefined";
@@ -66,7 +79,7 @@ let
         export HOME=$TMPDIR
         export QML2_IMPORT_PATH=${qtQmlDir}
         export QML_IMPORT_PATH=$QML2_IMPORT_PATH
-        ${lib.optionalString hostPkgs.stdenv.hostPlatform.isLinux ''
+        ${lib.optionalString isLinux ''
           export QT_PLUGIN_PATH=${qtPluginsDir}
         ''}
         ${lib.optionalString sanitize ''
@@ -77,17 +90,75 @@ let
       '';
     };
 
-  qtHost = buildWith { tests = false; } "lcn-qt-host-programs";
-  qtHostTests = buildWith { tests = true; } "lcn-qt-host-programs-tests";
+  qtHost = buildHostWith { tests = false; } "lcn-qt-host-programs";
+  qtHostTests = buildHostWith { tests = true; } "lcn-qt-host-programs-tests";
 
-  # [Q2-C1, Q2-C5, NC6] Verify:
-  #   1. `bin/lcn-qt-view-host` has ZERO Qt Widgets library dependencies or undefined symbols;
+  buildEmbedWith =
+    {
+      tests,
+      sanitize ? false,
+    }:
+    pname:
+    hostPkgs.stdenv.mkDerivation {
+      inherit pname version src;
+      sourceRoot = "${src.name}/embed";
+      nativeBuildInputs = [
+        hostPkgs.cmake
+        hostPkgs.ninja
+        hostPkgs.pkg-config
+        hostPkgs.wayland-scanner
+      ];
+      buildInputs = [
+        guardPkg
+        qt6.qtbase
+        qt6.qtdeclarative
+        qt6.qtwayland
+        hostPkgs.wayland
+        hostPkgs.wayland-protocols
+        hostPkgs.libxkbcommon
+      ];
+      cmakeFlags = [
+        "-DLCN_QT_VERSION=${qt6.qtbase.version}"
+        "-DLCN_GUARD_DIR=${guardPkg}"
+        "-DLCN_WAYLAND_PROTOCOLS_DIR=${hostPkgs.wayland-protocols}/share/wayland-protocols"
+        "-DLCN_BUILD_TESTS=${if tests then "ON" else "OFF"}"
+      ];
+      env = lib.optionalAttrs sanitize {
+        NIX_CFLAGS_COMPILE = "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer";
+        NIX_CFLAGS_LINK = "-fsanitize=address,undefined";
+      };
+      dontWrapQtApps = true;
+      doCheck = tests;
+      checkPhase = ''
+        runHook preCheck
+        export QT_QPA_PLATFORM=offscreen
+        export HOME=$TMPDIR
+        export XDG_RUNTIME_DIR=$TMPDIR/xdg-runtime
+        mkdir -p "$XDG_RUNTIME_DIR"
+        chmod 700 "$XDG_RUNTIME_DIR"
+        export QML2_IMPORT_PATH=${qtQmlDir}
+        export QML_IMPORT_PATH=$QML2_IMPORT_PATH
+        export QT_PLUGIN_PATH=${qtPluginsDir}
+        ${lib.optionalString sanitize ''
+          export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+        ''}
+        ctest --output-on-failure
+        runHook postCheck
+      '';
+    };
+
+  qtEmbed = if isLinux then buildEmbedWith { tests = false; } "lcn-qt-embed" else null;
+  qtEmbedTests = if isLinux then buildEmbedWith { tests = true; } "lcn-qt-embed-tests" else null;
+
+  # [Q2-C1, Q2-C5, Q3, NC6] Verify:
+  #   1. `bin/lcn-qt-view-host` has ZERO Qt Widgets library dependencies or undefined symbols
+  #      (and on Linux ZERO QtWaylandCompositor / libqwayland dependencies);
   #   2. `libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}` has ZERO Qt library dependencies;
   #   3. Positive control: `bin/lcn-qt-host` DOES link Qt Widgets and QApplication.
   noWidgetsCheck =
     hostPkgs.runCommandCC "lcn-qt-host-no-widgets"
       {
-        nativeBuildInputs = lib.optional hostPkgs.stdenv.hostPlatform.isLinux hostPkgs.binutils;
+        nativeBuildInputs = lib.optional isLinux hostPkgs.binutils;
       }
       ''
         set -euo pipefail
@@ -98,6 +169,7 @@ let
         widgetsLib='Qt6?Widgets|QtWidgets|Qt6?QuickWidgets|QtQuickWidgets'
         widgetsSym='QWidget|QApplication|QDialog|QQuickWidget'
         anyQtLib='Qt6?Core|Qt6?Gui|Qt6?Qml|Qt6?Quick|Qt6?Widgets'
+        forbiddenWlLib='Qt6?WaylandCompositor|QtWaylandCompositor|libqwayland'
 
         ${
           if hostPkgs.stdenv.hostPlatform.isDarwin then
@@ -125,29 +197,75 @@ let
               if nm -u "$viewHost" | grep -E "$widgetsSym"; then
                 echo "FAIL: lcn-qt-view-host needs a Qt Widgets symbol" >&2; exit 1
               fi
+              if readelf -d "$viewHost" | grep -E "$forbiddenWlLib"; then
+                echo "FAIL: lcn-qt-view-host links QtWaylandCompositor or libqwayland" >&2; exit 1
+              fi
               if readelf -d "$shim" | grep -E "$anyQtLib"; then
                 echo "FAIL: liblcn_qml_adapter links Qt (violates Q2-C1 single-image rule)" >&2; exit 1
               fi
               readelf -d "$shim" | grep -E 'SONAME.*\[liblcn_qml_adapter\.so\]' > /dev/null
             ''
         }
-        echo "qt-host-no-widgets: lcn-qt-view-host is Widgets-free, liblcn_qml_adapter is Qt-free, lcn-qt-host positive control matched" | tee $out
+        echo "qt-host-no-widgets: lcn-qt-view-host is Widgets/QtWayland-free, liblcn_qml_adapter is Qt-free, lcn-qt-host positive control matched" | tee $out
       '';
+
+  # [Q3-C4] Verify `LcnQt::embed` links ONLY header-only `LcnQt::guard_headers` and defines or
+  # imports ZERO static `LcnQt::guard` / `LcnQt::guard_widgets` symbols or CMake target references!
+  qtEmbedSingleImageCheck =
+    if isLinux then
+      hostPkgs.runCommandCC "lcn-qt-embed-single-image"
+        {
+          nativeBuildInputs = [ hostPkgs.binutils ];
+        }
+        ''
+          set -euo pipefail
+          archive=${qtEmbed}/lib/liblcn_qt_embed.a
+          targets=${qtEmbed}/lib/cmake/LcnQtEmbed/LcnQtEmbedTargets.cmake
+
+          if nm "$archive" | grep -E 'trustDialog|installWindowGuard|installSandbox|setEmbedderNames|refuseDrops'; then
+            echo "FAIL: liblcn_qt_embed.a references static LcnQt::guard/guard_widgets symbols (violates Q3-C4)" >&2
+            exit 1
+          fi
+          if grep -E 'LcnQt::guard([^_]|$|_widgets)' "$targets"; then
+            echo "FAIL: LcnQtEmbedTargets.cmake links static LcnQt::guard or LcnQt::guard_widgets (violates Q3-C4)" >&2
+            exit 1
+          fi
+          grep -q 'LcnQt::guard_headers' "$targets"
+          echo "qt-embed-single-image: LcnQt::embed links LcnQt::guard_headers only (zero static guard/guard_widgets)" | tee $out
+        ''
+    else
+      null;
 in
 {
-  inherit qtHost qtHostTests noWidgetsCheck;
+  inherit
+    qtHost
+    qtHostTests
+    noWidgetsCheck
+    qtEmbed
+    qtEmbedTests
+    qtEmbedSingleImageCheck
+    ;
 
   qtHostSanitized =
-    if hostPkgs.stdenv.hostPlatform.isLinux then
-      buildWith {
+    if isLinux then
+      buildHostWith {
         tests = true;
         sanitize = true;
       } "lcn-qt-host-programs-sanitized"
     else
       null;
 
+  qtEmbedSanitized =
+    if isLinux then
+      buildEmbedWith {
+        tests = true;
+        sanitize = true;
+      } "lcn-qt-embed-sanitized"
+    else
+      null;
+
   qtHostTidy =
-    if hostPkgs.stdenv.hostPlatform.isLinux then
+    if isLinux then
       hostPkgs.stdenv.mkDerivation {
         pname = "lcn-qt-host-programs-tidy";
         inherit version src;
@@ -156,14 +274,14 @@ in
           hostPkgs.cmake
           hostPkgs.ninja
           hostPkgs.clang-tools
-        ];
+        ] ++ linuxWaylandNative;
         buildInputs = [
           guardPkg
           stubcheckPkg
           lcnMemberPkg
           qt6.qtbase
           qt6.qtdeclarative
-        ];
+        ] ++ linuxWaylandHostInputs;
         dontWrapQtApps = true;
         cmakeFlags = [
           "-DLCN_QT_VERSION=${qt6.qtbase.version}"
@@ -175,13 +293,54 @@ in
           "-DLCN_QT_PLUGINS_DIR=${qtPluginsDir}"
           "-DLCN_BUILD_TESTS=OFF"
           "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
-        ];
+        ] ++ linuxWaylandFlags;
         installPhase = ''
           cd ..
           files=$(ls src/*.cpp adapter_shim/*.c)
           clang-tidy -p build --quiet $files
           mkdir -p $out
           echo "qt-host tidy: $(echo $files | wc -w) files, no finding" | tee $out/result
+        '';
+      }
+    else
+      null;
+
+  qtEmbedTidy =
+    if isLinux then
+      hostPkgs.stdenv.mkDerivation {
+        pname = "lcn-qt-embed-tidy";
+        inherit version src;
+        sourceRoot = "${src.name}/embed";
+        nativeBuildInputs = [
+          hostPkgs.cmake
+          hostPkgs.ninja
+          hostPkgs.clang-tools
+          hostPkgs.pkg-config
+          hostPkgs.wayland-scanner
+        ];
+        buildInputs = [
+          guardPkg
+          qt6.qtbase
+          qt6.qtdeclarative
+          qt6.qtwayland
+          hostPkgs.wayland
+          hostPkgs.wayland-protocols
+          hostPkgs.libxkbcommon
+        ];
+        dontWrapQtApps = true;
+        cmakeFlags = [
+          "-DLCN_QT_VERSION=${qt6.qtbase.version}"
+          "-DLCN_GUARD_DIR=${guardPkg}"
+          "-DLCN_WAYLAND_PROTOCOLS_DIR=${hostPkgs.wayland-protocols}/share/wayland-protocols"
+          "-DLCN_BUILD_TESTS=OFF"
+          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+        ];
+        installPhase = ''
+          cd ..
+          files=$(ls src/*.cpp)
+          clang-tidy -p build --quiet $files
+          mkdir -p $out
+          echo "qt-embed tidy: $(echo $files | wc -w) files, no finding" | tee $out/result
         '';
       }
     else

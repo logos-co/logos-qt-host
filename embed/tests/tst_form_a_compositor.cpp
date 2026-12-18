@@ -1,0 +1,550 @@
+// tst_form_a_compositor.cpp: tests FormACompositor security invariants:
+//   - Socketless startup (zero files in XDG_RUNTIME_DIR)
+//   - Strict 6-global allowlist (NC2: no clipboard/DnD wl_data_device_manager, screencopy, dmabuf)
+//   - First-toplevel-only & unknown client refusal (NC3)
+//   - Hostile wl_shm ftruncate(unsealed_fd, 0) SIGBUS immunity (Q3-C1, NC7)
+//   - Trusted-dialog keyboard focus revocation via hostTable observer & direct API (Q3-C4, NC4)
+
+#include "lcn/qt/embed/FormACompositor.hpp"
+#include "xdg-shell-client-protocol.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QKeyEvent>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QWidget>
+#include <QtTest/QtTest>
+
+#include <QtWaylandCompositor/QWaylandSeat>
+
+#include <wayland-client-core.h>
+#include <wayland-client-protocol.h>
+#include <wayland-server-core.h>
+
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace lcn::qt::embed;
+using namespace lcn::qt_host;
+
+namespace {
+
+struct RawClientState {
+    wl_compositor* compositor = nullptr;
+    wl_shm* shm = nullptr;
+    wl_seat* seat = nullptr;
+    wl_keyboard* keyboard = nullptr;
+    xdg_wm_base* wmBase = nullptr;
+    std::set<std::string> globals;
+    std::atomic<int> closeCount{0};
+    std::atomic<int> keyPressCount{0};
+    std::atomic<bool> configured{false};
+};
+
+void onRegistryGlobal(
+    void* data, wl_registry* reg, std::uint32_t name, const char* iface, std::uint32_t version)
+{
+    auto* st = static_cast<RawClientState*>(data);
+    st->globals.insert(iface);
+    if (std::strcmp(iface, wl_compositor_interface.name) == 0) {
+        st->compositor = static_cast<wl_compositor*>(wl_registry_bind(reg, name, &wl_compositor_interface, 1));
+    } else if (std::strcmp(iface, wl_shm_interface.name) == 0) {
+        st->shm = static_cast<wl_shm*>(wl_registry_bind(reg, name, &wl_shm_interface, 1));
+    } else if (std::strcmp(iface, wl_seat_interface.name) == 0) {
+        st->seat = static_cast<wl_seat*>(
+            wl_registry_bind(reg, name, &wl_seat_interface, std::min<std::uint32_t>(version, 5)));
+    } else if (std::strcmp(iface, xdg_wm_base_interface.name) == 0) {
+        st->wmBase = static_cast<xdg_wm_base*>(wl_registry_bind(reg, name, &xdg_wm_base_interface, 1));
+    }
+}
+
+void onRegistryRemove(void*, wl_registry*, std::uint32_t) {}
+
+const wl_registry_listener kRegListener = {onRegistryGlobal, onRegistryRemove};
+
+void onWmPing(void*, xdg_wm_base* base, std::uint32_t serial) { xdg_wm_base_pong(base, serial); }
+const xdg_wm_base_listener kWmListener = {onWmPing};
+
+void onXdgSurfaceConfigure(void* data, xdg_surface* surf, std::uint32_t serial)
+{
+    xdg_surface_ack_configure(surf, serial);
+    if (data) static_cast<RawClientState*>(data)->configured.store(true);
+}
+const xdg_surface_listener kXdgSurfListener = {onXdgSurfaceConfigure};
+
+void onToplevelConfigure(void*, xdg_toplevel*, std::int32_t, std::int32_t, wl_array*) {}
+void onToplevelClose(void* data, xdg_toplevel*)
+{
+    if (data) static_cast<RawClientState*>(data)->closeCount.fetch_add(1);
+}
+const xdg_toplevel_listener kToplevelListener = []() {
+    xdg_toplevel_listener l{};
+    l.configure = onToplevelConfigure;
+    l.close = onToplevelClose;
+    return l;
+}();
+
+void onKbKeymap(void*, wl_keyboard*, std::uint32_t, int fd, std::uint32_t) { ::close(fd); }
+void onKbEnter(void*, wl_keyboard*, std::uint32_t, wl_surface*, wl_array*) {}
+void onKbLeave(void*, wl_keyboard*, std::uint32_t, wl_surface*) {}
+void onKbKey(void* data, wl_keyboard*, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t state)
+{
+    if (state == WL_KEYBOARD_KEY_STATE_PRESSED && data) {
+        static_cast<RawClientState*>(data)->keyPressCount.fetch_add(1);
+    }
+}
+void onKbModifiers(void*, wl_keyboard*, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {}
+void onKbRepeat(void*, wl_keyboard*, std::int32_t, std::int32_t) {}
+const wl_keyboard_listener kKbListener = {onKbKeymap, onKbEnter, onKbLeave, onKbKey, onKbModifiers, onKbRepeat};
+
+void onSeatCaps(void* data, wl_seat* seat, std::uint32_t caps)
+{
+    auto* st = static_cast<RawClientState*>(data);
+    if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !st->keyboard) {
+        st->keyboard = wl_seat_get_keyboard(seat);
+        wl_keyboard_add_listener(st->keyboard, &kKbListener, st);
+    }
+}
+void onSeatName(void*, wl_seat*, const char*) {}
+const wl_seat_listener kSeatListener = {onSeatCaps, onSeatName};
+
+void pumpClientDisplayOnce(wl_display* dpy, int timeoutMs)
+{
+    while (wl_display_prepare_read(dpy) != 0) {
+        if (wl_display_dispatch_pending(dpy) < 0) return;
+    }
+    wl_display_flush(dpy);
+    struct pollfd pfd{};
+    pfd.fd = wl_display_get_fd(dpy);
+    pfd.events = POLLIN;
+    if (::poll(&pfd, 1, timeoutMs) > 0) {
+        wl_display_read_events(dpy);
+        wl_display_dispatch_pending(dpy);
+    } else {
+        wl_display_cancel_read(dpy);
+    }
+}
+
+struct ScopedThreadStop {
+    std::atomic<bool>& stop;
+    std::thread& t;
+    ~ScopedThreadStop()
+    {
+        stop.store(true);
+        if (t.joinable()) t.join();
+    }
+};
+
+void pumpEventsMs(int ms)
+{
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < ms) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QTest::qWait(5);
+    }
+}
+
+struct MockHostTable {
+    lcn_trusted_qt_host_v1_t table{};
+    lcn_trusted_dialog_observer_fn observer = nullptr;
+    void* observerUser = nullptr;
+    int refuseDropsCalls = 0;
+
+    MockHostTable()
+    {
+        table.size = sizeof(lcn_trusted_qt_host_v1_t);
+        table.version = LCN_TRUSTED_QT_HOST_VERSION;
+        table.host_ctx = this;
+        table.refuse_view_drops = [](void* ctx, void* /*qobj*/) {
+            ++static_cast<MockHostTable*>(ctx)->refuseDropsCalls;
+        };
+        table.register_trusted_dialog_observer = [](void* ctx, lcn_trusted_dialog_observer_fn fn, void* user) -> int {
+            auto* self = static_cast<MockHostTable*>(ctx);
+            self->observer = fn;
+            self->observerUser = user;
+            return 0;
+        };
+    }
+
+    void notifyTrustedDialog(bool open) const
+    {
+        if (observer) observer(observerUser, open ? 1 : 0);
+    }
+};
+
+}  // namespace
+
+class TestFormACompositor final : public QObject {
+    Q_OBJECT
+
+private slots:
+    void socketlessAndGlobalFilter();
+    void firstToplevelOnlyAndUnknownClient();
+    void hostileWlShmFtruncateDoesNotSigbus();
+    void trustedDialogFocusRevocation();
+};
+
+void TestFormACompositor::socketlessAndGlobalFilter()
+{
+    QTemporaryDir xdgDir;
+    QVERIFY(xdgDir.isValid());
+    qputenv("XDG_RUNTIME_DIR", xdgDir.path().toUtf8());
+
+    FormACompositor comp;
+    QString err;
+    QVERIFY2(comp.start(&err), qPrintable(err));
+
+    // Socketless check: ZERO files created in XDG_RUNTIME_DIR!
+    const QStringList entries = QDir(xdgDir.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+    QVERIFY2(entries.isEmpty(), qPrintable(QStringLiteral("unexpected files in XDG_RUNTIME_DIR: %1").arg(entries.join(','))));
+
+    ScopedFd clientFd = comp.attachClient(QStringLiteral("mod_a"), QStringLiteral("inst_1"), &err);
+    QVERIFY2(clientFd.valid(), qPrintable(err));
+
+    RawClientState st;
+    std::atomic<bool> done{false};
+    int fdRaw = clientFd.release();
+    std::thread clientThread([&]() {
+        wl_display* dpy = wl_display_connect_to_fd(fdRaw);
+        if (!dpy) {
+            ::close(fdRaw);
+            done.store(true);
+            return;
+        }
+        wl_registry* reg = wl_display_get_registry(dpy);
+        wl_registry_add_listener(reg, &kRegListener, &st);
+        wl_display_roundtrip(dpy);
+        wl_registry_destroy(reg);
+        wl_display_disconnect(dpy);
+        done.store(true);
+    });
+
+    while (!done.load()) pumpEventsMs(10);
+    clientThread.join();
+
+    // Strict 6-global allowlist [PRESENTATION-PROFILE.md §4, NC2].
+    const std::set<std::string> allowed = {
+        "wl_compositor", "wl_subcompositor", "wl_shm", "wl_seat", "wl_output", "xdg_wm_base"};
+    QVERIFY(!st.globals.empty());
+    for (const std::string& g : st.globals) {
+        QVERIFY2(allowed.count(g) == 1, ("unexpected Wayland global advertised: " + g).c_str());
+    }
+    QVERIFY(st.globals.count("wl_compositor") == 1);
+    QVERIFY(st.globals.count("wl_shm") == 1);
+    QVERIFY(st.globals.count("wl_seat") == 1);
+    QVERIFY(st.globals.count("xdg_wm_base") == 1);
+    QVERIFY(st.globals.count("wl_data_device_manager") == 0);
+}
+
+void TestFormACompositor::firstToplevelOnlyAndUnknownClient()
+{
+    FormACompositor comp;
+    QVERIFY(comp.start());
+
+    QSignalSpy mountedSpy(&comp, &FormACompositor::viewSurfaceMounted);
+    QSignalSpy extraSpy(&comp, &FormACompositor::extraToplevelRejected);
+    QSignalSpy unknownSpy(&comp, &FormACompositor::unknownClientToplevelRejected);
+
+    // 1. Registered client creates TWO xdg_toplevels -> 1st mounted, 2nd rejected & sent close (NC3).
+    ScopedFd clientFd = comp.attachClient(QStringLiteral("mod_a"), QStringLiteral("inst_1"));
+    QVERIFY(clientFd.valid());
+    RawClientState st;
+    std::atomic<bool> stop{false};
+    int fdRaw = clientFd.release();
+    std::thread t1([&]() {
+        wl_display* dpy = wl_display_connect_to_fd(fdRaw);
+        wl_registry* reg = wl_display_get_registry(dpy);
+        wl_registry_add_listener(reg, &kRegListener, &st);
+        wl_display_roundtrip(dpy);
+        xdg_wm_base_add_listener(st.wmBase, &kWmListener, nullptr);
+
+        wl_surface* s1 = wl_compositor_create_surface(st.compositor);
+        xdg_surface* xs1 = xdg_wm_base_get_xdg_surface(st.wmBase, s1);
+        xdg_surface_add_listener(xs1, &kXdgSurfListener, &st);
+        xdg_toplevel* tl1 = xdg_surface_get_toplevel(xs1);
+        xdg_toplevel_add_listener(tl1, &kToplevelListener, &st);
+        wl_surface_commit(s1);
+        wl_display_roundtrip(dpy);
+
+        // Second toplevel from same client: MUST be rejected!
+        wl_surface* s2 = wl_compositor_create_surface(st.compositor);
+        xdg_surface* xs2 = xdg_wm_base_get_xdg_surface(st.wmBase, s2);
+        xdg_surface_add_listener(xs2, &kXdgSurfListener, nullptr);
+        xdg_toplevel* tl2 = xdg_surface_get_toplevel(xs2);
+        xdg_toplevel_add_listener(tl2, &kToplevelListener, &st);
+        wl_surface_commit(s2);
+        wl_display_roundtrip(dpy);
+
+        while (!stop.load()) {
+            pumpClientDisplayOnce(dpy, 10);
+        }
+        xdg_toplevel_destroy(tl2);
+        xdg_surface_destroy(xs2);
+        wl_surface_destroy(s2);
+        xdg_toplevel_destroy(tl1);
+        xdg_surface_destroy(xs1);
+        wl_surface_destroy(s1);
+        wl_display_disconnect(dpy);
+    });
+
+    ScopedThreadStop guardT1{stop, t1};
+    QTRY_COMPARE(mountedSpy.count(), 1);
+    QTRY_COMPARE(extraSpy.count(), 1);
+    QCOMPARE(comp.rejectedToplevelCount(), 1);
+    QTRY_VERIFY(st.closeCount.load() >= 1);
+    stop.store(true);
+    t1.join();
+
+    // 2. Unknown raw wl_client (not registered via attachClient) creates a toplevel -> rejected!
+    int sv[2] = {-1, -1};
+    QCOMPARE(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv), 0);
+    wl_client* rogue = wl_client_create(comp.wlDisplay(), sv[0]);
+    QVERIFY(rogue != nullptr);
+
+    RawClientState rogueSt;
+    std::atomic<bool> rogueDone{false};
+    std::thread t2([&]() {
+        wl_display* dpy = wl_display_connect_to_fd(sv[1]);
+        wl_registry* reg = wl_display_get_registry(dpy);
+        wl_registry_add_listener(reg, &kRegListener, &rogueSt);
+        wl_display_roundtrip(dpy);
+        wl_surface* s = wl_compositor_create_surface(rogueSt.compositor);
+        xdg_surface* xs = xdg_wm_base_get_xdg_surface(rogueSt.wmBase, s);
+        xdg_toplevel* tl = xdg_surface_get_toplevel(xs);
+        xdg_toplevel_add_listener(tl, &kToplevelListener, &rogueSt);
+        wl_surface_commit(s);
+        wl_display_roundtrip(dpy);
+        xdg_toplevel_destroy(tl);
+        xdg_surface_destroy(xs);
+        wl_surface_destroy(s);
+        wl_display_disconnect(dpy);
+        rogueDone.store(true);
+    });
+
+    while (!rogueDone.load()) pumpEventsMs(10);
+    t2.join();
+    QCOMPARE(unknownSpy.count(), 1);
+    QCOMPARE(comp.rejectedUnknownClientToplevelCount(), 1);
+    QVERIFY(rogueSt.closeCount.load() >= 1);
+}
+
+void TestFormACompositor::hostileWlShmFtruncateDoesNotSigbus()
+{
+    FormACompositor comp;
+    QVERIFY(comp.start());
+
+    // 1. Hostile client sends UNSEALED memfd, creates wl_shm_pool + wl_buffer, then calls
+    //    `ftruncate(fd, 0)` BEFORE committing! Compositor MUST NOT crash with SIGBUS [Q3-C1, NC7]!
+    ScopedFd hostileFd = comp.attachClient(QStringLiteral("hostile"), QStringLiteral("inst_h"));
+    QVERIFY(hostileFd.valid());
+    int hRaw = hostileFd.release();
+    std::atomic<bool> hostileDone{false};
+    std::thread hostileThread([&]() {
+        wl_display* dpy = wl_display_connect_to_fd(hRaw);
+        RawClientState st;
+        wl_registry* reg = wl_display_get_registry(dpy);
+        wl_registry_add_listener(reg, &kRegListener, &st);
+        wl_display_roundtrip(dpy);
+
+        wl_surface* surf = wl_compositor_create_surface(st.compositor);
+        xdg_surface* xs = xdg_wm_base_get_xdg_surface(st.wmBase, surf);
+        xdg_surface_add_listener(xs, &kXdgSurfListener, &st);
+        xdg_toplevel* tl = xdg_surface_get_toplevel(xs);
+        wl_surface_commit(surf);
+        wl_display_roundtrip(dpy);
+
+        constexpr int w = 64;
+        constexpr int h = 64;
+        constexpr int stride = w * 4;
+        constexpr int bytes = stride * h;
+        int mfd = ::memfd_create("hostile-shm", MFD_CLOEXEC);  // Deliberately UNSEALED!
+        if (mfd >= 0 && ::ftruncate(mfd, bytes) == 0) {
+            wl_shm_pool* pool = wl_shm_create_pool(st.shm, mfd, bytes);
+            wl_buffer* buf = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_ARGB8888);
+            wl_display_flush(dpy);
+            // Attack: shrink backing file to 0 bytes before compositor reads pixels!
+            const int trc = ::ftruncate(mfd, 0);
+            (void)trc;
+            wl_surface_attach(surf, buf, 0, 0);
+            wl_surface_damage(surf, 0, 0, w, h);
+            wl_surface_commit(surf);
+            wl_display_roundtrip(dpy);
+            wl_buffer_destroy(buf);
+            wl_shm_pool_destroy(pool);
+        }
+        if (mfd >= 0) ::close(mfd);
+        xdg_toplevel_destroy(tl);
+        xdg_surface_destroy(xs);
+        wl_surface_destroy(surf);
+        wl_display_disconnect(dpy);
+        hostileDone.store(true);
+    });
+
+    while (!hostileDone.load()) pumpEventsMs(10);
+    hostileThread.join();
+    QVERIFY(comp.shmAccessCount() >= 1);
+
+    // 2. Benign client connects AFTER hostile attack and commits a solid 0xFF112233 frame:
+    //    proves compositor survived completely intact!
+    QSignalSpy frameSpy(&comp, &FormACompositor::viewFrameUpdated);
+    ScopedFd benignFd = comp.attachClient(QStringLiteral("benign"), QStringLiteral("inst_b"));
+    QVERIFY(benignFd.valid());
+    int bRaw = benignFd.release();
+    std::atomic<bool> stopBenign{false};
+    std::thread benignThread([&]() {
+        wl_display* dpy = wl_display_connect_to_fd(bRaw);
+        RawClientState st;
+        wl_registry* reg = wl_display_get_registry(dpy);
+        wl_registry_add_listener(reg, &kRegListener, &st);
+        wl_display_roundtrip(dpy);
+
+        wl_surface* surf = wl_compositor_create_surface(st.compositor);
+        xdg_surface* xs = xdg_wm_base_get_xdg_surface(st.wmBase, surf);
+        xdg_surface_add_listener(xs, &kXdgSurfListener, &st);
+        xdg_toplevel* tl = xdg_surface_get_toplevel(xs);
+        wl_surface_commit(surf);
+        wl_display_roundtrip(dpy);
+
+        constexpr int w = 32;
+        constexpr int h = 32;
+        constexpr int stride = w * 4;
+        constexpr int bytes = stride * h;
+        int mfd = ::memfd_create("benign-shm", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        if (mfd >= 0 && ::ftruncate(mfd, bytes) == 0) {
+            void* mem = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
+            if (mem != MAP_FAILED) {
+                auto* px = static_cast<std::uint32_t*>(mem);
+                for (int i = 0; i < w * h; ++i) px[i] = 0xFF112233u;
+                ::munmap(mem, bytes);
+            }
+            ::fcntl(mfd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL);
+            wl_shm_pool* pool = wl_shm_create_pool(st.shm, mfd, bytes);
+            wl_buffer* buf = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_ARGB8888);
+            wl_surface_attach(surf, buf, 0, 0);
+            wl_surface_damage(surf, 0, 0, w, h);
+            wl_surface_commit(surf);
+            wl_display_roundtrip(dpy);
+            while (!stopBenign.load()) {
+                pumpClientDisplayOnce(dpy, 10);
+            }
+            wl_buffer_destroy(buf);
+            wl_shm_pool_destroy(pool);
+        }
+        if (mfd >= 0) ::close(mfd);
+        xdg_toplevel_destroy(tl);
+        xdg_surface_destroy(xs);
+        wl_surface_destroy(surf);
+        wl_display_disconnect(dpy);
+    });
+
+    ScopedThreadStop guardBenign{stopBenign, benignThread};
+    QTRY_VERIFY(!comp.lastFrame(QStringLiteral("benign"), QStringLiteral("inst_b")).isNull());
+    const QImage frame = comp.lastFrame(QStringLiteral("benign"), QStringLiteral("inst_b"));
+    QCOMPARE(frame.size(), QSize(32, 32));
+    QCOMPARE(frame.pixel(5, 5), qRgb(0x11, 0x22, 0x33));
+    stopBenign.store(true);
+    benignThread.join();
+}
+
+void TestFormACompositor::trustedDialogFocusRevocation()
+{
+    MockHostTable mockHost;
+    FormACompositor comp(&mockHost.table);
+    QVERIFY(comp.start());
+
+    QSignalSpy mountedSpy(&comp, &FormACompositor::viewSurfaceMounted);
+    ScopedFd clientFd = comp.attachClient(QStringLiteral("mod_k"), QStringLiteral("inst_k"));
+    QVERIFY(clientFd.valid());
+
+    RawClientState st;
+    std::atomic<bool> stop{false};
+    int fdRaw = clientFd.release();
+    std::thread clientThread([&]() {
+        wl_display* dpy = wl_display_connect_to_fd(fdRaw);
+        wl_registry* reg = wl_display_get_registry(dpy);
+        wl_registry_add_listener(reg, &kRegListener, &st);
+        wl_display_roundtrip(dpy);
+        if (st.seat) wl_seat_add_listener(st.seat, &kSeatListener, &st);
+        wl_display_roundtrip(dpy);
+
+        wl_surface* surf = wl_compositor_create_surface(st.compositor);
+        xdg_surface* xs = xdg_wm_base_get_xdg_surface(st.wmBase, surf);
+        xdg_surface_add_listener(xs, &kXdgSurfListener, &st);
+        xdg_toplevel* tl = xdg_surface_get_toplevel(xs);
+        wl_surface_commit(surf);
+        wl_display_roundtrip(dpy);
+
+        while (!stop.load()) {
+            pumpClientDisplayOnce(dpy, 10);
+        }
+        xdg_toplevel_destroy(tl);
+        xdg_surface_destroy(xs);
+        wl_surface_destroy(surf);
+        if (st.keyboard) wl_keyboard_destroy(st.keyboard);
+        wl_display_disconnect(dpy);
+    });
+
+    ScopedThreadStop guardClient{stop, clientThread};
+    QTRY_COMPARE(mountedSpy.count(), 1);
+    QWidget* w = comp.surfaceWidget(QStringLiteral("mod_k"), QStringLiteral("inst_k"));
+    QVERIFY(w != nullptr);
+    QVERIFY(!w->acceptDrops());
+    QCOMPARE(mockHost.refuseDropsCalls, 1);
+
+    // Send a key BEFORE trusted dialog opens -> reaches client!
+    {
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+        QKeyEvent release(QEvent::KeyRelease, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+        QApplication::sendEvent(w, &press);
+        QApplication::sendEvent(w, &release);
+    }
+    QVERIFY(comp.defaultSeat()->keyboardFocus() != nullptr);
+    QTRY_VERIFY(st.keyPressCount.load() >= 1);
+    const int beforeDialog = st.keyPressCount.load();
+
+    // Open trusted dialog via single-image host table observer [Q3-C4, NC4]:
+    // keyboard focus MUST be revoked immediately and keys MUST NOT reach the view!
+    mockHost.notifyTrustedDialog(true);
+    QVERIFY(comp.isTrustedDialogOpen());
+    QVERIFY(comp.defaultSeat()->keyboardFocus() == nullptr);
+
+    {
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_B, Qt::NoModifier, QStringLiteral("b"));
+        QKeyEvent release(QEvent::KeyRelease, Qt::Key_B, Qt::NoModifier, QStringLiteral("b"));
+        QApplication::sendEvent(w, &press);
+        QApplication::sendEvent(w, &release);
+    }
+    pumpEventsMs(80);
+    QVERIFY(comp.defaultSeat()->keyboardFocus() == nullptr);
+    QCOMPARE(st.keyPressCount.load(), beforeDialog);
+
+    // Close trusted dialog -> keys flow again!
+    mockHost.notifyTrustedDialog(false);
+    QVERIFY(!comp.isTrustedDialogOpen());
+    {
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_C, Qt::NoModifier, QStringLiteral("c"));
+        QKeyEvent release(QEvent::KeyRelease, Qt::Key_C, Qt::NoModifier, QStringLiteral("c"));
+        QApplication::sendEvent(w, &press);
+        QApplication::sendEvent(w, &release);
+    }
+    QTRY_VERIFY(st.keyPressCount.load() > beforeDialog);
+
+    stop.store(true);
+    clientThread.join();
+}
+
+QTEST_MAIN(TestFormACompositor)
+#include "tst_form_a_compositor.moc"

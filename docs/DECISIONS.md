@@ -537,6 +537,44 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
   - On `lcn_qml_adapter_destroy`, `engine->setInterrupted(true)` runs first on the GUI thread, followed by synchronous `on_withdraw`, then root `QObject` and `QQmlComponent` destruction before `QQmlEngine` destruction.
 - **Status:** built; verified by `tst_qt_host_e2e`, `tst_qml_adapter`, `tst_qt_host_trusted_dialog`, and live `logos-core-nim` Runtime integration.
 
+### G1185: Form A Linux view rendering via offscreen `QQuickRenderControl` + direct `libwayland-client` and socketless `FormACompositor`
+- **Kind:** IMPL (Q3 `linux-view-host`, plan review `Q3-C1`, `Q3-C4`, `Q3-C6`) · **Specs:** `PRESENTATION-PROFILE.md` §2.4, §4, §7.1, §7.6, §9; RUNTIME l.1052–1053.
+- **Decision:**
+  - On Linux, `bin/lcn-qt-view-host` strips ambient `DISPLAY`, `WAYLAND_DISPLAY`, and `WAYLAND_SOCKET`, forces `QT_QPA_PLATFORM=offscreen`, and mounts views via software `QQuickRenderControl` (`QQuickRenderTarget::fromPaintDevice`) + direct `libwayland-client` (`wl_display_connect_to_fd`) + `xdg-shell` + `libxkbcommon` (`MAP_PRIVATE` keymap mmap, `configure(0, 0)` fallback to implicit/default size, `<= 4096x4096` 2-slot `memfd_create(MFD_CLOEXEC | MFD_ALLOW_SEALING)` `wl_shm` buffers sealed with `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`, and `QWindowSystemInterface::handleFocusWindowChanged` for offscreen `QKeyEvent` delivery). This avoids loading Qt's `libqwayland` QPA or `QtWaylandCompositor` inside the view host (verified by `qt-host-no-widgets`), starts cleanly before C2's post-`Ready` `on_channel("surface", ...)` arrives, and survives embedder disconnect/crash without exiting.
+  - On the embedder side (`LcnQt::embed`, `FormACompositor`), `QWaylandCompositor` starts socketless (an ephemeral bound listening fd unlinked before `create()` leaves zero files in `XDG_RUNTIME_DIR` or `/tmp`), installs `wl_display_set_global_filter` exposing ONLY `wl_compositor`, `wl_subcompositor`, `wl_shm`, `wl_seat`, `wl_output`, and `xdg_wm_base` (blocking clipboard/DnD `wl_data_device_manager`, screencopy, dmabuf, and private Qt extensions), and enforces first-toplevel-only (`sendClose()` on any unknown client or second `xdg_toplevel`).
+  - **Hostile `wl_shm` `ftruncate` `SIGBUS` defense (`Q3-C1`):** `FormACompositor`'s custom `QWaylandView` snapshots every committed `wl_shm` buffer into an embedder-owned heap `QImage` strictly inside `wl_shm_buffer_begin_access` / `wl_shm_buffer_end_access` and calls `discardCurrentBuffer()` immediately, so a hostile view truncating an unsealed `memfd` can never `SIGBUS`-kill the embedder.
+- **Status:** built; verified by `tst_form_a_compositor`, `tst_form_a_e2e`, and live sandboxed `logos-core-nim` E2E.
+
+### G1186: Form A control channel wire protocol (`qt-host.presentation.1`) and exact-slice `SCM_RIGHTS` framing
+- **Kind:** IMPL (`docs/FORM-A-CHANNEL.md`, `Q3-C2`, `Q3-C3`, `Q3-C7`) · **Specs:** `PRESENTATION-PROFILE.md` §4, §6, §8; `spec-cbor-deterministic-encoding.md`; `CONSENT-PROMPT.md` §2.2.
+- **Decision:**
+  - `host/src/ChannelWire.{hpp,cpp}` (pure C++17, zero Qt) implements 4-byte big-endian length framing (`1 <= L <= 65536`), RFC 8949 §4.2.1 deterministic CBOR maps sorted by exact wire key order (`CborMin::wireKeyStrictlyLess`), two-step exact-slice `recvmsg(..., MSG_CMSG_CLOEXEC)` (`4 - hdrHave`, then `L - bodyHave`), and full multi-`cmsghdr` / multi-fd `SCM_RIGHTS` close-all (embedder permits 0 fds on every frame; view permits 1 fd strictly at byte 0 of `welcome`, `pick_ok`, `save_ok`).
+  - `FormAViewHost` and `FormAChannelHost` accept C2 `on_channel` deliveries on `liblcn_member`'s `chanThread` by deep-copying borrowed strings, wrapping `fd` in `std::shared_ptr<ScopedFd>`, and posting via `Qt::QueuedConnection` (`Q3-C3`). `onWithdraw` destroys `QSocketNotifier`s and flushes `withdraw` / waits for `withdraw_ack` under a single 500 ms `CLOCK_MONOTONIC` deadline without pumping the Qt event loop, unparenting `rootItem` before destroying `QQuickWindow`.
+  - Heartbeat keeps at most one `ping` (+ `xdg_wm_base.ping`) in flight per view with a 2 s deadline, emitting `viewUnresponsive` once per episode (and `viewResponsive` on recovery) without killing the view process.
+- **Status:** built; verified by `tst_channel_wire` (including 3-fd `SCM_RIGHTS` DoS leak test) and `tst_form_a_e2e`.
+
+### G1187: Single-image `LcnQt::embed` coupling via `lcn_trusted_qt_host_v1` (`register_channel_handler` & `register_trusted_dialog_observer`)
+- **Kind:** IMPL (`Q3-C4`, `Q3-C7`) · **Specs:** `PRESENTATION-PROFILE.md` §7.1, §7.6; `guard/README.md`.
+- **Decision:**
+  - `LcnQt::embed` links ONLY header-only `LcnQt::guard_headers` (never static `LcnQt::guard` or `LcnQt::guard_widgets`, enforced by `checks.<sys>.qt-embed-single-image`), preserving the single-image invariant when `dlopen`'d trusted-native shell modules link `LcnQt::embed` inside `lcn-qt-host`.
+  - Pre-release `lcn_trusted_qt_host_v1_t` adds `register_channel_handler` (for C2 `on_channel` delivery, with `QtHostApp` defaulting to `FormAViewHost` on Linux `lcn-qt-view-host` and closing delivered fds when unhandled) and `register_trusted_dialog_observer` (in `lcn-qt-host`, notifying `FormACompositor` on open/close transitions of `trust_dialog` dialogs so Wayland keyboard focus is revoked automatically).
+- **Status:** built; verified by `qt-embed-single-image` and `tst_form_a_compositor`.
+
+### G1188: Form A §8 embedder-mediated file pick and `dirFd`-anchored atomic pipe save (`FormAFileService`)
+- **Kind:** IMPL (`Q3-C5`) · **Specs:** `PRESENTATION-PROFILE.md` §8; `CONSENT-PROMPT.md` §2.2.
+- **Decision:**
+  - Pick (`§8.2`) gates on active view, single dialog busy lock, and max 8 open pick fds per view (tracked by handle ID set so forged `pick_close` cannot underflow), and opens the chosen path off the GUI thread with `O_RDONLY | O_NOFOLLOW | O_CLOEXEC` + `fstat` `S_ISREG` check.
+  - Save (`§8.3`) anchors every step to parent `dirFd` (`open(O_RDONLY | O_DIRECTORY | O_CLOEXEC)`, `openat(O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)`, `fstat` + `fstatat(AT_SYMLINK_NOFOLLOW)` verifying `(dev, ino, S_ISREG, nlink == 1)`, `fsync(tempFd)` -> `close` -> `renameat` -> `fsync(dirFd)`), persists atomic `0600` `SaveRecords` pre-`openat` (`pending`) and post-`fstat` (`active` `(dev, ino)`) with matched-only `cleanupAtStart()`, drains the save pipe on a worker thread up to `maxBytes <= 64 GiB` with configurable idle timeout, checks for trailing extra bytes on `save_done` before closing `pipeRd` immediately, and guarantees matched `unlinkat` cleanup on every failure/abort/disconnect.
+- **Status:** built; verified by `tst_form_a_files`, `tst_form_a_e2e`, and live sandboxed `logos-core-nim` E2E.
+
+### G1189: Q3 live sandboxed `logos-core-nim` Runtime evidence (Form A Linux)
+- **Kind:** evidence (`Q3`) · **Specs:** `PRESENTATION-PROFILE.md` §4, §8, §9; C2 `G1129–G1138`.
+- **Decision:** Verified live on Linux (`x86_64`) pairing `logos-core-nim` Runtime (`c2/core-channels` `a4e431b3`, `permission-profile.v3`, `placement = "sandbox"`, `logos-core-nim.display`, `host_channels` `"surface"`, `setResourceFolder`), a real format-1 stub (`lcn-viewstub emit --format 1 --platform linux-x86_64 forma_view`) inside `bin/lcn-qt-view-host --sandbox` (confirmed live `Seccomp: 2` `SECCOMP_MODE_FILTER` in `/proc/<pid>/status`), and a `dlopen`'d trusted-native embedder module (`libformaembedder.so`) built against the installed `LcnQt::embed` CMake package (zero static `LcnQt::guard`/`guard_widgets` symbols) loaded into `bin/lcn-qt-host`:
+  1. Sandboxed `lcn-qt-view-host --sandbox` rendered live `#2288ee` QML pixels over `wl_shm` into `FormACompositor` via C2's `"surface"` channel (`embedder_ready=1`, `connected=forma_view:view_1`, `frame_rgb=2288ee`).
+  2. Sandboxed QML executed §8 file pick (`SCM_RIGHTS` read-only regular file fd) and §8 pipe save (`SCM_RIGHTS` pipe write fd -> `save_done`), committing `saved-out.txt` atomically with mode `0600` and exact payload `"sandbox-saved:sandbox-secret-99"`.
+  3. Revoking `logos-core-nim.display` via `update_permission_settings` triggered `rvStopExecution` (`G1134`), stopping `view_1` cleanly with graceful `withdraw` -> `withdraw_ack` (`withdrawn=forma_view:view_1`).
+- **Status:** verified (`x86_64-linux`).
+
 ---
 
 | Row | Title | Kind | Section |
@@ -574,3 +612,8 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 | G1182 | strict RFC 8949 §4.2.1 deterministic CBOR decoder (`CborMin`) and one-line `title` rules | IMPL | host |
 | G1183 | symlink-refusing `openat(..., O_NOFOLLOW)` resource containment and PNG `IHDR` verification | IMPL | host |
 | G1184 | host startup, CLI flag hygiene, event-loop handoff, and `--sandbox` `extra.read_only` | IMPL | host |
+| G1185 | Form A Linux view rendering (`QQuickRenderControl` + `libwayland-client`) & socketless `FormACompositor` (`wl_shm` `SIGBUS` guard) | IMPL | embed |
+| G1186 | Form A control channel wire protocol (`qt-host.presentation.1`) and exact-slice `SCM_RIGHTS` framing | IMPL | host/embed |
+| G1187 | single-image `LcnQt::embed` coupling via `lcn_trusted_qt_host_v1` (`register_channel_handler` & `register_trusted_dialog_observer`) | IMPL | host/embed |
+| G1188 | Form A §8 embedder-mediated file pick and `dirFd`-anchored atomic pipe save (`FormAFileService`) | IMPL | embed |
+| G1189 | Q3 live sandboxed `logos-core-nim` Runtime Form A integration evidence | evidence | embed |

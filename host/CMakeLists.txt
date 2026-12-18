@@ -82,13 +82,58 @@ if(APPLE)
     BUILD_WITH_INSTALL_NAME_DIR ON)
 endif()
 
-# 2. Pure C++17 non-Qt core (deterministic CBOR decoder + openat O_NOFOLLOW view file validator).
+# 2. Pure C++17 non-Qt core (deterministic CBOR decoder, O_NOFOLLOW view file validator, Form A wire codec).
 add_library(lcn_qt_host_cbor STATIC
   src/CborMin.cpp
+  src/ChannelWire.cpp
   src/ViewFiles.cpp)
 target_include_directories(lcn_qt_host_cbor PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(lcn_qt_host_cbor PRIVATE ${LCN_CXX_WARNINGS})
 set_target_properties(lcn_qt_host_cbor PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# On Linux, generate xdg-shell client protocol bindings for Form A `lcn-qt-view-host` [G1185].
+set(LCN_FORMA_VIEW_SOURCES "")
+set(LCN_FORMA_VIEW_LIBS "")
+set(LCN_FORMA_VIEW_INCLUDES "")
+if(UNIX AND NOT APPLE)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+  pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
+  find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+  if(DEFINED LCN_WAYLAND_PROTOCOLS_DIR AND NOT LCN_WAYLAND_PROTOCOLS_DIR STREQUAL "")
+    set(XDG_SHELL_XML "${LCN_WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml")
+  else()
+    pkg_get_variable(WL_PROTO_DIR wayland-protocols pkgdatadir)
+    set(XDG_SHELL_XML "${WL_PROTO_DIR}/stable/xdg-shell/xdg-shell.xml")
+  endif()
+  if(NOT EXISTS "${XDG_SHELL_XML}")
+    message(FATAL_ERROR "xdg-shell.xml not found at ${XDG_SHELL_XML}")
+  endif()
+  set(XDG_SHELL_H "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.h")
+  set(XDG_SHELL_C "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-protocol.c")
+  add_custom_command(
+    OUTPUT "${XDG_SHELL_H}"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${XDG_SHELL_XML}" "${XDG_SHELL_H}"
+    DEPENDS "${XDG_SHELL_XML}"
+    VERBATIM)
+  add_custom_command(
+    OUTPUT "${XDG_SHELL_C}"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${XDG_SHELL_XML}" "${XDG_SHELL_C}"
+    DEPENDS "${XDG_SHELL_XML}" "${XDG_SHELL_H}"
+    VERBATIM)
+  add_library(lcn_xdg_shell_client STATIC "${XDG_SHELL_C}" "${XDG_SHELL_H}")
+  target_link_libraries(lcn_xdg_shell_client PUBLIC PkgConfig::WAYLAND_CLIENT)
+  set_target_properties(lcn_xdg_shell_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  set(LCN_FORMA_VIEW_SOURCES
+    src/WaylandViewSurface.cpp
+    src/FormAViewHost.cpp)
+  set(LCN_FORMA_VIEW_LIBS
+    lcn_xdg_shell_client
+    PkgConfig::WAYLAND_CLIENT
+    PkgConfig::XKBCOMMON
+    Qt6::GuiPrivate)
+  set(LCN_FORMA_VIEW_INCLUDES "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
 
 # Helper function to configure a single-image host executable.
 function(lcn_add_qt_host_exe target with_widgets guard_target)
@@ -130,6 +175,11 @@ endfunction()
 
 # 3. Form A view host: LcnQt::guard ONLY — ZERO Qt Widgets!
 lcn_add_qt_host_exe(lcn-qt-view-host 0 LcnQt::guard)
+if(UNIX AND NOT APPLE)
+  target_sources(lcn-qt-view-host PRIVATE ${LCN_FORMA_VIEW_SOURCES})
+  target_include_directories(lcn-qt-view-host PRIVATE ${LCN_FORMA_VIEW_INCLUDES})
+  target_link_libraries(lcn-qt-view-host PRIVATE ${LCN_FORMA_VIEW_LIBS})
+endif()
 
 # 4. Form B shared host: LcnQt::guard_widgets (QApplication + trustDialog).
 lcn_add_qt_host_exe(lcn-qt-host 1 LcnQt::guard_widgets)

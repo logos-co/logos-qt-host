@@ -58,6 +58,7 @@
           ./tools
           ./guard
           ./host
+          ./embed
           ./schema
         ];
       };
@@ -103,7 +104,13 @@
             // lib.optionalAttrs (g.guardSanitized != null) { guard-sanitizers = g.guardSanitized; }
             // lib.optionalAttrs (g.guardTidy != null) { guard-tidy = g.guardTidy; }
             // lib.optionalAttrs (qh.qtHostSanitized != null) { qt-host-asan = qh.qtHostSanitized; }
-            // lib.optionalAttrs (qh.qtHostTidy != null) { qt-host-tidy = qh.qtHostTidy; };
+            // lib.optionalAttrs (qh.qtHostTidy != null) { qt-host-tidy = qh.qtHostTidy; }
+            // lib.optionalAttrs (qh.qtEmbedTests != null) { qt-embed = qh.qtEmbedTests; }
+            // lib.optionalAttrs (qh.qtEmbedSingleImageCheck != null) {
+              qt-embed-single-image = qh.qtEmbedSingleImageCheck;
+            }
+            // lib.optionalAttrs (qh.qtEmbedSanitized != null) { qt-embed-asan = qh.qtEmbedSanitized; }
+            // lib.optionalAttrs (qh.qtEmbedTidy != null) { qt-embed-tidy = qh.qtEmbedTidy; };
         in
         {
           inherit hostPkgs p g qh checks;
@@ -135,6 +142,10 @@
           # `default` so headless consumers (logosd, D1) never pull Qt6 [Q2-C7].
           qt-host = s.qh.qtHost;
           qt-host-tests = s.qh.qtHostTests;
+        }
+        // lib.optionalAttrs (s.qh.qtEmbed != null) {
+          lcn-qt-embed = s.qh.qtEmbed;
+          lcn-qt-embed-tests = s.qh.qtEmbedTests;
         }
         // lib.optionalAttrs (s.p.windowsBundle != null) { w1-windows = s.p.windowsBundle; }
         // lib.optionalAttrs (s.p.aarch64Tests != null) { aarch64-tests = s.p.aarch64Tests; }

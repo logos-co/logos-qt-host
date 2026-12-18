@@ -1,0 +1,760 @@
+#include "lcn/qt/embed/FormACompositor.hpp"
+
+#include <QFocusEvent>
+#include <QHash>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPointer>
+#include <QResizeEvent>
+#include <QWheelEvent>
+#include <QWidget>
+
+#include <QtWaylandCompositor/QWaylandBufferRef>
+#include <QtWaylandCompositor/QWaylandClient>
+#include <QtWaylandCompositor/QWaylandCompositor>
+#include <QtWaylandCompositor/QWaylandOutput>
+#include <QtWaylandCompositor/QWaylandOutputMode>
+#include <QtWaylandCompositor/QWaylandSeat>
+#include <QtWaylandCompositor/QWaylandSurface>
+#include <QtWaylandCompositor/QWaylandView>
+#include <QtWaylandCompositor/QWaylandXdgShell>
+
+#include <wayland-server-core.h>
+#include <wayland-server-protocol.h>
+
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include <utility>
+
+namespace lcn::qt::embed {
+
+namespace {
+
+constexpr int kMaxSurfaceDim = 4096;
+constexpr QSize kDefaultSurfaceSize(800, 600);
+
+struct ViewKey {
+    QString moduleName;
+    QString instanceId;
+
+    bool operator<(const ViewKey& other) const
+    {
+        if (moduleName != other.moduleName) return moduleName < other.moduleName;
+        return instanceId < other.instanceId;
+    }
+};
+
+// Strict 6-global allowlist [PRESENTATION-PROFILE.md §4 l.150-152, Q3-C1/NC2]:
+// NO wl_data_device_manager (clipboard/DnD), NO primary selection, NO screencopy, NO dmabuf,
+// NO private Qt globals.
+bool isAllowedWaylandGlobal(const char* ifaceName)
+{
+    if (!ifaceName) return false;
+    return std::strcmp(ifaceName, "wl_compositor") == 0 || std::strcmp(ifaceName, "wl_subcompositor") == 0
+        || std::strcmp(ifaceName, "wl_shm") == 0 || std::strcmp(ifaceName, "wl_seat") == 0
+        || std::strcmp(ifaceName, "wl_output") == 0 || std::strcmp(ifaceName, "xdg_wm_base") == 0;
+}
+
+bool waylandGlobalFilter(const wl_client* /*client*/, const wl_global* global, void* /*data*/)
+{
+    const wl_interface* iface = wl_global_get_interface(global);
+    return iface != nullptr && isAllowedWaylandGlobal(iface->name);
+}
+
+// RAII helper that temporarily redirects XDG_RUNTIME_DIR to a private 0700 directory during
+// QWaylandCompositor::create(), then unlinks the ephemeral socket & lock file and removes the
+// directory immediately so ZERO files exist in the caller's XDG_RUNTIME_DIR or /tmp.
+class EphemeralXdgRuntimeGuard {
+public:
+    EphemeralXdgRuntimeGuard() = default;
+    ~EphemeralXdgRuntimeGuard() { cleanupAndRestore(); }
+
+    bool enter(QString* errOut)
+    {
+        if (const char* prev = std::getenv("XDG_RUNTIME_DIR")) {
+            hadPrev_ = true;
+            prevXdg_ = prev;
+        }
+        char tmpl[] = "/tmp/lcn-wl-XXXXXX";
+        char* d = ::mkdtemp(tmpl);
+        if (!d) {
+            if (errOut)
+                *errOut = QStringLiteral("mkdtemp failed: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
+            return false;
+        }
+        ::chmod(d, 0700);
+        tempDir_ = d;
+        ::setenv("XDG_RUNTIME_DIR", tempDir_.c_str(), 1);
+        active_ = true;
+        return true;
+    }
+
+    void cleanupAndRestore()
+    {
+        if (!active_) return;
+        active_ = false;
+        if (!tempDir_.empty()) {
+            const std::string sock = tempDir_ + "/lcn-ephemeral";
+            const std::string lock = sock + ".lock";
+            ::unlink(sock.c_str());
+            ::unlink(lock.c_str());
+            ::rmdir(tempDir_.c_str());
+            tempDir_.clear();
+        }
+        if (hadPrev_) {
+            ::setenv("XDG_RUNTIME_DIR", prevXdg_.c_str(), 1);
+        } else {
+            ::unsetenv("XDG_RUNTIME_DIR");
+        }
+    }
+
+private:
+    bool active_ = false;
+    bool hadPrev_ = false;
+    std::string prevXdg_;
+    std::string tempDir_;
+};
+
+}  // namespace
+
+struct FormACompositor::Impl {
+    class SurfaceView;
+    class SurfaceWidget;
+
+    struct ClientRecord {
+        ViewKey key;
+        wl_client* rawClient = nullptr;
+        QPointer<QWaylandClient> qClient;
+        bool hasToplevel = false;
+        QPointer<QWaylandSurface> surface;
+        QPointer<QWaylandXdgSurface> xdgSurface;
+        QPointer<QWaylandXdgToplevel> toplevel;
+        QPointer<SurfaceView> view;
+        QPointer<SurfaceWidget> widget;
+        QImage lastFrame;
+    };
+
+    FormACompositor* owner = nullptr;
+    const lcn_trusted_qt_host_v1_t* hostTable = nullptr;
+    bool running = false;
+    bool trustedDialogOpen = false;
+    bool observerRegistered = false;
+
+    std::unique_ptr<QWaylandCompositor> compositor;
+    std::unique_ptr<QWaylandOutput> output;
+    std::unique_ptr<QWaylandXdgShell> xdgShell;
+
+    std::map<ViewKey, std::unique_ptr<ClientRecord>> clientsByKey;
+    QHash<const wl_client*, ClientRecord*> clientsByRaw;
+    QHash<std::uint32_t, ViewKey> pendingPings;
+
+    int rejectedToplevelCount = 0;
+    int rejectedUnknownClientToplevelCount = 0;
+    int shmAccessCount = 0;
+
+    static void trustedDialogObserver(void* user, int anyOpen)
+    {
+        auto* self = static_cast<FormACompositor*>(user);
+        if (self) self->setTrustedDialogOpen(anyOpen != 0);
+    }
+
+    void handleToplevelCreated(QWaylandXdgToplevel* toplevel, QWaylandXdgSurface* xdgSurface);
+    void handlePopupCreated(QWaylandXdgPopup* popup, QWaylandXdgSurface* xdgSurface);
+    void handleClientDestroyed(wl_client* rawClient);
+    void handleSurfaceSnapshot(ClientRecord* rec, const QWaylandBufferRef& buffer);
+    void cleanupRecordSurface(ClientRecord* rec, bool emitUnmounted);
+    void enforceTrustedDialogFocus();
+    void flushClients()
+    {
+        if (compositor && compositor->display()) wl_display_flush_clients(compositor->display());
+    }
+};
+
+// Custom QWaylandView that snapshots committed `wl_shm` buffers strictly inside
+// `wl_shm_buffer_begin_access` / `wl_shm_buffer_end_access` [Q3-C1] so a hostile view calling
+// `ftruncate(fd, 0)` can NEVER SIGBUS-crash the embedder.
+class FormACompositor::Impl::SurfaceView final : public QWaylandView {
+public:
+    SurfaceView(Impl* impl, ClientRecord* rec, QObject* renderObject, QObject* parent)
+        : QWaylandView(renderObject, parent),
+          impl_(impl),
+          rec_(rec)
+    {
+    }
+
+    void bufferCommitted(const QWaylandBufferRef& buffer, const QRegion& damage) override
+    {
+        QWaylandView::bufferCommitted(buffer, damage);
+        if (impl_ && rec_) impl_->handleSurfaceSnapshot(rec_, buffer);
+        // Release the client's wl_buffer immediately — we paint from our heap QImage copy only!
+        discardCurrentBuffer();
+    }
+
+    void clearRecord() noexcept { rec_ = nullptr; }
+
+private:
+    Impl* impl_ = nullptr;
+    ClientRecord* rec_ = nullptr;
+};
+
+// QWidget presenting the safely snapshotted `QImage` and forwarding input to `QWaylandSeat`.
+class FormACompositor::Impl::SurfaceWidget final : public QWidget {
+public:
+    SurfaceWidget(Impl* impl, ClientRecord* rec) : QWidget(nullptr), impl_(impl), rec_(rec)
+    {
+        setFocusPolicy(Qt::StrongFocus);
+        setMouseTracking(true);
+        setAcceptDrops(false);  // Unconditional drop refusal [PRESENTATION-PROFILE.md §7.1]
+        resize(kDefaultSurfaceSize);
+        if (impl_ && impl_->hostTable && impl_->hostTable->refuse_view_drops) {
+            impl_->hostTable->refuse_view_drops(impl_->hostTable->host_ctx, this);
+        }
+    }
+
+    void clearRecord() noexcept { rec_ = nullptr; }
+
+    void setSnapshot(const QImage& img)
+    {
+        snapshot_ = img;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent* /*event*/) override
+    {
+        QPainter painter(this);
+        if (snapshot_.isNull()) {
+            painter.fillRect(rect(), Qt::transparent);
+            return;
+        }
+        painter.drawImage(QPoint(0, 0), snapshot_);
+    }
+
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QWidget::resizeEvent(event);
+        if (!rec_ || !rec_->toplevel) return;
+        const QSize sz = event->size();
+        if (sz.width() > 0 && sz.height() > 0) {
+            rec_->toplevel->sendConfigure(sz, QList<QWaylandXdgToplevel::State>{QWaylandXdgToplevel::ActivatedState});
+            if (impl_) impl_->flushClients();
+        }
+    }
+
+    void focusInEvent(QFocusEvent* event) override
+    {
+        QWidget::focusInEvent(event);
+        if (!impl_ || !rec_ || !rec_->surface || !impl_->compositor) return;
+        QWaylandSeat* seat = impl_->compositor->defaultSeat();
+        if (!seat) return;
+        if (impl_->trustedDialogOpen) {
+            seat->setKeyboardFocus(nullptr);
+            impl_->flushClients();
+            return;
+        }
+        seat->setKeyboardFocus(rec_->surface);
+        impl_->flushClients();
+    }
+
+    void focusOutEvent(QFocusEvent* event) override
+    {
+        QWidget::focusOutEvent(event);
+        if (!impl_ || !rec_ || !impl_->compositor) return;
+        QWaylandSeat* seat = impl_->compositor->defaultSeat();
+        if (seat && seat->keyboardFocus() == rec_->surface) {
+            seat->setKeyboardFocus(nullptr);
+            impl_->flushClients();
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        if (!impl_ || !rec_ || !rec_->view || !impl_->compositor) return;
+        QWaylandSeat* seat = impl_->compositor->defaultSeat();
+        if (!seat) return;
+        const QPointF pos = event->position();
+        seat->sendMouseMoveEvent(rec_->view, pos, pos);
+        impl_->flushClients();
+    }
+
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (!impl_ || !rec_ || !rec_->view || !impl_->compositor) return;
+        QWaylandSeat* seat = impl_->compositor->defaultSeat();
+        if (!seat) return;
+        const QPointF pos = event->position();
+        seat->sendMouseMoveEvent(rec_->view, pos, pos);
+        impl_->flushClients();
+        if (!impl_->trustedDialogOpen && rec_->surface) {
+            setFocus(Qt::MouseFocusReason);
+            seat->setKeyboardFocus(rec_->surface);
+        } else if (impl_->trustedDialogOpen) {
+            seat->setKeyboardFocus(nullptr);
+        }
+        seat->sendMousePressEvent(event->button());
+        impl_->flushClients();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override
+    {
+        if (!impl_ || !rec_ || !rec_->view || !impl_->compositor) return;
+        QWaylandSeat* seat = impl_->compositor->defaultSeat();
+        if (!seat) return;
+        const QPointF pos = event->position();
+        seat->sendMouseMoveEvent(rec_->view, pos, pos);
+        impl_->flushClients();
+        seat->sendMouseReleaseEvent(event->button());
+        impl_->flushClients();
+    }
+
+    void wheelEvent(QWheelEvent* event) override
+    {
+        if (!impl_ || !rec_ || !rec_->view || !impl_->compositor) return;
+        QWaylandSeat* seat = impl_->compositor->defaultSeat();
+        if (!seat) return;
+        const QPoint delta = event->angleDelta();
+        if (delta.y() != 0) seat->sendMouseWheelEvent(Qt::Vertical, delta.y());
+        if (delta.x() != 0) seat->sendMouseWheelEvent(Qt::Horizontal, delta.x());
+        impl_->flushClients();
+    }
+
+    void keyPressEvent(QKeyEvent* event) override { forwardKey(event, true); }
+
+    void keyReleaseEvent(QKeyEvent* event) override { forwardKey(event, false); }
+
+private:
+    void forwardKey(QKeyEvent* event, bool pressed)
+    {
+        if (!impl_ || !rec_ || !rec_->surface || !impl_->compositor) {
+            event->ignore();
+            return;
+        }
+        QWaylandSeat* seat = impl_->compositor->defaultSeat();
+        if (!seat) {
+            event->ignore();
+            return;
+        }
+        if (impl_->trustedDialogOpen) {
+            seat->setKeyboardFocus(nullptr);
+            impl_->flushClients();
+            event->ignore();
+            return;
+        }
+        if (seat->keyboardFocus() != rec_->surface) {
+            seat->setKeyboardFocus(rec_->surface);
+        }
+        if (event->nativeScanCode() != 0) {
+            seat->sendFullKeyEvent(event);
+        } else {
+            const bool needShift = (event->modifiers() & Qt::ShiftModifier) != 0 && event->key() != Qt::Key_Shift;
+            if (pressed && needShift) seat->sendKeyEvent(Qt::Key_Shift, true);
+            seat->sendKeyEvent(event->key(), pressed);
+            if (!pressed && needShift) seat->sendKeyEvent(Qt::Key_Shift, false);
+        }
+        impl_->flushClients();
+        event->accept();
+    }
+
+    Impl* impl_ = nullptr;
+    ClientRecord* rec_ = nullptr;
+    QImage snapshot_;
+};
+
+void FormACompositor::Impl::enforceTrustedDialogFocus()
+{
+    if (!trustedDialogOpen || !compositor) return;
+    if (QWaylandSeat* seat = compositor->defaultSeat()) {
+        if (seat->keyboardFocus() != nullptr) {
+            seat->setKeyboardFocus(nullptr);
+            flushClients();
+        }
+    }
+}
+
+void FormACompositor::Impl::handleSurfaceSnapshot(ClientRecord* rec, const QWaylandBufferRef& buffer)
+{
+    if (!rec || !buffer.hasContent() || !buffer.isSharedMemory()) return;
+    wl_resource* res = buffer.wl_buffer();
+    if (!res) return;
+    wl_shm_buffer* shm = wl_shm_buffer_get(res);
+    if (!shm) return;
+
+    const std::int32_t w = wl_shm_buffer_get_width(shm);
+    const std::int32_t h = wl_shm_buffer_get_height(shm);
+    const std::int32_t stride = wl_shm_buffer_get_stride(shm);
+    const std::uint32_t fmt = wl_shm_buffer_get_format(shm);
+    if (w < 1 || h < 1 || w > kMaxSurfaceDim || h > kMaxSurfaceDim) return;
+    const std::int64_t minRowBytes = static_cast<std::int64_t>(w) * 4;
+    if (stride < minRowBytes || stride > kMaxSurfaceDim * 4) return;
+
+    QImage::Format qFmt = QImage::Format_Invalid;
+    if (fmt == WL_SHM_FORMAT_ARGB8888) {
+        qFmt = QImage::Format_ARGB32_Premultiplied;
+    } else if (fmt == WL_SHM_FORMAT_XRGB8888) {
+        qFmt = QImage::Format_RGB32;
+    } else {
+        return;
+    }
+
+    QImage copy(w, h, qFmt);
+    if (copy.isNull()) return;
+
+    // [Q3-C1] Protect pixel copy with libwayland-server's SIGBUS guard so a hostile view calling
+    // `ftruncate(unsealed_fd, 0)` maps a zero page and receives a Wayland protocol error instead
+    // of killing the embedder process.
+    wl_shm_buffer_begin_access(shm);
+    const auto* src = static_cast<const uchar*>(wl_shm_buffer_get_data(shm));
+    if (src != nullptr) {
+        const auto rowBytes = static_cast<std::size_t>(w) * 4u;
+        for (int y = 0; y < h; ++y) {
+            std::memcpy(
+                copy.scanLine(y), src + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride), rowBytes);
+        }
+    }
+    wl_shm_buffer_end_access(shm);
+    ++shmAccessCount;
+
+    rec->lastFrame = copy;
+    if (rec->widget) rec->widget->setSnapshot(copy);
+    if (output) {
+        output->frameStarted();
+        output->sendFrameCallbacks();
+    } else if (rec->surface) {
+        rec->surface->frameStarted();
+        rec->surface->sendFrameCallbacks();
+    }
+    flushClients();
+    emit owner->viewFrameUpdated(rec->key.moduleName, rec->key.instanceId);
+}
+
+void FormACompositor::Impl::cleanupRecordSurface(ClientRecord* rec, bool emitUnmounted)
+{
+    if (!rec) return;
+    const bool hadSurface = rec->hasToplevel || rec->widget != nullptr;
+    if (compositor && compositor->defaultSeat() && rec->surface
+        && compositor->defaultSeat()->keyboardFocus() == rec->surface) {
+        compositor->defaultSeat()->setKeyboardFocus(nullptr);
+    }
+    if (rec->view) {
+        rec->view->clearRecord();
+        rec->view->setSurface(nullptr);
+        delete rec->view.data();
+        rec->view = nullptr;
+    }
+    if (rec->widget) {
+        rec->widget->clearRecord();
+        delete rec->widget.data();
+        rec->widget = nullptr;
+    }
+    rec->hasToplevel = false;
+    rec->surface = nullptr;
+    rec->xdgSurface = nullptr;
+    rec->toplevel = nullptr;
+    rec->lastFrame = QImage();
+    if (emitUnmounted && hadSurface) {
+        emit owner->viewSurfaceUnmounted(rec->key.moduleName, rec->key.instanceId);
+    }
+}
+
+void FormACompositor::Impl::handleToplevelCreated(QWaylandXdgToplevel* toplevel, QWaylandXdgSurface* xdgSurface)
+{
+    if (!toplevel || !xdgSurface) return;
+    QWaylandSurface* surface = xdgSurface->surface();
+    QWaylandClient* qClient = surface ? surface->client() : nullptr;
+    wl_client* rawClient = qClient ? qClient->client() : nullptr;
+
+    auto it = clientsByRaw.find(rawClient);
+    if (rawClient == nullptr || it == clientsByRaw.end() || it.value() == nullptr) {
+        // Unknown client -> refuse immediately [PRESENTATION-PROFILE.md §4].
+        ++rejectedUnknownClientToplevelCount;
+        toplevel->sendClose();
+        emit owner->unknownClientToplevelRejected();
+        return;
+    }
+
+    ClientRecord* rec = it.value();
+    if (rec->hasToplevel) {
+        // Second toplevel from an already-mounted view -> refuse immediately [§4 l.153-154, §7.1].
+        ++rejectedToplevelCount;
+        toplevel->sendClose();
+        emit owner->extraToplevelRejected(rec->key.moduleName, rec->key.instanceId);
+        return;
+    }
+
+    rec->hasToplevel = true;
+    rec->surface = surface;
+    rec->xdgSurface = xdgSurface;
+    rec->toplevel = toplevel;
+
+    auto* widget = new SurfaceWidget(this, rec);
+    auto* view = new SurfaceView(this, rec, widget, compositor.get());
+    view->setSurface(surface);
+    if (output) view->setOutput(output.get());
+    view->setPrimary();
+    rec->widget = widget;
+    rec->view = view;
+
+    const QSize initSize = widget->size().isEmpty() ? kDefaultSurfaceSize : widget->size();
+    toplevel->sendConfigure(initSize, QList<QWaylandXdgToplevel::State>{QWaylandXdgToplevel::ActivatedState});
+
+    QObject::connect(surface, &QWaylandSurface::surfaceDestroyed, owner, [this, rawClient]() {
+        auto found = clientsByRaw.find(rawClient);
+        if (found != clientsByRaw.end() && found.value()) {
+            cleanupRecordSurface(found.value(), true);
+        }
+    });
+
+    emit owner->viewSurfaceMounted(rec->key.moduleName, rec->key.instanceId, widget);
+}
+
+void FormACompositor::Impl::handlePopupCreated(QWaylandXdgPopup* popup, QWaylandXdgSurface* /*xdgSurface*/)
+{
+    // Form A grants one top-level surface; unmanaged popups are dismissed cleanly.
+    if (popup) popup->sendPopupDone();
+}
+
+void FormACompositor::Impl::handleClientDestroyed(wl_client* rawClient)
+{
+    auto it = clientsByRaw.find(rawClient);
+    if (it == clientsByRaw.end()) return;
+    ClientRecord* rec = it.value();
+    clientsByRaw.erase(it);
+    if (!rec) return;
+
+    const ViewKey key = rec->key;
+    cleanupRecordSurface(rec, true);
+    clientsByKey.erase(key);
+}
+
+FormACompositor::FormACompositor(const lcn_trusted_qt_host_v1_t* hostTable, QObject* parent)
+    : QObject(parent),
+      d_(std::make_unique<Impl>())
+{
+    // Ensure QSignalSpy / queued signals can carry QWidget* cleanly.
+    qRegisterMetaType<QWidget*>("QWidget*");
+    d_->owner = this;
+    d_->hostTable = hostTable;
+    if (d_->hostTable && d_->hostTable->register_trusted_dialog_observer) {
+        if (d_->hostTable->register_trusted_dialog_observer(d_->hostTable->host_ctx, &Impl::trustedDialogObserver, this)
+            == 0) {
+            d_->observerRegistered = true;
+        }
+    }
+}
+
+FormACompositor::~FormACompositor()
+{
+    if (d_->observerRegistered && d_->hostTable && d_->hostTable->register_trusted_dialog_observer) {
+        d_->hostTable->register_trusted_dialog_observer(d_->hostTable->host_ctx, nullptr, nullptr);
+        d_->observerRegistered = false;
+    }
+
+    // Tear down all attached clients before destroying QWaylandCompositor.
+    while (!d_->clientsByKey.empty()) {
+        const ViewKey key = d_->clientsByKey.begin()->first;
+        detachClient(key.moduleName, key.instanceId);
+    }
+
+    d_->xdgShell.reset();
+    d_->output.reset();
+    d_->compositor.reset();
+}
+
+bool FormACompositor::start(QString* errOut)
+{
+    if (d_->running) return true;
+
+    EphemeralXdgRuntimeGuard xdgGuard;
+    if (!xdgGuard.enter(errOut)) return false;
+
+    d_->compositor = std::make_unique<QWaylandCompositor>();
+    d_->compositor->setUseHardwareIntegrationExtension(false);
+    d_->compositor->setSocketName(QByteArrayLiteral("lcn-ephemeral"));
+    d_->compositor->create();
+    xdgGuard.cleanupAndRestore();
+
+    if (!d_->compositor->display()) {
+        d_->compositor.reset();
+        if (errOut) *errOut = QStringLiteral("QWaylandCompositor failed to create wl_display");
+        return false;
+    }
+
+    // Install strict 6-global allowlist before any client attaches [PRESENTATION-PROFILE.md §4].
+    wl_display_set_global_filter(d_->compositor->display(), &waylandGlobalFilter, d_.get());
+
+    d_->output = std::make_unique<QWaylandOutput>(d_->compositor.get(), nullptr);
+    const QWaylandOutputMode mode(QSize(1920, 1080), 60000);
+    d_->output->addMode(mode, true);
+    d_->output->setCurrentMode(mode);
+    d_->output->setScaleFactor(1);
+    d_->compositor->setDefaultOutput(d_->output.get());
+
+    d_->xdgShell = std::make_unique<QWaylandXdgShell>(d_->compositor.get());
+    QObject::connect(d_->xdgShell.get(), &QWaylandXdgShell::toplevelCreated, this,
+        [this](QWaylandXdgToplevel* toplevel, QWaylandXdgSurface* xdgSurface) {
+            d_->handleToplevelCreated(toplevel, xdgSurface);
+        });
+    QObject::connect(d_->xdgShell.get(), &QWaylandXdgShell::popupCreated, this,
+        [this](QWaylandXdgPopup* popup, QWaylandXdgSurface* xdgSurface) { d_->handlePopupCreated(popup, xdgSurface); });
+    QObject::connect(d_->xdgShell.get(), &QWaylandXdgShell::pong, this, [this](uint serial) {
+        auto it = d_->pendingPings.find(serial);
+        if (it == d_->pendingPings.end()) return;
+        const QString mod = it.value().moduleName;
+        const QString inst = it.value().instanceId;
+        d_->pendingPings.erase(it);
+        emit xdgPongReceived(mod, inst, serial);
+    });
+
+    if (QWaylandSeat* seat = d_->compositor->defaultSeat()) {
+        QObject::connect(seat, &QWaylandSeat::keyboardFocusChanged, this,
+            [this](QWaylandSurface* newSurface, QWaylandSurface* /*oldSurface*/) {
+                if (d_->trustedDialogOpen && newSurface != nullptr) {
+                    d_->enforceTrustedDialogFocus();
+                }
+            });
+    }
+
+    d_->running = true;
+    return true;
+}
+
+bool FormACompositor::isRunning() const noexcept { return d_->running; }
+
+lcn::qt_host::ScopedFd FormACompositor::attachClient(
+    const QString& moduleName, const QString& instanceId, QString* errOut)
+{
+    if (!d_->running || !d_->compositor || !d_->compositor->display()) {
+        if (errOut) *errOut = QStringLiteral("compositor is not running");
+        return {};
+    }
+    if (moduleName.isEmpty() || instanceId.isEmpty()) {
+        if (errOut) *errOut = QStringLiteral("empty moduleName or instanceId");
+        return {};
+    }
+
+    const ViewKey key{moduleName, instanceId};
+    if (d_->clientsByKey.find(key) != d_->clientsByKey.end()) {
+        detachClient(moduleName, instanceId);
+    }
+
+    int sv[2] = {-1, -1};
+    if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+        if (errOut) *errOut = QStringLiteral("socketpair failed: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
+        return {};
+    }
+
+    // wl_client_create takes ownership of sv[0] on success.
+    wl_client* rawClient = wl_client_create(d_->compositor->display(), sv[0]);
+    if (!rawClient) {
+        ::close(sv[0]);
+        ::close(sv[1]);
+        if (errOut) *errOut = QStringLiteral("wl_client_create failed");
+        return {};
+    }
+
+    QWaylandClient* qClient = QWaylandClient::fromWlClient(d_->compositor.get(), rawClient);
+    auto rec = std::make_unique<Impl::ClientRecord>();
+    rec->key = key;
+    rec->rawClient = rawClient;
+    rec->qClient = qClient;
+
+    Impl::ClientRecord* rawPtr = rec.get();
+    d_->clientsByKey.emplace(key, std::move(rec));
+    d_->clientsByRaw.insert(rawClient, rawPtr);
+
+    if (qClient) {
+        QObject::connect(
+            qClient, &QObject::destroyed, this, [this, rawClient]() { d_->handleClientDestroyed(rawClient); });
+    }
+
+    return lcn::qt_host::ScopedFd(sv[1]);
+}
+
+void FormACompositor::detachClient(const QString& moduleName, const QString& instanceId)
+{
+    const ViewKey key{moduleName, instanceId};
+    auto it = d_->clientsByKey.find(key);
+    if (it == d_->clientsByKey.end()) return;
+
+    std::unique_ptr<Impl::ClientRecord> rec = std::move(it->second);
+    d_->clientsByKey.erase(it);
+    if (rec->rawClient) d_->clientsByRaw.remove(rec->rawClient);
+
+    // Prune any pending xdg pings for this view.
+    for (auto pit = d_->pendingPings.begin(); pit != d_->pendingPings.end();) {
+        if (pit.value().moduleName == moduleName && pit.value().instanceId == instanceId) {
+            pit = d_->pendingPings.erase(pit);
+        } else {
+            ++pit;
+        }
+    }
+
+    d_->cleanupRecordSurface(rec.get(), true);
+    if (rec->qClient) {
+        rec->qClient->close();
+    } else if (rec->rawClient) {
+        wl_client_destroy(rec->rawClient);
+    }
+}
+
+QWidget* FormACompositor::surfaceWidget(const QString& moduleName, const QString& instanceId) const
+{
+    const auto it = d_->clientsByKey.find(ViewKey{moduleName, instanceId});
+    if (it == d_->clientsByKey.end() || !it->second) return nullptr;
+    return it->second->widget.data();
+}
+
+QImage FormACompositor::lastFrame(const QString& moduleName, const QString& instanceId) const
+{
+    const auto it = d_->clientsByKey.find(ViewKey{moduleName, instanceId});
+    if (it == d_->clientsByKey.end() || !it->second) return {};
+    return it->second->lastFrame;
+}
+
+std::uint32_t FormACompositor::pingClient(const QString& moduleName, const QString& instanceId)
+{
+    if (!d_->running || !d_->xdgShell) return 0;
+    const auto it = d_->clientsByKey.find(ViewKey{moduleName, instanceId});
+    if (it == d_->clientsByKey.end() || !it->second || !it->second->qClient) return 0;
+    if (!it->second->hasToplevel) return 0;
+
+    const std::uint32_t serial = d_->xdgShell->ping(it->second->qClient);
+    if (serial != 0) {
+        d_->pendingPings.insert(serial, ViewKey{moduleName, instanceId});
+        d_->flushClients();
+    }
+    return serial;
+}
+
+void FormACompositor::setTrustedDialogOpen(bool open)
+{
+    if (d_->trustedDialogOpen == open) return;
+    d_->trustedDialogOpen = open;
+    if (open) d_->enforceTrustedDialogFocus();
+}
+
+bool FormACompositor::isTrustedDialogOpen() const noexcept { return d_->trustedDialogOpen; }
+
+wl_display* FormACompositor::wlDisplay() const { return d_->compositor ? d_->compositor->display() : nullptr; }
+
+QWaylandSeat* FormACompositor::defaultSeat() const { return d_->compositor ? d_->compositor->defaultSeat() : nullptr; }
+
+int FormACompositor::rejectedToplevelCount() const noexcept { return d_->rejectedToplevelCount; }
+
+int FormACompositor::rejectedUnknownClientToplevelCount() const noexcept
+{
+    return d_->rejectedUnknownClientToplevelCount;
+}
+
+int FormACompositor::shmAccessCount() const noexcept { return d_->shmAccessCount; }
+
+}  // namespace lcn::qt::embed

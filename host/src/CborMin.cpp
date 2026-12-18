@@ -209,17 +209,6 @@ private:
     std::size_t pos_ = 0;
 };
 
-// RFC 8949 §4.2.1 bytewise lexicographic comparison of raw encoded CBOR key bytes.
-// Returns true iff `prev` < `curr` strictly (rejecting both out-of-order and duplicate keys).
-bool wireKeyStrictlyLess(
-    const std::uint8_t* prevPtr, std::size_t prevLen, const std::uint8_t* currPtr, std::size_t currLen)
-{
-    const std::size_t common = std::min(prevLen, currLen);
-    const int cmp = common > 0 ? std::memcmp(prevPtr, currPtr, common) : 0;
-    if (cmp != 0) return cmp < 0;
-    return prevLen < currLen;
-}
-
 bool isNormalizedAbsolutePath(std::string_view p)
 {
     if (p.empty() || p.size() > kMaxResourceFolderBytes) return false;
@@ -243,6 +232,17 @@ bool isNormalizedAbsolutePath(std::string_view p)
 }
 
 }  // namespace
+
+// RFC 8949 §4.2.1 bytewise lexicographic comparison of raw encoded CBOR key bytes.
+// Returns true iff `prev` < `curr` strictly (rejecting both out-of-order and duplicate keys).
+bool wireKeyStrictlyLess(
+    const std::uint8_t* prevPtr, std::size_t prevLen, const std::uint8_t* currPtr, std::size_t currLen)
+{
+    const std::size_t common = std::min(prevLen, currLen);
+    const int cmp = common > 0 ? std::memcmp(prevPtr, currPtr, common) : 0;
+    if (cmp != 0) return cmp < 0;
+    return prevLen < currLen;
+}
 
 bool isValidUtf8(std::string_view s)
 {
@@ -288,36 +288,41 @@ bool validateRelativePath(std::string_view s, std::string* errOut)
     return true;
 }
 
-bool validateOneLineTitle(std::string_view s, std::string* errOut)
+bool validateOneLineText(std::string_view s, std::size_t maxBytes, std::string* errOut)
 {
     auto fail = [&](const char* msg) {
         if (errOut) *errOut = msg;
         return false;
     };
-    if (s.empty() || s.size() > kMaxViewTitleBytes) {
-        return fail("title length must be 1..64 bytes");
+    if (s.empty() || s.size() > maxBytes) {
+        return fail("text length out of range");
     }
     std::size_t pos = 0;
     std::uint32_t cp = 0;
     while (pos < s.size()) {
         if (!nextUtf8Codepoint(s, pos, cp)) {
-            return fail("title is not valid UTF-8");
+            return fail("text is not valid UTF-8");
         }
-    // Reject all C0 controls (including \n, \r, \t), DEL, and all C1 controls (including U+0085).
+        // Reject all C0 controls (including \n, \r, \t), DEL, and all C1 controls (including U+0085).
         if (cp <= 0x001Fu || cp == 0x007Fu || (cp >= 0x0080u && cp <= 0x009Fu)) {
-            return fail("title contains forbidden control character");
+            return fail("text contains forbidden control character");
         }
-    // Reject Unicode line and paragraph separators.
+        // Reject Unicode line and paragraph separators.
         if (cp == 0x2028u || cp == 0x2029u) {
-            return fail("title contains forbidden line or paragraph separator");
+            return fail("text contains forbidden line or paragraph separator");
         }
-    // Reject bidirectional controls and direction marks (CONSENT-PROMPT.md §2.2).
+        // Reject bidirectional controls and direction marks (CONSENT-PROMPT.md §2.2).
         if (cp == 0x061Cu || (cp >= 0x200Eu && cp <= 0x200Fu) || (cp >= 0x202Au && cp <= 0x202Eu)
             || (cp >= 0x2066u && cp <= 0x2069u)) {
-            return fail("title contains forbidden bidirectional control character");
+            return fail("text contains forbidden bidirectional control character");
         }
     }
     return true;
+}
+
+bool validateOneLineTitle(std::string_view s, std::string* errOut)
+{
+    return validateOneLineText(s, kMaxViewTitleBytes, errOut);
 }
 
 ParseResult<ViewConfig> decodeViewConfig(const std::uint8_t* data, std::size_t len)
