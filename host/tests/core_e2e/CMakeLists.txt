@@ -32,20 +32,26 @@ add_library(mock_embedder MODULE mock_embedder.cpp)
 target_include_directories(mock_embedder PRIVATE "${LCN_TYPES_DIR}")
 target_link_libraries(mock_embedder PRIVATE LcnQt::embed Qt6::Core Qt6::Gui Qt6::Widgets)
 target_compile_options(mock_embedder PRIVATE -Wall -Wextra -Werror)
-set_target_properties(mock_embedder PROPERTIES PREFIX "lib")
+set_target_properties(mock_embedder PROPERTIES PREFIX "lib" SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}")
 
 # 2. Unlisted native module with load-time constructor for NC-Q4-1 before_load isolation check.
 add_library(evil_unlisted MODULE evil_unlisted.c)
 target_include_directories(evil_unlisted PRIVATE "${LCN_TYPES_DIR}")
 target_compile_options(evil_unlisted PRIVATE -Wall -Wextra -Werror)
-set_target_properties(evil_unlisted PROPERTIES PREFIX "lib")
+set_target_properties(evil_unlisted PROPERTIES PREFIX "lib" SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}")
 
 # 3. Real `liblogos_runtime` C++ E2E driver.
+# Copy blake3.h into a clean build-tree header dir so the upstream `version`
+# text file in LCN_BLAKE3_DIR cannot shadow C++20 libc++'s `<version>` header.
+set(LCN_BLAKE3_HDR_DIR "${CMAKE_CURRENT_BINARY_DIR}/blake3_hdr")
+file(MAKE_DIRECTORY "${LCN_BLAKE3_HDR_DIR}")
+configure_file("${LCN_BLAKE3_DIR}/blake3.h" "${LCN_BLAKE3_HDR_DIR}/blake3.h" COPYONLY)
+
 add_executable(tst_qt_host_shared_core_e2e
   tst_qt_host_shared_core_e2e.cpp)
 target_include_directories(tst_qt_host_shared_core_e2e PRIVATE
   "${LCN_TYPES_DIR}"
-  "${LCN_BLAKE3_DIR}"
+  "${LCN_BLAKE3_HDR_DIR}"
   "${LCN_RUNTIME_HDR_DIR}"
   "${LCN_STUBCHECK_DIR}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
