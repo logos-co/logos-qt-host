@@ -14,3 +14,9 @@
   retiring the temporary `logos-view-module-runtime` flake input (`G1160`), Qt-free `logos-qml-check` and `lcn-view-kit`
   (view metadata, deterministic format-1 stub staging, `manifest.edn`, multi-module `merge-manifest`, Qt-free Nix packaging
   helpers), and QtQuick-only `Logos.ViewKit` in-view `Popup.Item` text-control context menus for Form A and Form B.
+- Form B shared Qt host (`G1220`–`G1227`): `bin/lcn-qt-host --group` on `liblcn_member` v3 (`lcn_group_run`,
+  `LCN_MEMBER_SHARED`, `lcn_current_member_host_data()`), multi-member `QmlAdapter`, beside-program `embedder-module`
+  and `lcn_tn_distinct_modules` in `liblcn_stubcheck`, pure-C `include/lcn/form_b_host.h` (`lcn_form_b_host_v1()`),
+  revised `G1109` synchronous withdraw with `hasActiveJsFrame(const QQmlEngine*)` and bounded shutdown drain,
+  cross-platform `LcnQt::embed` (`FormBEmbedder` + macOS/Linux POSIX `FormAFileService`), and live `logos-core-nim`
+  multi-member host-group E2E verification (`qt-host-shared-core-e2e`).

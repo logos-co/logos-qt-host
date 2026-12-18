@@ -157,6 +157,113 @@ void lcn_tn_free(lcn_tn_list *list) {
 
 size_t lcn_tn_count(const lcn_tn_list *list) { return list == NULL ? 0 : list->n; }
 
+size_t lcn_tn_distinct_modules(const lcn_tn_list *list, const char **sole_module_out) {
+  if (sole_module_out != NULL) *sole_module_out = NULL;
+  if (list == NULL || list->n == 0) return 0;
+  size_t distinct = 0;
+  for (size_t i = 0; i < list->n; i++) {
+    int seen = 0;
+    for (size_t j = 0; j < i; j++) {
+      if (strcmp(list->e[j].module, list->e[i].module) == 0) {
+        seen = 1;
+        break;
+      }
+    }
+    if (!seen) distinct++;
+  }
+  if (distinct == 1 && sole_module_out != NULL) *sole_module_out = list->e[0].module;
+  return distinct;
+}
+
+int em_parse(const char *bytes, size_t len, char *module_out, size_t module_cap, char *err, size_t errlen) {
+  if (module_out != NULL && module_cap > 0) module_out[0] = '\0';
+  if (module_out == NULL || module_cap < 65) {
+    tn_err(err, errlen, "embedder-module: output buffer too small");
+    return -1;
+  }
+  if (len > LCN_EM_MAX_BYTES) {
+    tn_err(err, errlen, "embedder-module: larger than %u bytes", LCN_EM_MAX_BYTES);
+    return -1;
+  }
+  char found[65];
+  found[0] = '\0';
+  size_t line = 0, pos = 0;
+  while (pos < len) {
+    line++;
+    const char *s = bytes + pos;
+    const char *nl = memchr(s, '\n', len - pos);
+    if (nl == NULL) {
+      tn_err(err, errlen, "embedder-module: line %zu does not end with LF", line);
+      return -1;
+    }
+    size_t n = (size_t)(nl - s);
+    pos += n + 1;
+    for (size_t i = 0; i < n; i++) {
+      unsigned char c = (unsigned char)s[i];
+      if (c < 0x20 || c > 0x7e) {
+        tn_err(err, errlen, "embedder-module: line %zu has byte 0x%02x (only printable ASCII and LF)", line,
+               c);
+        return -1;
+      }
+    }
+    if (n == 0) continue;
+    if (s[n - 1] == ' ') {
+      tn_err(err, errlen, "embedder-module: line %zu has trailing space", line);
+      return -1;
+    }
+    if (s[0] == '#') continue;
+    if (n > 64) {
+      tn_err(err, errlen, "embedder-module: line %zu is longer than 64 bytes", line);
+      return -1;
+    }
+    if (found[0] != '\0') {
+      tn_err(err, errlen, "embedder-module: line %zu names a second module (only one allowed)", line);
+      return -1;
+    }
+    memcpy(found, s, n);
+    found[n] = '\0';
+    char why[160];
+    if (lcn_vs_check_module_name(found, 1, why, sizeof why) != 0) {
+      tn_err(err, errlen, "embedder-module: line %zu: %s", line, why);
+      return -1;
+    }
+  }
+  if (found[0] == '\0') {
+    tn_err(err, errlen, "embedder-module: no module name");
+    return -1;
+  }
+  memcpy(module_out, found, strlen(found) + 1);
+  return 1;
+}
+
+int em_load_file(FILE *f, int open_errno, const char *shown, char *module_out, size_t module_cap, char *err,
+                 size_t errlen) {
+  if (module_out != NULL && module_cap > 0) module_out[0] = '\0';
+  if (f == NULL) {
+    if (open_errno == ENOENT) return 0;
+    if (open_errno == TN_DANGLING) {
+      tn_err(err, errlen, "embedder-module %s: a link to nothing", shown);
+      return -1;
+    }
+    if (open_errno == TN_NOT_REGULAR) {
+      tn_err(err, errlen, "embedder-module %s: not a regular file of at most %u bytes", shown,
+             LCN_EM_MAX_BYTES);
+      return -1;
+    }
+    tn_err(err, errlen, "embedder-module %s: %s", shown, strerror(open_errno));
+    return -1;
+  }
+  char buf[LCN_EM_MAX_BYTES + 2];
+  size_t n = fread(buf, 1, LCN_EM_MAX_BYTES + 1, f);
+  int bad = ferror(f);
+  fclose(f);
+  if (bad) {
+    tn_err(err, errlen, "embedder-module %s: cannot be read", shown);
+    return -1;
+  }
+  return em_parse(buf, n, module_out, module_cap, err, errlen);
+}
+
 int tn_contains(const lcn_tn_list *list, const char *module, const uint8_t digest[32]) {
   if (list == NULL) return 0;
   for (size_t k = 0; k < list->n; k++)

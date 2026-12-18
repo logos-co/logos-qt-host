@@ -147,6 +147,7 @@ int main(int argc, char **argv) {
   lcn::qt::sandbox::installViewLog();
   lcn::qt::installQmlOpenUrlRefusal();
   CHECK(lcn::qt::sandbox::installCombinedShortcutMatcher());
+  lcn::qt_host::setQmlAdapterShortcutMatcherReady(true);
   lcn::qt::sandbox::refuseViewWindows();
 
   lcn::qt_host::AdapterHostConfig cfg{};

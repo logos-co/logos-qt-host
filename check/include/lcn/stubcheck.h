@@ -27,6 +27,10 @@ extern "C" {
 #define LCN_TN_MAX_BYTES (1024u * 1024u)
 #define LCN_TN_MAX_ENTRIES 4096u
 
+/* Optional protected Form B embedder-module file name and size limit [G1222]. */
+#define LCN_EM_FILE_NAME "embedder-module"
+#define LCN_EM_MAX_BYTES 256u
+
 typedef struct lcn_tn_list lcn_tn_list;
 
 typedef enum { LCN_SC_STUB = 1, LCN_SC_TRUSTED_NATIVE = 2 } lcn_sc_kind;
@@ -43,6 +47,25 @@ void lcn_tn_free(lcn_tn_list *list);
 /* The number of entries. */
 size_t lcn_tn_count(const lcn_tn_list *list);
 
+/* Returns the number of distinct module names in `list` [G1222]:
+ * - 0 when `list` is NULL or empty (`*sole_module_out = NULL`),
+ * - 1 when every entry in `list` names the same module (`*sole_module_out` receives a borrowed
+ *   NUL-terminated string valid for the lifetime of `list`),
+ * - >= 2 when two or more distinct module names appear (`*sole_module_out = NULL`).
+ * `sole_module_out` may be NULL. */
+size_t lcn_tn_distinct_modules(const lcn_tn_list *list, const char **sole_module_out);
+
+/* Finds optional `embedder-module` beside the program under the exact `G1153` location & open rules
+ * (`X.app/Contents/Resources/embedder-module` in a macOS bundle, beside the program elsewhere —
+ * never from arguments, the environment, or configuration) [G1222].
+ * Syntax (`G1154`-aligned): printable ASCII + LF, blank lines and `#` comment lines allowed,
+ * requiring exactly one valid runtime module name (system names allowed) when present.
+ * Returns:
+ * - 1 when present and valid (`module_out` NUL-terminated; `module_cap >= 65`),
+ * - 0 when absent (`module_out[0] = '\0'`),
+ * - -1 when unreadable, dangling symlink, non-regular/oversized, or malformed (`err` set). */
+int lcn_em_load_beside_program(char *module_out, size_t module_cap, char *err, size_t errlen);
+
 /* 0: `module` may be loaded, and `*kind` (may be NULL) says why. Non-zero: refused, with the reason
  * in `reason` (NUL-terminated, at most `reasonlen` bytes; a long reason is cut). `list` may be NULL
  * (an empty list). Only LCN_SC_HASH_SUITE with 32 bytes is accepted. The library's path is not
@@ -51,10 +74,13 @@ int lcn_sc_check(const lcn_tn_list *list, const char *module, const char *hash_s
                  size_t digest_len, lcn_sc_kind *kind, char *reason, size_t reasonlen);
 
 #ifdef LCN_STUBCHECK_TESTING
-/* Only in the test build (liblcn_stubcheck_testing): a list from a path, or from bytes. The shipped
- * library has no way to take the list from anywhere but beside the program. */
+/* Only in the test build (liblcn_stubcheck_testing): a list or embedder-module from a path or bytes.
+ * The shipped library has no way to take either file from anywhere but beside the program. */
 int lcn_tn_load_path(const char *path, lcn_tn_list **out, char *err, size_t errlen);
 int lcn_tn_parse(const char *bytes, size_t len, lcn_tn_list **out, char *err, size_t errlen);
+int lcn_em_load_path(const char *path, char *module_out, size_t module_cap, char *err, size_t errlen);
+int lcn_em_parse(const char *bytes, size_t len, char *module_out, size_t module_cap, char *err,
+                 size_t errlen);
 #endif
 
 #ifdef __cplusplus

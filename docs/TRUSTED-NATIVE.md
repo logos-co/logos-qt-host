@@ -116,6 +116,14 @@ when either of these holds:
 **Threads.** Every function may be called from several threads at once. The emitter keeps no state,
 and a loaded list is never written.
 
+## 3.1 Distinct modules and beside-program `embedder-module` [G1222]
+
+In Form B (`lcn-qt-host --group`), the host selects at most one trusted-native module for the embedder role:
+- `lcn_tn_distinct_modules(list, &sole_module)` counts the distinct module names on `trusted-native.list` (a single module listed with multiple version/platform digests counts as `1`).
+- `lcn_em_load_beside_program(out_module, cap, reason, reasonlen)` reads an optional `embedder-module` file from the same beside-program location as `trusted-native.list` (§1, `G1153`), using the same `O_NONBLOCK` + `fstat` regular-file + dangling-symlink-refusal discipline (`<= 256` bytes, ASCII, LF-terminated, `#` comments and blank lines allowed, no trailing spaces, single valid module name).
+- A missing `embedder-module` returns `0` (not present): the host falls back to the sole distinct module on `trusted-native.list` if `lcn_tn_distinct_modules(list) == 1`. A malformed, unreadable, oversized, or dangling-symlink `embedder-module` returns `-1` and stops the host fail-closed (exit `70`).
+- Test-only helpers `lcn_em_load_path` and `lcn_em_parse` exist only under `#ifdef LCN_STUBCHECK_TESTING` and are verified absent from shipped `liblcn_stubcheck.a`.
+
 ## 4. How it is checked
 
 | Check | What |

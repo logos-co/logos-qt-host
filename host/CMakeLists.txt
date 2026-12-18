@@ -97,6 +97,7 @@ add_library(lcn_qt_host_cbor STATIC
   src/CborMin.cpp
   src/ChannelWire.cpp
   src/HostPaths.cpp
+  src/MemberIdentity.cpp
   src/ViewFiles.cpp)
 target_include_directories(lcn_qt_host_cbor PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(lcn_qt_host_cbor PRIVATE ${LCN_CXX_WARNINGS})
@@ -229,13 +230,21 @@ if(UNIX AND NOT APPLE)
   target_link_libraries(lcn-qt-view-host PRIVATE ${LCN_FORMA_VIEW_LIBS})
 endif()
 
-# 4. Form B shared host: LcnQt::guard_widgets (QApplication + trustDialog).
+# 4. Form B shared host: LcnQt::guard_widgets (QApplication + QQuickWidget + FormBSurfaceRegistry + trustDialog).
 lcn_add_qt_host_exe(lcn-qt-host 1 LcnQt::guard_widgets)
+target_sources(lcn-qt-host PRIVATE
+  src/EmbedderPolicy.cpp
+  src/FormBViewBridge.cpp
+  src/FormBSurfaceRegistry.cpp
+  src/view/FormBHostServices.cpp)
+target_link_libraries(lcn-qt-host PRIVATE Qt6::Widgets Qt6::QuickWidgets)
 
 include(GNUInstallDirs)
 install(TARGETS lcn-qt-view-host lcn-qt-host RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(TARGETS lcn_qml_adapter LIBRARY DESTINATION libexec/lcn-qt-host)
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../include/lcn/trusted_qt_host.h"
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/../include/lcn/trusted_qt_host.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../include/lcn/form_b_host.h"
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/lcn)
 
 if(LCN_BUILD_TESTS)

@@ -27,7 +27,7 @@
 #endif
 
 #ifdef _WIN32
-FILE *tn_open(const wchar_t *path, int *open_errno) {
+FILE *tn_open_max(const wchar_t *path, size_t max_bytes, int *open_errno) {
   FILE *f = _wfopen(path, L"rb");
   if (f == NULL) {
     *open_errno = errno;
@@ -37,7 +37,7 @@ FILE *tn_open(const wchar_t *path, int *open_errno) {
   }
   struct _stat64 st;
   if (_fstat64(_fileno(f), &st) != 0 || (st.st_mode & _S_IFMT) != _S_IFREG ||
-      st.st_size > (__int64)LCN_TN_MAX_BYTES) {
+      st.st_size > (__int64)max_bytes) {
     fclose(f);
     *open_errno = TN_NOT_REGULAR;
     return NULL;
@@ -45,7 +45,7 @@ FILE *tn_open(const wchar_t *path, int *open_errno) {
   return f;
 }
 #else
-FILE *tn_open(const char *path, int *open_errno) {
+FILE *tn_open_max(const char *path, size_t max_bytes, int *open_errno) {
   /* Non-blocking, so a FIFO in its place cannot stall the start; then only a regular file. */
   int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
   if (fd < 0) {
@@ -56,7 +56,7 @@ FILE *tn_open(const char *path, int *open_errno) {
     return NULL;
   }
   struct stat st;
-  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > (off_t)LCN_TN_MAX_BYTES) {
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > (off_t)max_bytes) {
     close(fd);
     *open_errno = TN_NOT_REGULAR;
     return NULL;
@@ -71,24 +71,38 @@ FILE *tn_open(const char *path, int *open_errno) {
 #endif
 
 #ifdef _WIN32
-int lcn_tn_load_beside_program(lcn_tn_list **out, char *err, size_t errlen) {
-  *out = NULL;
-  wchar_t path[32768];
-  DWORD n = GetModuleFileNameW(NULL, path, (DWORD)(sizeof path / sizeof path[0]));
-  if (n == 0 || n >= sizeof path / sizeof path[0]) {
-    tn_err(err, errlen, "trusted-native list: the program's path is unknown");
+static int beside_program_path_w(const wchar_t *name, wchar_t path[32768], const char *label, char *err,
+                                 size_t errlen) {
+  DWORD n = GetModuleFileNameW(NULL, path, 32768);
+  if (n == 0 || n >= 32768) {
+    tn_err(err, errlen, "%s: the program's path is unknown", label);
     return -1;
   }
   wchar_t *slash = wcsrchr(path, L'\\');
-  const wchar_t name[] = L"" LCN_TN_FILE_NAME;
-  if (slash == NULL || (size_t)(slash + 1 - path) + wcslen(name) + 1 > sizeof path / sizeof path[0]) {
-    tn_err(err, errlen, "trusted-native list: the program's folder is unknown");
+  if (slash == NULL || (size_t)(slash + 1 - path) + wcslen(name) + 1 > 32768) {
+    tn_err(err, errlen, "%s: the program's folder is unknown", label);
     return -1;
   }
   wcscpy(slash + 1, name);
+  return 0;
+}
+
+int lcn_tn_load_beside_program(lcn_tn_list **out, char *err, size_t errlen) {
+  *out = NULL;
+  wchar_t path[32768];
+  if (beside_program_path_w(L"" LCN_TN_FILE_NAME, path, "trusted-native list", err, errlen) != 0) return -1;
   int e = 0;
-  FILE *f = tn_open(path, &e);
+  FILE *f = tn_open_max(path, LCN_TN_MAX_BYTES, &e);
   return tn_load_file(f, e, "beside the program", out, err, errlen);
+}
+
+int lcn_em_load_beside_program(char *module_out, size_t module_cap, char *err, size_t errlen) {
+  if (module_out != NULL && module_cap > 0) module_out[0] = '\0';
+  wchar_t path[32768];
+  if (beside_program_path_w(L"" LCN_EM_FILE_NAME, path, "embedder-module", err, errlen) != 0) return -1;
+  int e = 0;
+  FILE *f = tn_open_max(path, LCN_EM_MAX_BYTES, &e);
+  return em_load_file(f, e, "beside the program", module_out, module_cap, err, errlen);
 }
 #else
 /* The program's own path, resolved: /proc/self/exe on Linux, _NSGetExecutablePath on macOS. */
@@ -106,34 +120,50 @@ static int program_path(char out[PATH_MAX]) {
 #endif
 }
 
-int lcn_tn_load_beside_program(lcn_tn_list **out, char *err, size_t errlen) {
-  *out = NULL;
-  char exe[PATH_MAX], path[PATH_MAX + 64];
+static int beside_program_path(const char *filename, char out[PATH_MAX + 64], const char *label, char *err,
+                               size_t errlen) {
+  char exe[PATH_MAX];
   if (program_path(exe) != 0) {
-    tn_err(err, errlen, "trusted-native list: the program's path is unknown");
+    tn_err(err, errlen, "%s: the program's path is unknown", label);
     return -1;
   }
   char *slash = strrchr(exe, '/');
   if (slash == NULL) {
-    tn_err(err, errlen, "trusted-native list: the program's folder is unknown");
+    tn_err(err, errlen, "%s: the program's folder is unknown", label);
     return -1;
   }
   *slash = '\0'; /* exe is now the program's folder */
 #if defined(__APPLE__)
-  /* X.app/Contents/MacOS/<program>: the list is X.app/Contents/Resources/trusted-native.list. */
+  /* X.app/Contents/MacOS/<program>: the file is X.app/Contents/Resources/<filename>. */
   size_t dl = strlen(exe);
   const char tail[] = "/Contents/MacOS";
   size_t tl = sizeof tail - 1;
   if (dl > tl && strcmp(exe + dl - tl, tail) == 0 && dl - tl >= 4 &&
       strncmp(exe + dl - tl - 4, ".app", 4) == 0) {
     exe[dl - tl] = '\0';
-    snprintf(path, sizeof path, "%s/Contents/Resources/%s", exe, LCN_TN_FILE_NAME);
+    snprintf(out, PATH_MAX + 64, "%s/Contents/Resources/%s", exe, filename);
   } else
 #endif
-    snprintf(path, sizeof path, "%s/%s", exe, LCN_TN_FILE_NAME);
+    snprintf(out, PATH_MAX + 64, "%s/%s", exe, filename);
+  return 0;
+}
+
+int lcn_tn_load_beside_program(lcn_tn_list **out, char *err, size_t errlen) {
+  *out = NULL;
+  char path[PATH_MAX + 64];
+  if (beside_program_path(LCN_TN_FILE_NAME, path, "trusted-native list", err, errlen) != 0) return -1;
   int e = 0;
-  FILE *f = tn_open(path, &e);
+  FILE *f = tn_open_max(path, LCN_TN_MAX_BYTES, &e);
   return tn_load_file(f, e, path, out, err, errlen);
+}
+
+int lcn_em_load_beside_program(char *module_out, size_t module_cap, char *err, size_t errlen) {
+  if (module_out != NULL && module_cap > 0) module_out[0] = '\0';
+  char path[PATH_MAX + 64];
+  if (beside_program_path(LCN_EM_FILE_NAME, path, "embedder-module", err, errlen) != 0) return -1;
+  int e = 0;
+  FILE *f = tn_open_max(path, LCN_EM_MAX_BYTES, &e);
+  return em_load_file(f, e, path, module_out, module_cap, err, errlen);
 }
 #endif
 
@@ -143,14 +173,31 @@ int lcn_tn_load_path(const char *path, lcn_tn_list **out, char *err, size_t errl
 #ifdef _WIN32
   wchar_t w[4096];
   if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 4096) == 0) return -1;
-  FILE *f = tn_open(w, &e);
+  FILE *f = tn_open_max(w, LCN_TN_MAX_BYTES, &e);
 #else
-  FILE *f = tn_open(path, &e);
+  FILE *f = tn_open_max(path, LCN_TN_MAX_BYTES, &e);
 #endif
   return tn_load_file(f, e, path, out, err, errlen);
 }
 
 int lcn_tn_parse(const char *bytes, size_t len, lcn_tn_list **out, char *err, size_t errlen) {
   return tn_parse(bytes, len, out, err, errlen);
+}
+
+int lcn_em_load_path(const char *path, char *module_out, size_t module_cap, char *err, size_t errlen) {
+  int e = 0;
+#ifdef _WIN32
+  wchar_t w[4096];
+  if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 4096) == 0) return -1;
+  FILE *f = tn_open_max(w, LCN_EM_MAX_BYTES, &e);
+#else
+  FILE *f = tn_open_max(path, LCN_EM_MAX_BYTES, &e);
+#endif
+  return em_load_file(f, e, path, module_out, module_cap, err, errlen);
+}
+
+int lcn_em_parse(const char *bytes, size_t len, char *module_out, size_t module_cap, char *err,
+                 size_t errlen) {
+  return em_parse(bytes, len, module_out, module_cap, err, errlen);
 }
 #endif

@@ -147,4 +147,11 @@ void giveConsoleCallsAFrame(QQmlEngine* engine)
 
 bool consoleCallsHaveAFrame(QQmlEngine* engine) { return engine && framesOf(engine); }
 
+bool hasActiveJsFrame(const QQmlEngine* engine)
+{
+    if (!engine) return false;
+    QV4::ExecutionEngine* v4 = const_cast<QQmlEngine*>(engine)->handle();
+    return v4 != nullptr && v4->currentStackFrame != nullptr;
+}
+
 }  // namespace lcn::qt::sandbox

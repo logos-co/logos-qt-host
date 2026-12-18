@@ -88,6 +88,7 @@ void FormAViewHost::onEngineSetup(const char* /*moduleName*/, QQmlEngine* engine
 {
     if (engine != nullptr && engine->rootContext() != nullptr) {
         engine->rootContext()->setContextProperty(QStringLiteral("_lcnFormAHost"), this);
+        engine->rootContext()->setContextProperty(QStringLiteral("_lcnViewHost"), this);
     }
 }
 

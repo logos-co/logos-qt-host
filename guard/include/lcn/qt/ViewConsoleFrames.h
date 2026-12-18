@@ -39,4 +39,9 @@ void giveConsoleCallsAFrame(QQmlEngine* engine);
 // Whether `engine`'s console members are the embedder's (tests).
 bool consoleCallsHaveAFrame(QQmlEngine* engine);
 
+// Returns true if `engine`'s V4 execution engine currently has an active JavaScript stack frame on
+// the calling thread's C++ stack (detects `processEvents()` and AppKit tracking loops that nest at
+// `QThread::loopLevel() == 1`, so Form B withdraw defers engine teardown safely) [G1109, G1224].
+bool hasActiveJsFrame(const QQmlEngine* engine);
+
 }  // namespace lcn::qt::sandbox

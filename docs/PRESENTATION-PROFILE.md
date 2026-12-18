@@ -173,10 +173,15 @@ qt_view.config = {
   - **Identity comes from the host program,** never from a name the view passes: core's member runtime hands each
     member's own host data to the code it runs on the main thread, and the registry keys each entry by it. Only code
     that corrupts memory can register under another member's identity.
-  - **The embedder role** goes to the one member named in the Qt host's protected configuration, which the deployment
-    writes (logosd: the group configuration, step D2), never to a member that claims it at run time. [IMPL]
+  - **The embedder role** goes to the one trusted-native module authorized by the Qt host's beside-program
+    configuration (`embedder-module`, or the sole distinct module on `trusted-native.list` when `embedder-module`
+    is absent [G1222, provisional under D32]), verified synchronously against `lcn_current_member_host_data()`
+    inside `_MODULE_init` — never to a member that claims it at run time or from an unauthenticated callback. [IMPL]
+  - **The C ABI** is `lcn_form_b_host_v1()` (`include/lcn/form_b_host.h`), exported only by `bin/lcn-qt-host`
+    (absent from `bin/lcn-qt-view-host`), with `LcnQt::embed`'s `FormBEmbedder` wrapping surface handles,
+    trusted dialogs (`wrapTrustedDialog`), and §8 file pick/save fd ownership transfer [G1223, G1226].
   - **`active` and `density`** reach each view through the registry, set by the embedder, as in form A; the adapter
-    gives them to the view the same way in both forms.
+    gives them to the view the same way in both forms (`_lcnViewHost` and `Logos.View 1.0` `Host`).
 - **The surface is one `QQuickWidget` per view:** its own engine, scene, window and QML sandbox, placed in the
   embedder's `QWidget` window [G1102]. A view's root item never enters the embedder's scene: through `parent` and
   `Window.window` plain QML there reached the embedder's root and other views (the spike's probe 1b).

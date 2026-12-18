@@ -1,15 +1,14 @@
 cmake_minimum_required(VERSION 3.21)
-# LcnQt::embed (Linux Form A embedder library: socketless Wayland compositor, Form A channel host,
-# and §8 file pick/save service) [PRESENTATION-PROFILE.md §4, §7.1, §7.6, §8; G1185-G1188; Q3-C4].
+# LcnQt::embed (Cross-platform Form B embedder library + Linux Form A socketless Wayland compositor,
+# channel host, and §8 file pick/save service) [PRESENTATION-PROFILE.md §4-§8; G1185-G1188, G1226; Q3-C4].
 #
-# CRITICAL SINGLE-IMAGE INVARIANT [Q3-C4]:
+# CRITICAL SINGLE-IMAGE INVARIANT [Q3-C4, G1226]:
 #   LcnQt::embed links ONLY header-only `LcnQt::guard_headers` — NEVER static `LcnQt::guard` or
 #   `LcnQt::guard_widgets`! Trusted-native modules loaded into `lcn-qt-host` (which already links
-#   the process's ONE static image of `LcnQt::guard_widgets`) pass `lcn_trusted_qt_host_v1()` into
-#   `FormACompositor` / `FormAFileService` to route `refuse_view_drops`, `trust_dialog`, and
-#   `register_trusted_dialog_observer` through that single image.
-if(NOT (UNIX AND NOT APPLE))
-  message(FATAL_ERROR "LcnQt::embed (Form A) is Linux-only")
+#   the process's ONE static image of `LcnQt::guard_widgets`) pass `lcn_form_b_host_v1()` and
+#   `lcn_trusted_qt_host_v1()` to route all host/guard operations through that single image.
+if(NOT UNIX)
+  message(FATAL_ERROR "LcnQt::embed requires Linux or macOS")
 endif()
 
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" LCN_QT_HOST_VERSION LIMIT_COUNT 1)
@@ -36,15 +35,19 @@ endif()
 
 list(PREPEND CMAKE_PREFIX_PATH "${LCN_GUARD_DIR}")
 find_package(LcnQtGuard CONFIG REQUIRED)
-find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Core Gui Widgets Qml Quick WaylandCompositor)
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
+if(UNIX AND NOT APPLE)
+  find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Core Gui Widgets Qml Quick WaylandCompositor)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
+else()
+  find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Core Gui Widgets Qml Quick)
+endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   set(LCN_CXX_WARNINGS -Wall -Wextra -Werror)
 endif()
 
-# Shared pure-C++17 deterministic CBOR & Form A wire codec (zero Qt).
+# Shared pure-C++17 deterministic CBOR & channel wire codec (zero Qt).
 add_library(lcn_qt_embed_wire STATIC
   ../host/src/CborMin.cpp
   ../host/src/ChannelWire.cpp)
@@ -53,13 +56,20 @@ target_include_directories(lcn_qt_embed_wire PUBLIC
 target_compile_options(lcn_qt_embed_wire PRIVATE ${LCN_CXX_WARNINGS})
 set_target_properties(lcn_qt_embed_wire PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-add_library(lcn_qt_embed STATIC
-  include/lcn/qt/embed/FormACompositor.hpp
-  include/lcn/qt/embed/FormAChannelHost.hpp
+set(LCN_EMBED_SOURCES
   include/lcn/qt/embed/FormAFileService.hpp
-  src/FormACompositor.cpp
-  src/FormAChannelHost.cpp
-  src/FormAFileService.cpp)
+  include/lcn/qt/embed/FormBEmbedder.hpp
+  src/FormAFileService.cpp
+  src/FormBEmbedder.cpp)
+if(UNIX AND NOT APPLE)
+  list(APPEND LCN_EMBED_SOURCES
+    include/lcn/qt/embed/FormACompositor.hpp
+    include/lcn/qt/embed/FormAChannelHost.hpp
+    src/FormACompositor.cpp
+    src/FormAChannelHost.cpp)
+endif()
+
+add_library(lcn_qt_embed STATIC ${LCN_EMBED_SOURCES})
 add_library(LcnQt::embed ALIAS lcn_qt_embed)
 
 target_include_directories(lcn_qt_embed
@@ -70,17 +80,23 @@ target_include_directories(lcn_qt_embed
     $<INSTALL_INTERFACE:include>
     $<INSTALL_INTERFACE:include/lcn/qt/embed/wire>)
 
-# NOTE [Q3-C4]: Link LcnQt::guard_headers ONLY — NEVER LcnQt::guard or LcnQt::guard_widgets!
+# NOTE [Q3-C4, G1226]: Link LcnQt::guard_headers ONLY — NEVER LcnQt::guard or LcnQt::guard_widgets!
 target_link_libraries(lcn_qt_embed
   PUBLIC
     LcnQt::guard_headers
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
-    Qt6::WaylandCompositor
   PRIVATE
-    lcn_qt_embed_wire
-    PkgConfig::WAYLAND_SERVER)
+    lcn_qt_embed_wire)
+if(UNIX AND NOT APPLE)
+  target_link_libraries(lcn_qt_embed
+    PUBLIC Qt6::WaylandCompositor
+    PRIVATE PkgConfig::WAYLAND_SERVER)
+endif()
+if(NOT WIN32)
+  target_link_libraries(lcn_qt_embed PRIVATE ${CMAKE_DL_LIBS})
+endif()
 target_compile_options(lcn_qt_embed PRIVATE ${LCN_CXX_WARNINGS})
 set_target_properties(lcn_qt_embed PROPERTIES
   POSITION_INDEPENDENT_CODE ON
@@ -96,9 +112,19 @@ include(CMakePackageConfigHelpers)
 
 install(TARGETS lcn_qt_embed lcn_qt_embed_wire EXPORT LcnQtEmbedTargets
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-install(DIRECTORY include/lcn DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES
+  include/lcn/qt/embed/FormAFileService.hpp
+  include/lcn/qt/embed/FormBEmbedder.hpp
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/lcn/qt/embed)
+if(UNIX AND NOT APPLE)
+  install(FILES
+    include/lcn/qt/embed/FormACompositor.hpp
+    include/lcn/qt/embed/FormAChannelHost.hpp
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/lcn/qt/embed)
+endif()
 install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/../include/lcn/trusted_qt_host.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../include/lcn/form_b_host.h"
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/lcn)
 install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/../host/src/ChannelWire.hpp"
@@ -111,9 +137,13 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/LcnQtEmbedConfig.cmake.in" [=[
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
 find_dependency(LcnQtGuard)
-find_dependency(Qt6 @LCN_QT_VERSION@ EXACT COMPONENTS Core Gui Widgets Qml Quick WaylandCompositor)
-find_dependency(PkgConfig)
-pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
+if(UNIX AND NOT APPLE)
+  find_dependency(Qt6 @LCN_QT_VERSION@ EXACT COMPONENTS Core Gui Widgets Qml Quick WaylandCompositor)
+  find_dependency(PkgConfig)
+  pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
+else()
+  find_dependency(Qt6 @LCN_QT_VERSION@ EXACT COMPONENTS Core Gui Widgets Qml Quick)
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/LcnQtEmbedTargets.cmake")
 ]=])
 configure_package_config_file("${CMAKE_CURRENT_BINARY_DIR}/LcnQtEmbedConfig.cmake.in"

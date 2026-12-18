@@ -231,9 +231,69 @@ static void threads(void) {
 }
 #endif
 
+static void distinct_and_embedder_module(void) {
+  const char *sole = "sentinel";
+  CHECK(lcn_tn_distinct_modules(NULL, &sole) == 0 && sole == NULL, "null list distinct modules");
+
+  lcn_tn_list *empty = list_of("");
+  sole = "sentinel";
+  CHECK(lcn_tn_distinct_modules(empty, &sole) == 0 && sole == NULL, "empty list distinct modules");
+  lcn_tn_free(empty);
+
+  /* Two digests for the same sole module -> 1 distinct module [Q4-C4, G1222]. */
+  lcn_tn_list *one_two_digests = list_of("shell_ui " HEX64 "\nshell_ui " HEX64B "\n");
+  sole = NULL;
+  CHECK(lcn_tn_distinct_modules(one_two_digests, &sole) == 1 && sole != NULL && strcmp(sole, "shell_ui") == 0,
+        "two digests for same sole module");
+  lcn_tn_free(one_two_digests);
+
+  lcn_tn_list *two = list_of("shell_ui " HEX64 "\nother_native " HEX64B "\n");
+  sole = "sentinel";
+  CHECK(lcn_tn_distinct_modules(two, &sole) == 2 && sole == NULL, "two distinct modules");
+  lcn_tn_free(two);
+
+  char mod[65] = "";
+  char err[256] = "";
+  CHECK(lcn_em_parse("shell_ui\n", 9, mod, sizeof mod, err, sizeof err) == 1 && strcmp(mod, "shell_ui") == 0,
+        "valid embedder-module");
+  CHECK(lcn_em_parse("# comment\n\nlogos_shell\n# tail\n", 30, mod, sizeof mod, err, sizeof err) == 1 &&
+            strcmp(mod, "logos_shell") == 0,
+        "valid embedder-module with comments and blank lines");
+
+  static const char *const BAD_EM[] = {
+      "",                        /* empty */
+      "# only\n\n",              /* no module */
+      "shell_ui",                /* missing LF */
+      "shell_ui\r\n",            /* CR */
+      "shell_ui \n",             /* trailing space */
+      " shell_ui\n",             /* leading space */
+      "# trailing \nshell_ui\n", /* comment trailing space */
+      "Shell_ui\n",              /* invalid module name */
+      "a_call_b\n",              /* reserved name */
+      "a\nb\n",                  /* two modules */
+      "w\xc3\xa9\n",             /* non-ASCII */
+      "a\tb\n",                  /* tab */
+  };
+  for (size_t i = 0; i < sizeof BAD_EM / sizeof BAD_EM[0]; i++) {
+    err[0] = '\0';
+    CHECK(lcn_em_parse(BAD_EM[i], strlen(BAD_EM[i]), mod, sizeof mod, err, sizeof err) == -1 &&
+              err[0] != '\0',
+          "bad embedder-module %zu accepted", i);
+  }
+  const char em_nul[] = "shell_ui\n\0\n";
+  CHECK(lcn_em_parse(em_nul, sizeof em_nul - 1, mod, sizeof mod, err, sizeof err) == -1,
+        "embedder-module with NUL accepted");
+  char too_big[LCN_EM_MAX_BYTES + 2];
+  memset(too_big, '\n', sizeof too_big);
+  CHECK(lcn_em_parse(too_big, LCN_EM_MAX_BYTES + 1, mod, sizeof mod, err, sizeof err) == -1,
+        "embedder-module > 256 bytes accepted");
+  CHECK(lcn_em_parse("shell_ui\n", 9, mod, 10, err, sizeof err) == -1, "small output buffer rejected");
+}
+
 int main(void) {
   syntax();
   answers();
+  distinct_and_embedder_module();
 #if !defined(_WIN32)
   threads();
 #endif

@@ -138,6 +138,117 @@ target_compile_options(tst_logos_view PRIVATE ${LCN_CXX_WARNINGS})
 target_compile_definitions(tst_logos_view PRIVATE QT_NO_QML_DEBUGGER)
 add_test(NAME logos_view COMMAND tst_logos_view)
 
+# 7. Protected Form B embedder-role selection policy unit tests (zero Qt) [G1222, Q4-C4, NC-Q4-2].
+add_library(lcn_stubcheck_host_test STATIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../check/src/list.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../check/src/beside.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../check/src/check.c")
+target_include_directories(lcn_stubcheck_host_test PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../check/include"
+  "${LCN_STUBCHECK_DIR}/include")
+target_compile_definitions(lcn_stubcheck_host_test PUBLIC LCN_STUBCHECK_TESTING)
+target_link_libraries(lcn_stubcheck_host_test PUBLIC "${LCN_VIEWSTUB_LIB}" "${LCN_BLAKE3_LIB}")
+target_compile_options(lcn_stubcheck_host_test PRIVATE ${LCN_C_WARNINGS})
+
+add_executable(tst_embedder_policy
+  tst_embedder_policy.cpp
+  ../src/EmbedderPolicy.cpp)
+target_include_directories(tst_embedder_policy PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(tst_embedder_policy PRIVATE lcn_stubcheck_host_test)
+target_compile_options(tst_embedder_policy PRIVATE ${LCN_CXX_WARNINGS})
+add_test(NAME embedder_policy COMMAND tst_embedder_policy)
+
+# 8. Multi-member Form B surface registry, revised G1109, keep_hold, processEvents() frame detection,
+#    embedder exec() teardown, on_quit_requested, and carrier-loss cleanup [G1221-G1225, NC-Q4-2..NC-Q4-5].
+add_executable(tst_form_b_registry
+  tst_form_b_registry.cpp
+  ../src/QmlAdapter.cpp
+  ../src/EmbedderPolicy.cpp
+  ../src/FormBViewBridge.cpp
+  ../src/FormBSurfaceRegistry.cpp
+  ../src/view/FormBHostServices.cpp)
+target_include_directories(tst_form_b_registry PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../adapter_shim"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+  "${LCN_SDK_CPP_DIR}"
+  "${LCN_TYPES_DIR}"
+  "${LCN_STUBCHECK_DIR}/include")
+target_link_libraries(tst_form_b_registry PRIVATE
+  lcn_qt_host_cbor
+  lcn_logos_view
+  LcnQt::guard_widgets
+  LcnQt::view_kit_qml
+  Logos::DesignSystem
+  Qt6::QuickControls2
+  Qt6::Widgets
+  Qt6::QuickWidgets
+  Qt6::Test
+  "${LCN_STUBCHECK_LIB}"
+  "${LCN_VIEWSTUB_LIB}"
+  "${LCN_BLAKE3_LIB}")
+if(NOT WIN32)
+  target_link_libraries(tst_form_b_registry PRIVATE ${CMAKE_DL_LIBS})
+endif()
+target_compile_options(tst_form_b_registry PRIVATE ${LCN_CXX_WARNINGS})
+target_compile_definitions(tst_form_b_registry PRIVATE QT_NO_QML_DEBUGGER)
+add_test(NAME form_b_registry COMMAND tst_form_b_registry)
+
+# 9. Full PRESENTATION-PROFILE.md §7.6 rule 6 matrix across 2 Form B QQuickWidget views +
+#    Logos.ViewKit ViewTextField + window-modal trustDialog [G1223, G1225, Q4-C6, NC-Q4-6].
+add_executable(tst_form_b_trusted_dialog
+  tst_form_b_trusted_dialog.cpp
+  ../src/QmlAdapter.cpp
+  ../src/EmbedderPolicy.cpp
+  ../src/FormBViewBridge.cpp
+  ../src/FormBSurfaceRegistry.cpp
+  ../src/view/FormBHostServices.cpp)
+target_include_directories(tst_form_b_trusted_dialog PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../adapter_shim"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+  "${LCN_SDK_CPP_DIR}"
+  "${LCN_TYPES_DIR}"
+  "${LCN_STUBCHECK_DIR}/include")
+target_link_libraries(tst_form_b_trusted_dialog PRIVATE
+  lcn_qt_host_cbor
+  lcn_logos_view
+  LcnQt::guard_widgets
+  LcnQt::view_kit_qml
+  Logos::DesignSystem
+  Qt6::QuickControls2
+  Qt6::Widgets
+  Qt6::QuickWidgets
+  Qt6::Test
+  "${LCN_STUBCHECK_LIB}"
+  "${LCN_VIEWSTUB_LIB}"
+  "${LCN_BLAKE3_LIB}")
+if(NOT WIN32)
+  target_link_libraries(tst_form_b_trusted_dialog PRIVATE ${CMAKE_DL_LIBS})
+endif()
+target_compile_options(tst_form_b_trusted_dialog PRIVATE ${LCN_CXX_WARNINGS})
+target_compile_definitions(tst_form_b_trusted_dialog PRIVATE QT_NO_QML_DEBUGGER)
+add_test(NAME form_b_trusted_dialog COMMAND tst_form_b_trusted_dialog)
+
+# 10. Live process E2E for `lcn-qt-host --group` and `lcn-qt-view-host --group` refusal [G1220, G1222, NC-Q4-7].
+add_executable(tst_qt_host_shared_e2e tst_qt_host_shared_e2e.cpp)
+target_compile_options(tst_qt_host_shared_e2e PRIVATE ${LCN_CXX_WARNINGS})
+target_compile_definitions(tst_qt_host_shared_e2e PRIVATE
+  "LCN_VIEW_HOST_BIN=\"$<TARGET_FILE:lcn-qt-view-host>\""
+  "LCN_QT_HOST_BIN=\"$<TARGET_FILE:lcn-qt-host>\""
+  "LCN_ADAPTER_SHIM_BIN=\"$<TARGET_FILE:lcn_qml_adapter>\"")
+add_dependencies(tst_qt_host_shared_e2e lcn-qt-view-host lcn-qt-host lcn_qml_adapter)
+add_test(NAME qt_host_shared_e2e COMMAND tst_qt_host_shared_e2e)
+
 # Install host test binaries so apple-checks / platform sessions can run them outside Nix sandbox.
-install(TARGETS tst_qt_host_trusted_dialog tst_qml_adapter tst_qt_host_e2e tst_logos_view tst_host_paths
+install(TARGETS
+  tst_qt_host_trusted_dialog
+  tst_qml_adapter
+  tst_qt_host_e2e
+  tst_logos_view
+  tst_host_paths
+  tst_embedder_policy
+  tst_form_b_registry
+  tst_form_b_trusted_dialog
+  tst_qt_host_shared_e2e
   RUNTIME DESTINATION libexec/lcn-qt-host-tests)

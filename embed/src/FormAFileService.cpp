@@ -12,8 +12,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#if !defined(__APPLE__)
 #include <sys/eventfd.h>
 #include <sys/random.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -22,6 +24,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -45,9 +48,45 @@ using lcn::qt_host::ScopedFd;
 constexpr std::size_t kMaxTotalConcurrentSaves = 8u;
 constexpr std::size_t kPipeReadChunkBytes = 65536u;
 
+bool createPipeCloExec(int pfd[2])
+{
+#if defined(__APPLE__)
+    if (::pipe(pfd) != 0) return false;
+    for (int i = 0; i < 2; ++i) {
+        const int fl = ::fcntl(pfd[i], F_GETFD);
+        if (fl < 0 || ::fcntl(pfd[i], F_SETFD, fl | FD_CLOEXEC) != 0) {
+            ::close(pfd[0]);
+            ::close(pfd[1]);
+            pfd[0] = -1;
+            pfd[1] = -1;
+            return false;
+        }
+    }
+    return true;
+#else
+    return ::pipe2(pfd, O_CLOEXEC) == 0;
+#endif
+}
+
+// [PRESENTATION-PROFILE.md §8.3 l.456, Q4-C5] On macOS use `F_FULLFSYNC` with `fsync` fallback
+// for filesystems where `F_FULLFSYNC` returns ENOTSUP / EINVAL.
+int syncFileFd(int fd)
+{
+#if defined(__APPLE__)
+    if (::fcntl(fd, F_FULLFSYNC) == 0) return 0;
+    if (errno == ENOTSUP || errno == EINVAL) return ::fsync(fd);
+    return -1;
+#else
+    return ::fsync(fd);
+#endif
+}
+
 std::string randomHex(std::size_t numBytes)
 {
     std::vector<std::uint8_t> buf(numBytes, 0);
+#if defined(__APPLE__)
+    ::arc4random_buf(buf.data(), numBytes);
+#else
     std::size_t got = 0;
     while (got < numBytes) {
         const ssize_t n = ::getrandom(buf.data() + got, numBytes - got, 0);
@@ -68,6 +107,7 @@ std::string randomHex(std::size_t numBytes)
         }
         break;
     }
+#endif
     static constexpr char kHex[] = "0123456789abcdef";
     std::string out;
     out.reserve(numBytes * 2);
@@ -397,7 +437,7 @@ bool persistSaveRecordsToDisk(const std::string& path, const std::vector<SaveRec
         ::unlinkat(dirFd.get(), tmpBase.c_str(), 0);
         return false;
     }
-    if (::fsync(tmpFd.get()) != 0) {
+    if (syncFileFd(tmpFd.get()) != 0) {
         tmpFd.reset();
         ::unlinkat(dirFd.get(), tmpBase.c_str(), 0);
         return false;
@@ -407,7 +447,7 @@ bool persistSaveRecordsToDisk(const std::string& path, const std::vector<SaveRec
         ::unlinkat(dirFd.get(), tmpBase.c_str(), 0);
         return false;
     }
-    (void)::fsync(dirFd.get());
+    (void)syncFileFd(dirFd.get());
     return true;
 }
 
@@ -441,7 +481,10 @@ struct FormAFileService::Impl {
         ScopedFd dirFd;
         ScopedFd tempFd;
         ScopedFd pipeRd;
-        ScopedFd wakeFd;
+        ScopedFd wakeRd;
+#if defined(__APPLE__)
+        ScopedFd wakeWr;
+#endif
 
         std::mutex mu;
         bool aborted = false;
@@ -454,11 +497,19 @@ struct FormAFileService::Impl {
 
         void wake()
         {
-            if (wakeFd.valid()) {
-                const std::uint64_t one = 1;
-                const ssize_t ignored = ::write(wakeFd.get(), &one, sizeof(one));
+#if defined(__APPLE__)
+            if (wakeWr.valid()) {
+                const std::uint8_t one = 1;
+                const ssize_t ignored = ::write(wakeWr.get(), &one, sizeof(one));
                 (void)ignored;
             }
+#else
+            if (wakeRd.valid()) {
+                const std::uint64_t one = 1;
+                const ssize_t ignored = ::write(wakeRd.get(), &one, sizeof(one));
+                (void)ignored;
+            }
+#endif
         }
     };
 
@@ -673,7 +724,7 @@ void FormAFileService::Impl::runSaveWorker(
                     finish(false, true, doneSeq, "io-error", "save temporary file identity check failed");
                     return;
                 }
-                if (::fsync(save->tempFd.get()) != 0) {
+                if (syncFileFd(save->tempFd.get()) != 0) {
                     finish(false, true, doneSeq, "io-error", "fsync on temporary save file failed");
                     return;
                 }
@@ -684,7 +735,7 @@ void FormAFileService::Impl::runSaveWorker(
                     finish(false, true, doneSeq, "io-error", "atomic rename of saved file failed");
                     return;
                 }
-                (void)::fsync(save->dirFd.get());
+                (void)syncFileFd(save->dirFd.get());
                 save->dirFd.reset();
                 finish(true, true, doneSeq, "", "");
                 return;
@@ -709,7 +760,7 @@ void FormAFileService::Impl::runSaveWorker(
         pfds[0].fd = (!pipeEof && save->pipeRd.valid()) ? save->pipeRd.get() : -1;
         pfds[0].events = POLLIN;
         pfds[0].revents = 0;
-        pfds[1].fd = save->wakeFd.get();
+        pfds[1].fd = save->wakeRd.get();
         pfds[1].events = POLLIN;
         pfds[1].revents = 0;
 
@@ -722,7 +773,7 @@ void FormAFileService::Impl::runSaveWorker(
 
         if (pfds[1].revents & POLLIN) {
             std::uint64_t drain = 0;
-            while (::read(save->wakeFd.get(), &drain, sizeof(drain)) > 0) {}
+            while (::read(save->wakeRd.get(), &drain, sizeof(drain)) > 0) {}
         }
 
         if (pfds[0].fd >= 0 && (pfds[0].revents & (POLLIN | POLLHUP | POLLERR))) {
@@ -1208,7 +1259,7 @@ void FormAFileService::handleSaveReq(const QString& viewKey, const QString& modu
                 tempAbsPath, static_cast<std::uint64_t>(fst.st_dev), static_cast<std::uint64_t>(fst.st_ino));
 
             int pfd[2] = {-1, -1};
-            if (::pipe2(pfd, O_CLOEXEC) != 0) {
+            if (!createPipeCloExec(pfd)) {
                 tempFd.reset();
                 ::unlinkat(dirFd.get(), tempBaseName.c_str(), 0);
                 d_->removeRecord(tempAbsPath);
@@ -1228,8 +1279,26 @@ void FormAFileService::handleSaveReq(const QString& viewKey, const QString& modu
                 return;
             }
 
-            ScopedFd wakeFd(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
-            if (!wakeFd.valid()) {
+#if defined(__APPLE__)
+            int wpfd[2] = {-1, -1};
+            if (!createPipeCloExec(wpfd) || !lcn::qt_host::setNonBlockingCloExec(wpfd[0])
+                || !lcn::qt_host::setNonBlockingCloExec(wpfd[1])) {
+                if (wpfd[0] >= 0) ::close(wpfd[0]);
+                if (wpfd[1] >= 0) ::close(wpfd[1]);
+                pipeRd.reset();
+                pipeWr.reset();
+                tempFd.reset();
+                ::unlinkat(dirFd.get(), tempBaseName.c_str(), 0);
+                d_->removeRecord(tempAbsPath);
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "failed to create worker wake pipe"),
+                    ScopedFd{});
+                return;
+            }
+            ScopedFd wakeRd(wpfd[0]);
+            ScopedFd wakeWr(wpfd[1]);
+#else
+            ScopedFd wakeRd(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
+            if (!wakeRd.valid()) {
                 pipeRd.reset();
                 pipeWr.reset();
                 tempFd.reset();
@@ -1239,6 +1308,7 @@ void FormAFileService::handleSaveReq(const QString& viewKey, const QString& modu
                     ScopedFd{});
                 return;
             }
+#endif
 
             auto save = std::make_shared<Impl::ActiveSave>();
             save->viewKey = viewKey;
@@ -1254,7 +1324,10 @@ void FormAFileService::handleSaveReq(const QString& viewKey, const QString& modu
             save->dirFd = std::move(dirFd);
             save->tempFd = std::move(tempFd);
             save->pipeRd = std::move(pipeRd);
-            save->wakeFd = std::move(wakeFd);
+            save->wakeRd = std::move(wakeRd);
+#if defined(__APPLE__)
+            save->wakeWr = std::move(wakeWr);
+#endif
 
             vit->second.activeSaves.emplace(save->id, save);
             save->worker = std::thread([this, save, weakOwner]() { d_->runSaveWorker(save, weakOwner); });

@@ -8,11 +8,37 @@
 #include <QApplication>
 #include <QFile>
 #include <QFileInfo>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickWidget>
 #include <QScopeGuard>
 #include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
 #include <QtTest>
+
+#include <memory>
+
+class JsFrameProbe final : public QObject {
+    Q_OBJECT
+public:
+    QQmlEngine* engine = nullptr;
+    bool insideDirect = false;
+    bool insideProcessEvents = false;
+    int loopLevelInProcessEvents = -1;
+
+    Q_INVOKABLE void enterJs()
+    {
+        insideDirect = lcn::qt::sandbox::hasActiveJsFrame(engine);
+        QTimer::singleShot(0, this, [this]() {
+            insideProcessEvents = lcn::qt::sandbox::hasActiveJsFrame(engine);
+            loopLevelInProcessEvents = QThread::currentThread()->loopLevel();
+        });
+        QCoreApplication::processEvents();
+    }
+};
 
 
 // A view's console calls with no JavaScript frame under them. Qt's console.count, assert, profile, profileEnd and
@@ -142,6 +168,35 @@ private slots:
         }
         QVERIFY2(!seen.said.join(QLatin1Char('\n')).contains(QLatin1String("replaced")),
                  qPrintable(seen.said.join(QStringLiteral(" | "))));
+    }
+
+    void hasActiveJsFrameDetectsNestedCallbackAndProcessEvents()
+    {
+        QVERIFY(!lcn::qt::sandbox::hasActiveJsFrame(nullptr));
+
+        QQmlEngine engine;
+        QVERIFY(!lcn::qt::sandbox::hasActiveJsFrame(&engine));
+
+        JsFrameProbe probe;
+        probe.engine = &engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("probe"), &probe);
+
+        QEventLoop loop;
+        std::unique_ptr<QObject> obj;
+        QTimer::singleShot(0, &loop, [&]() {
+            QQmlComponent comp(&engine);
+            comp.setData("import QtQml\nQtObject { Component.onCompleted: probe.enterJs() }\n",
+                         QUrl(QStringLiteral("qrc:/probe.qml")));
+            obj.reset(comp.create());
+            loop.quit();
+        });
+        loop.exec();
+        QVERIFY(obj != nullptr);
+        QVERIFY(probe.insideDirect);
+        QVERIFY(probe.insideProcessEvents);
+        // Confirms hasActiveJsFrame catches processEvents() even when loopLevel() == 1 [G1109, G1224].
+        QCOMPARE(probe.loopLevelInProcessEvents, 1);
+        QVERIFY(!lcn::qt::sandbox::hasActiveJsFrame(&engine));
     }
 };
 

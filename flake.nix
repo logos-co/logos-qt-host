@@ -2,17 +2,16 @@
   description = "logos-qt-host: the Qt host's pieces for Logos views: the view-stub emitter and the before-load check";
 
   inputs = {
-    # v0.1.14: vendored BLAKE3, logos_types.h, name rules, and Nim 2.2.14 overlay for nixpkgs 26.11.
-    logos-sdk-common.url = "github:logos-co/logos-sdk-common/b9a9a3a0ae7a4e1221210333b18fd050b765b08c";
-    # Logos Core host kit (`liblcn_member`, LCN_MEMBER_API_VERSION >= 2 from C2).
-    # Keeps its own logos-sdk-common input to match its nimble.lock; we supply v0.1.14's Nim
-    # overlay via `hostPkgs.extend logos-sdk-common.overlays.default` so mkLcnMember works on
-    # nixpkgs release-26.11 even before core relocks to v0.1.14.
-    logos-core-nim.url = "github:logos-co/logos-core-nim/a4e431b388a7ead7475c2494ee298ecf9807a267";
+    # v0.2.0-rc: vendored BLAKE3, logos_types.h, name rules, and Nim 2.2.14 overlay for nixpkgs 26.11.
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common/406404b2442c601f495c6908839e8cdb61cf2ad0";
+    # Logos Core host kit (`liblcn_member`, LCN_MEMBER_API_VERSION >= 3 from C3 `core-groups`).
+    # Keeps its own logos-sdk-common input to match its nimble.lock; we supply Nim overlay via
+    # `hostPkgs.extend logos-sdk-common.overlays.default` so mkLcnMember works on nixpkgs 26.11.
+    logos-core-nim.url = "github:logos-co/logos-core-nim/b7779026c0afe83af7215b358c6dea6cd438ad16";
     # Header-only C++20 SDK (S1 async RC / RouteSet / CBOR / schema / wipe) powering `Logos.View 1.0`
     # in `QmlAdapter` (`B2-C1`). Source-only (`flake = false`) so headless packages pull zero extra nodes.
     logos-sdk-cpp = {
-      url = "github:logos-co/logos-sdk-cpp/f25f36c736d559301ffb434e6a4be3fcc2d01f4e";
+      url = "github:logos-co/logos-sdk-cpp/9815b4cb79b9e48bc1650904af02189e06463c4b";
       flake = false;
     };
     # Static QML modules (`Logos.Theme`, `Logos.Icons`, `Logos.Controls`, `Logos.Layouts`) built
@@ -100,6 +99,9 @@
             stubcheckPkg = p.release;
             guardPkg = g.guard;
             viewKitQmlPkg = vk.viewKitQml;
+            liblogosRuntimePkg = logos-core-nim.packages.${system}.liblogos-runtime;
+            lcnGenPkg = logos-core-nim.packages.${system}.lcn-gen;
+            logosModuleHostPkg = logos-core-nim.packages.${system}.logos-module-host;
           };
           namesRef = import ./nix/names-ref.nix {
             common = logos-sdk-common;
@@ -122,6 +124,7 @@
               view-kit-lcn-pkg-e2e = vk.viewKitLcnPkgE2E;
               qt-host = qh.qtHostTests;
               qt-host-no-widgets = qh.noWidgetsCheck;
+              qt-host-shared-core-e2e = qh.qtHostSharedCoreE2E;
             }
             // lib.optionalAttrs (g.guardSanitized != null) { guard-sanitizers = g.guardSanitized; }
             // lib.optionalAttrs (g.guardTidy != null) { guard-tidy = g.guardTidy; }

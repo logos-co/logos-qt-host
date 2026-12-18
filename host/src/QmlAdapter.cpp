@@ -1,11 +1,13 @@
 #include "QmlAdapter.hpp"
 
 #include "CborMin.hpp"
+#include "MemberIdentity.hpp"
 #include "ViewFiles.hpp"
 #include "view/ContractDesc.hpp"
 #include "view/Surface.hpp"
 #include "view/ViewContext.hpp"
 
+#include <lcn/stubcheck.h>
 #include <lcn/viewstub.h>
 #include <lcn/qt/QmlSandbox.h>
 #include <lcn/qt/ViewDrops.h>
@@ -140,6 +142,8 @@ logos_result_t makeOk()
     return r;
 }
 
+struct AdapterViewContext;
+
 struct AdapterGlobalState {
     std::mutex mu;
     std::string appLibDir;
@@ -148,9 +152,10 @@ struct AdapterGlobalState {
     lcn_view_mount_fn onMount = nullptr;
     lcn_view_withdraw_fn onWithdraw = nullptr;
     void* surfaceUser = nullptr;
+    IFormBSurfaceSink* formBSink = nullptr;
     HostServicesFactory hostServicesFactory;
     RouteSessionFactory routeSessionFactory;
-    std::unordered_set<std::string> activeModules;
+    std::unordered_map<ViewInstanceKey, AdapterViewContext*, ViewInstanceKeyHash> activeContexts;
 };
 
 AdapterGlobalState& globalState()
@@ -160,6 +165,8 @@ AdapterGlobalState& globalState()
 }
 
 struct AdapterViewContext {
+    ViewInstanceKey key;
+    void* ownerSlot = nullptr;
     std::string moduleName;
     std::string resourceFolder;
     std::string entryPath;
@@ -169,12 +176,15 @@ struct AdapterViewContext {
     std::unique_ptr<view::HostServices> hostServices;
     std::shared_ptr<view::IRouteSession> routeSession;
     std::unique_ptr<view::ViewContext> viewContext;
+    QPointer<view::ViewContext> viewContextRef;
     std::unique_ptr<QQmlComponent> component;
     QPointer<QObject> root;
     bool mounted = false;
+    bool ownedByFormBSink = false;
 };
 
 std::atomic<bool> g_hostAlive{true};
+std::atomic<bool> g_shortcutMatcherReady{false};
 
 lcn_view_surface_info_t fillSurfaceInfo(const AdapterViewContext& ctx)
 {
@@ -246,6 +256,19 @@ int registerAdapterSurfaceHooks(lcn_view_mount_fn onMount, lcn_view_withdraw_fn 
     return 0;
 }
 
+int registerAdapterFormBSurfaceSink(IFormBSurfaceSink* sink)
+{
+    auto& st = globalState();
+    std::lock_guard<std::mutex> lock(st.mu);
+    if (sink == nullptr) {
+        st.formBSink = nullptr;
+        return 0;
+    }
+    if (st.formBSink != nullptr) return -1;
+    st.formBSink = sink;
+    return 0;
+}
+
 int registerAdapterHostServicesFactory(HostServicesFactory fn)
 {
     auto& st = globalState();
@@ -266,7 +289,32 @@ void setAdapterRouteSessionFactoryForTesting(RouteSessionFactory fn)
     st.routeSessionFactory = std::move(fn);
 }
 
+void setQmlAdapterShortcutMatcherReady(bool ready) { g_shortcutMatcherReady.store(ready, std::memory_order_release); }
+
+bool isQmlAdapterShortcutMatcherReady() { return g_shortcutMatcherReady.load(std::memory_order_acquire); }
+
 void setQmlAdapterHostAlive(bool alive) { g_hostAlive.store(alive, std::memory_order_release); }
+
+void qmlAdapterOnMemberRemoved(std::uint64_t memberSeq)
+{
+    if (memberSeq == 0u) return;
+    std::vector<AdapterViewContext*> abandoned;
+    {
+        auto& st = globalState();
+        std::lock_guard<std::mutex> lock(st.mu);
+        for (auto it = st.activeContexts.begin(); it != st.activeContexts.end();) {
+            if (it->first.memberSeq == memberSeq) {
+                if (it->second != nullptr) abandoned.push_back(it->second);
+                it = st.activeContexts.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (AdapterViewContext* ctx : abandoned) {
+        qmlAdapterDestroyImpl(reinterpret_cast<logos_module_context_t*>(ctx), ctx->moduleName.c_str());
+    }
+}
 
 std::string clipUtf8ErrorForTesting(std::string msg, std::size_t maxBytes)
 {
@@ -282,9 +330,10 @@ void resetQmlAdapterHostForTesting()
     st.onMount = nullptr;
     st.onWithdraw = nullptr;
     st.surfaceUser = nullptr;
+    st.formBSink = nullptr;
     st.hostServicesFactory = {};
     st.routeSessionFactory = {};
-    st.activeModules.clear();
+    st.activeContexts.clear();
     g_hostAlive.store(true, std::memory_order_release);
 }
 
@@ -302,6 +351,36 @@ logos_result_t qmlAdapterInitImpl(
 
     if (input == nullptr || outContext == nullptr) {
         return makeModuleError(modName, LOGOS_ERR_MODULE, "lcn_qml_adapter: null init input or out_context");
+    }
+    // [PRESENTATION-PROFILE.md §7.6 rule 4, G1225, Q4-C6] Refuse to load any view unless the
+    // combined shortcut context matcher was installed cleanly at startup.
+    if (!isQmlAdapterShortcutMatcherReady()) {
+        return makeModuleError(
+            modName, LOGOS_ERR_MODULE, "lcn_qml_adapter: combined shortcut matcher is not installed");
+    }
+
+    // [G1221] Resolve Runtime-authenticated member identity in group mode (or test mode).
+    ViewInstanceKey instanceKey{0, modName, ""};
+    void* ownerSlot = nullptr;
+    CurrentMemberInfo curMember{};
+    if (resolveCurrentMember(curMember)) {
+        ownerSlot = curMember.opaqueSlot;
+        if (curMember.inGroupMode) {
+            if (curMember.module != modName) {
+                return makeModuleError(
+                    modName, LOGOS_ERR_MODULE, "lcn_qml_adapter: authenticated group member module name mismatch");
+            }
+            if (curMember.loadKind != static_cast<int>(LCN_SC_STUB)) {
+                return makeModuleError(
+                    modName, LOGOS_ERR_MODULE, "lcn_qml_adapter: non-stub member cannot initialize a QML view");
+            }
+            instanceKey.memberSeq = curMember.memberSeq;
+            instanceKey.moduleName = curMember.module;
+            instanceKey.instanceId = curMember.instanceId;
+        } else if (curMember.memberSeq > 0u) {
+            instanceKey.memberSeq = curMember.memberSeq;
+            instanceKey.instanceId = curMember.instanceId;
+        }
     }
     // [SPEC INTERFACE l.2773-2776, Q2-R1] Verify ABI version and minimum struct extent before reading fields.
     constexpr std::size_t kInitExtent
@@ -375,26 +454,40 @@ logos_result_t qmlAdapterInitImpl(
         backendSchemaCbor = bf.schemaCborBytes;
     }
 
-  // Reserve module name (reject duplicate active init [Q2-C6]) and snapshot host config/hooks.
+  // Reserve instance key (reject duplicate active init for same instance [Q2-C6, G1221], while
+  // allowing multiple distinct instances of the same view module in a shared host!) and snapshot
+  // host config/hooks.
     std::string appLibDir;
     lcn_engine_setup_fn engineSetup = nullptr;
     void* engineSetupUser = nullptr;
     lcn_view_mount_fn onMount = nullptr;
     void* surfaceUser = nullptr;
+    IFormBSurfaceSink* formBSink = nullptr;
     HostServicesFactory hostServicesFactory;
     RouteSessionFactory routeSessionFactory;
+
+    auto ctx = std::make_unique<AdapterViewContext>();
+    ctx->key = instanceKey;
+    ctx->ownerSlot = ownerSlot;
+    ctx->moduleName = modName;
+    ctx->resourceFolder = vf.canonicalResourceFolder;
+    ctx->entryPath = vf.entryAbsPath;
+    ctx->title = vf.metadata.title;
+    ctx->iconPath = vf.iconAbsPath;
+
     {
         auto& st = globalState();
         std::lock_guard<std::mutex> lock(st.mu);
-        if (st.activeModules.find(modName) != st.activeModules.end()) {
+        if (st.activeContexts.find(instanceKey) != st.activeContexts.end()) {
             return makeModuleError(modName, LOGOS_ERR_MODULE, "lcn_qml_adapter: module is already initialized");
         }
-        st.activeModules.insert(modName);
+        st.activeContexts.emplace(instanceKey, ctx.get());
         appLibDir = st.appLibDir;
         engineSetup = st.engineSetup;
         engineSetupUser = st.engineSetupUser;
         onMount = st.onMount;
         surfaceUser = st.surfaceUser;
+        formBSink = st.formBSink;
         hostServicesFactory = st.hostServicesFactory;
         routeSessionFactory = st.routeSessionFactory;
     }
@@ -402,15 +495,8 @@ logos_result_t qmlAdapterInitImpl(
     auto releaseActive = [&]() {
         auto& st = globalState();
         std::lock_guard<std::mutex> lock(st.mu);
-        st.activeModules.erase(modName);
+        st.activeContexts.erase(instanceKey);
     };
-
-    auto ctx = std::make_unique<AdapterViewContext>();
-    ctx->moduleName = modName;
-    ctx->resourceFolder = vf.canonicalResourceFolder;
-    ctx->entryPath = vf.entryAbsPath;
-    ctx->title = vf.metadata.title;
-    ctx->iconPath = vf.iconAbsPath;
 
     // Create the `S1` `logos::sdk::RouteSet` route session when paired with a backend [B2-C1].
     if (bf.present) {
@@ -435,8 +521,13 @@ logos_result_t qmlAdapterInitImpl(
             return;
         }
 
+        bool notifiedFormBSink = false;
         std::unique_ptr<view::HostServices> hostServices;
-        if (hostServicesFactory) {
+        if (formBSink != nullptr) {
+            hostServices = formBSink->onEngineCreated(ctx->key, ctx->ownerSlot, engine.get());
+            notifiedFormBSink = true;
+        }
+        if (!hostServices && hostServicesFactory) {
             hostServices = hostServicesFactory(ctx->moduleName, engine.get());
         }
         if (!hostServices) {
@@ -449,41 +540,65 @@ logos_result_t qmlAdapterInitImpl(
             engineSetup(engineSetupUser, ctx->moduleName.c_str(), engine.get());
         }
 
+        auto failGui = [&](std::string err) {
+            guiErr = std::move(err);
+            viewContext->beginShutdown();
+            viewContext.reset();
+            hostServices.reset();
+            if (notifiedFormBSink && formBSink != nullptr) {
+                formBSink->onEngineCreateFailed(ctx->key);
+            }
+            engine.reset();
+        };
+
         auto comp = std::make_unique<QQmlComponent>(
             engine.get(), QUrl::fromLocalFile(qEntry), QQmlComponent::PreferSynchronous);
         if (comp->isError() || !comp->isReady()) {
-            guiErr = "QML component failed: " + comp->errorString().toStdString();
-            viewContext->beginShutdown();
+            const std::string err = "QML component failed: " + comp->errorString().toStdString();
             comp.reset();
-            viewContext.reset();
-            hostServices.reset();
-            engine.reset();
+            failGui(err);
             return;
         }
 
         std::unique_ptr<QObject> rawRoot(comp->create());
         if (!rawRoot) {
-            guiErr = "QML root creation failed: " + comp->errorString().toStdString();
-            viewContext->beginShutdown();
+            const std::string err = "QML root creation failed: " + comp->errorString().toStdString();
             comp.reset();
-            viewContext.reset();
-            hostServices.reset();
-            engine.reset();
+            failGui(err);
             return;
         }
 
         auto* item = qobject_cast<QQuickItem*>(rawRoot.get());
         if (item == nullptr) {
-            guiErr = "QML root object must be a QQuickItem";
             rawRoot.reset();
-            viewContext->beginShutdown();
             comp.reset();
-            viewContext.reset();
-            hostServices.reset();
-            engine.reset();
+            failGui("QML root object must be a QQuickItem");
             return;
         }
         lcn::qt::sandbox::refuseDrops(item);
+
+        ctx->viewContextRef = viewContext.get();
+        if (formBSink != nullptr) {
+            FormBViewMountPayload payload;
+            payload.key = ctx->key;
+            payload.ownerSlot = ctx->ownerSlot;
+            payload.resourceFolder = ctx->resourceFolder;
+            payload.entryPath = ctx->entryPath;
+            payload.title = ctx->title;
+            payload.iconPath = ctx->iconPath;
+            payload.engine = std::move(engine);
+            payload.hostServices = std::move(hostServices);
+            payload.viewContext = std::move(viewContext);
+            payload.component = std::move(comp);
+            payload.root = rawRoot.release();
+            if (!formBSink->onViewCreated(std::move(payload))) {
+                guiErr = "Form B surface registry refused view mount";
+                return;
+            }
+            ctx->ownedByFormBSink = true;
+            ctx->mounted = true;
+            return;
+        }
 
         ctx->engine = std::move(engine);
         ctx->hostServices = std::move(hostServices);
@@ -522,10 +637,10 @@ logos_result_t qmlAdapterInitImpl(
     }
 
     // Start asynchronous backend route establishment OFF the GUI thread [B2-C1, PRESENTATION-PROFILE.md §6].
-    if (bf.present && ctx->routeSession && ctx->viewContext) {
-        QPointer<view::ViewContext> vcGuard(ctx->viewContext.get());
-        view::QtMainExecutor* exec = ctx->viewContext->executor();
-        auto gen = ctx->viewContext->generationToken();
+    if (bf.present && ctx->routeSession && ctx->viewContextRef) {
+        QPointer<view::ViewContext> vcGuard(ctx->viewContextRef);
+        view::QtMainExecutor* exec = ctx->viewContextRef->executor();
+        auto gen = ctx->viewContextRef->generationToken();
         const std::uint64_t at = gen->load(std::memory_order_acquire);
 
         ctx->routeSession->setSessionEndedCallback(
@@ -559,15 +674,21 @@ void qmlAdapterDestroyImpl(logos_module_context_t* context, const char* /*module
 {
     if (context == nullptr) return;
     std::unique_ptr<AdapterViewContext> ctx(reinterpret_cast<AdapterViewContext*>(context));
-    const std::string modName = ctx->moduleName;
+    const ViewInstanceKey key = ctx->key;
 
     lcn_view_withdraw_fn onWithdraw = nullptr;
     void* surfaceUser = nullptr;
+    IFormBSurfaceSink* formBSink = nullptr;
     {
         auto& st = globalState();
         std::lock_guard<std::mutex> lock(st.mu);
+        auto it = st.activeContexts.find(key);
+        if (it != st.activeContexts.end() && it->second == ctx.get()) {
+            st.activeContexts.erase(it);
+        }
         onWithdraw = st.onWithdraw;
         surfaceUser = st.surfaceUser;
+        formBSink = st.formBSink;
     }
 
   // [PRESENTATION-PROFILE.md §6, Q2-C5, G1109, B2-C1]:
@@ -575,11 +696,12 @@ void qmlAdapterDestroyImpl(logos_module_context_t* context, const char* /*module
   //    picked files & abort uncommitted saves, stop `ViewBackend` subscriptions, close executor.
   // 2. Cut `S1` `RouteSet` (`routeSession->close()`) STRICTLY BEFORE `engine->setInterrupted(true)`
   //    and `onWithdraw` (`G1109`).
-  // 3. On GUI thread: interrupt QML engine, invoke synchronous `onWithdraw`, then destroy root,
-  //    `QQmlComponent`, `ViewContext` (before `QQmlEngine` so `QJSValue`s release cleanly),
-  //    `HostServices`, and `QQmlEngine`.
+  // 3. On GUI thread: interrupt QML engine, invoke synchronous withdraw, then destroy (or defer per
+  //    G1109 in Form B) widget, root, `QQmlComponent`, `ViewContext`, `HostServices`, `QQmlEngine`.
     runOnGuiThreadSync([&]() {
-        if (ctx->viewContext) {
+        if (ctx->ownedByFormBSink && formBSink != nullptr) {
+            formBSink->onBeginShutdown(key);
+        } else if (ctx->viewContext) {
             ctx->viewContext->beginShutdown();
         }
     });
@@ -589,6 +711,13 @@ void qmlAdapterDestroyImpl(logos_module_context_t* context, const char* /*module
     }
 
     runOnGuiThreadSync([&]() {
+        if (ctx->ownedByFormBSink) {
+            if (formBSink != nullptr) {
+                formBSink->onViewDestroy(key);
+            }
+            ctx->mounted = false;
+            return;
+        }
         if (ctx->engine) {
             ctx->engine->setInterrupted(true);
         }
@@ -610,12 +739,6 @@ void qmlAdapterDestroyImpl(logos_module_context_t* context, const char* /*module
         ctx->hostServices.reset();
         ctx->engine.reset();
     });
-
-    {
-        auto& st = globalState();
-        std::lock_guard<std::mutex> lock(st.mu);
-        st.activeModules.erase(modName);
-    }
 }
 
 }  // namespace lcn::qt_host

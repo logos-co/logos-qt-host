@@ -15,6 +15,9 @@
   guardPkg,
   viewKitQmlPkg,
   lcnMemberPkg,
+  liblogosRuntimePkg,
+  lcnGenPkg,
+  logosModuleHostPkg,
 }:
 let
   inherit (hostPkgs) lib;
@@ -135,26 +138,21 @@ let
       nativeBuildInputs = [
         hostPkgs.cmake
         hostPkgs.ninja
-        hostPkgs.pkg-config
-        hostPkgs.wayland-scanner
-      ];
+      ] ++ linuxWaylandNative;
       buildInputs = [
         guardPkg
         viewKitQmlPkg
         qt6.qtbase
         qt6.qtdeclarative
+      ] ++ lib.optionals isLinux [
         qt6.qtwayland
-        hostPkgs.wayland
-        hostPkgs.wayland-protocols
-        hostPkgs.libxkbcommon
-      ];
+      ] ++ linuxWaylandHostInputs;
       cmakeFlags = [
         "-DLCN_QT_VERSION=${qt6.qtbase.version}"
         "-DLCN_GUARD_DIR=${guardPkg}"
         "-DLCN_VIEW_KIT_QML_DIR=${viewKitQmlPkg}"
-        "-DLCN_WAYLAND_PROTOCOLS_DIR=${hostPkgs.wayland-protocols}/share/wayland-protocols"
         "-DLCN_BUILD_TESTS=${if tests then "ON" else "OFF"}"
-      ];
+      ] ++ linuxWaylandFlags;
       env = lib.optionalAttrs sanitize {
         NIX_CFLAGS_COMPILE = "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer";
         NIX_CFLAGS_LINK = "-fsanitize=address,undefined";
@@ -170,7 +168,9 @@ let
         chmod 700 "$XDG_RUNTIME_DIR"
         export QML2_IMPORT_PATH=${qtQmlDir}
         export QML_IMPORT_PATH=$QML2_IMPORT_PATH
-        export QT_PLUGIN_PATH=${qtPluginsDir}
+        ${lib.optionalString isLinux ''
+          export QT_PLUGIN_PATH=${qtPluginsDir}
+        ''}
         ${lib.optionalString sanitize ''
           export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
         ''}
@@ -179,8 +179,9 @@ let
       '';
     };
 
-  qtEmbed = if isLinux then buildEmbedWith { tests = false; } "lcn-qt-embed" else null;
-  qtEmbedTests = if isLinux then buildEmbedWith { tests = true; } "lcn-qt-embed-tests" else null;
+  # [G1226, Q4-C5] LcnQt::embed builds cross-platform on BOTH Linux (Form A + Form B) and macOS (Form B).
+  qtEmbed = buildEmbedWith { tests = false; } "lcn-qt-embed";
+  qtEmbedTests = buildEmbedWith { tests = true; } "lcn-qt-embed-tests";
 
   # [Q2-C1, Q2-C5, Q3, NC6] Verify:
   #   1. `bin/lcn-qt-view-host` has ZERO Qt Widgets library dependencies or undefined symbols
@@ -200,6 +201,7 @@ let
 
         widgetsLib='Qt6?Widgets|QtWidgets|Qt6?QuickWidgets|QtQuickWidgets'
         widgetsSym='QWidget|QApplication|QDialog|QQuickWidget'
+        formBSym='lcn_form_b_host_v1|FormBSurfaceRegistry'
         anyQtLib='Qt6?Core|Qt6?Gui|Qt6?Qml|Qt6?Quick|Qt6?Widgets'
         forbiddenWlLib='Qt6?WaylandCompositor|QtWaylandCompositor|libqwayland'
 
@@ -208,11 +210,15 @@ let
             ''
               otool -L "$sharedHost" | grep -E "$widgetsLib" > /dev/null
               nm -u "$sharedHost" | grep -E "$widgetsSym" > /dev/null
+              nm -g "$sharedHost" | grep -E 'T _*lcn_form_b_host_v1' > /dev/null
               if otool -L "$viewHost" | grep -E "$widgetsLib"; then
                 echo "FAIL: lcn-qt-view-host dynamically links Qt Widgets" >&2; exit 1
               fi
               if nm -u "$viewHost" | grep -E "$widgetsSym"; then
                 echo "FAIL: lcn-qt-view-host needs a Qt Widgets symbol" >&2; exit 1
+              fi
+              if nm "$viewHost" | grep -E "$formBSym"; then
+                echo "FAIL: lcn-qt-view-host references or exports Form B symbols" >&2; exit 1
               fi
               if otool -L "$shim" | grep -E "$anyQtLib"; then
                 echo "FAIL: liblcn_qml_adapter links Qt (violates Q2-C1 single-image rule)" >&2; exit 1
@@ -223,11 +229,15 @@ let
             ''
               readelf -d "$sharedHost" | grep -E "$widgetsLib" > /dev/null
               nm -u "$sharedHost" | grep -E "$widgetsSym" > /dev/null
+              nm -D "$sharedHost" | grep -E 'T _*lcn_form_b_host_v1' > /dev/null
               if readelf -d "$viewHost" | grep -E "$widgetsLib"; then
                 echo "FAIL: lcn-qt-view-host dynamically links Qt Widgets" >&2; exit 1
               fi
               if nm -u "$viewHost" | grep -E "$widgetsSym"; then
                 echo "FAIL: lcn-qt-view-host needs a Qt Widgets symbol" >&2; exit 1
+              fi
+              if nm "$viewHost" | grep -E "$formBSym"; then
+                echo "FAIL: lcn-qt-view-host references or exports Form B symbols" >&2; exit 1
               fi
               if readelf -d "$viewHost" | grep -E "$forbiddenWlLib"; then
                 echo "FAIL: lcn-qt-view-host links QtWaylandCompositor or libqwayland" >&2; exit 1
@@ -238,35 +248,97 @@ let
               readelf -d "$shim" | grep -E 'SONAME.*\[liblcn_qml_adapter\.so\]' > /dev/null
             ''
         }
-        echo "qt-host-no-widgets: lcn-qt-view-host is Widgets/QtWayland-free, liblcn_qml_adapter is Qt-free, lcn-qt-host positive control matched" | tee $out
+        echo "qt-host-no-widgets: lcn-qt-view-host is Widgets/FormB/QtWayland-free, liblcn_qml_adapter is Qt-free, lcn-qt-host positive control matched" | tee $out
       '';
 
-  # [Q3-C4] Verify `LcnQt::embed` links ONLY header-only `LcnQt::guard_headers` and defines or
-  # imports ZERO static `LcnQt::guard` / `LcnQt::guard_widgets` symbols or CMake target references!
+  # [Q3-C4, G1226] Verify `LcnQt::embed` links ONLY header-only `LcnQt::guard_headers` and defines
+  # or imports ZERO static `LcnQt::guard` / `LcnQt::guard_widgets` symbols or CMake target
+  # references on BOTH Linux and macOS!
   qtEmbedSingleImageCheck =
-    if isLinux then
-      hostPkgs.runCommandCC "lcn-qt-embed-single-image"
-        {
-          nativeBuildInputs = [ hostPkgs.binutils ];
-        }
-        ''
-          set -euo pipefail
-          archive=${qtEmbed}/lib/liblcn_qt_embed.a
-          targets=${qtEmbed}/lib/cmake/LcnQtEmbed/LcnQtEmbedTargets.cmake
+    hostPkgs.runCommandCC "lcn-qt-embed-single-image"
+      {
+        nativeBuildInputs = lib.optional isLinux hostPkgs.binutils;
+      }
+      ''
+        set -euo pipefail
+        archive=${qtEmbed}/lib/liblcn_qt_embed.a
+        targets=${qtEmbed}/lib/cmake/LcnQtEmbed/LcnQtEmbedTargets.cmake
 
-          if nm "$archive" | grep -E 'trustDialog|installWindowGuard|installSandbox|setEmbedderNames|refuseDrops'; then
-            echo "FAIL: liblcn_qt_embed.a references static LcnQt::guard/guard_widgets symbols (violates Q3-C4)" >&2
-            exit 1
-          fi
-          if grep -E 'LcnQt::guard([^_]|$|_widgets)' "$targets"; then
-            echo "FAIL: LcnQtEmbedTargets.cmake links static LcnQt::guard or LcnQt::guard_widgets (violates Q3-C4)" >&2
-            exit 1
-          fi
-          grep -q 'LcnQt::guard_headers' "$targets"
-          echo "qt-embed-single-image: LcnQt::embed links LcnQt::guard_headers only (zero static guard/guard_widgets)" | tee $out
-        ''
-    else
-      null;
+        if nm "$archive" | grep -E 'trustDialog|installWindowGuard|installSandbox|setEmbedderNames|refuseDrops'; then
+          echo "FAIL: liblcn_qt_embed.a references static LcnQt::guard/guard_widgets symbols (violates Q3-C4)" >&2
+          exit 1
+        fi
+        if grep -E 'LcnQt::guard([^_]|$|_widgets)' "$targets"; then
+          echo "FAIL: LcnQtEmbedTargets.cmake links static LcnQt::guard or LcnQt::guard_widgets (violates Q3-C4)" >&2
+          exit 1
+        fi
+        grep -q 'LcnQt::guard_headers' "$targets"
+        echo "qt-embed-single-image: LcnQt::embed links LcnQt::guard_headers only (zero static guard/guard_widgets)" | tee $out
+      '';
+  # Live `logos-core-nim` C3 Runtime multi-member E2E check (`bin/lcn-qt-host --group` +
+  # real format-1 stubs + trusted-native `mock_embedder` linked against installed `LcnQt::embed`
+  # + `evil_unlisted` NC-Q4-1 + view upgrade + short stop deadline & shared fate) [G1220-G1227].
+  qtHostSharedCoreE2E = hostPkgs.stdenv.mkDerivation {
+    pname = "lcn-qt-host-shared-core-e2e";
+    inherit version src;
+    sourceRoot = "${src.name}/host/tests/core_e2e";
+    nativeBuildInputs = [
+      hostPkgs.cmake
+      hostPkgs.ninja
+      lcnGenPkg
+    ] ++ linuxWaylandNative;
+    buildInputs = [
+      qtEmbed
+      guardPkg
+      stubcheckPkg
+      liblogosRuntimePkg
+      qt6.qtbase
+      qt6.qtdeclarative
+    ] ++ lib.optionals isLinux [
+      qt6.qtwayland
+    ] ++ linuxWaylandHostInputs;
+    dontWrapQtApps = true;
+    preConfigure = ''
+      mkdir -p "$TMPDIR/gen-inc"
+      lcn-gen logos-runtime > "$TMPDIR/gen-inc/logos_runtime.h"
+      cmakeFlagsArray+=(
+        "-DLCN_RUNTIME_HDR_DIR=$TMPDIR/gen-inc"
+      )
+    '';
+    cmakeFlags = [
+      "-DLCN_QT_VERSION=${qt6.qtbase.version}"
+      "-DLCN_TYPES_DIR=${typesDir}"
+      "-DLCN_BLAKE3_DIR=${commonSrc}/logos_sdk_common/crypto/blake3"
+      "-DLCN_RUNTIME_LIB=${liblogosRuntimePkg}/lib/liblogos_runtime.${ext}"
+      "-DLCN_EMBED_DIR=${qtEmbed}"
+      "-DLCN_GUARD_DIR=${guardPkg}"
+      "-DLCN_STUBCHECK_DIR=${stubcheckPkg}"
+    ];
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      export QT_QPA_PLATFORM=offscreen
+      export HOME=$TMPDIR
+      export QML2_IMPORT_PATH=${qtQmlDir}
+      export QML_IMPORT_PATH=$QML2_IMPORT_PATH
+      ${lib.optionalString isLinux ''
+        export QT_PLUGIN_PATH=${qtPluginsDir}
+      ''}
+      ./tst_qt_host_shared_core_e2e \
+        "${qtHost}/bin/lcn-qt-host" \
+        "${qtHost}/libexec/lcn-qt-host/liblcn_qml_adapter.${ext}" \
+        "${logosModuleHostPkg}/bin/logos-module-host" \
+        "$PWD/libmock_embedder.${ext}" \
+        "$PWD/libevil_unlisted.${ext}" \
+        "${src}/schema/qt_view_config.cddl" | tee "$TMPDIR/e2e.log"
+      runHook postCheck
+    '';
+    installPhase = ''
+      mkdir -p $out/libexec/lcn-qt-host-core-e2e
+      cp "$TMPDIR/e2e.log" $out/result
+      cp tst_qt_host_shared_core_e2e libmock_embedder.${ext} libevil_unlisted.${ext} $out/libexec/lcn-qt-host-core-e2e/
+    '';
+  };
 in
 {
   inherit
@@ -276,6 +348,7 @@ in
     qtEmbed
     qtEmbedTests
     qtEmbedSingleImageCheck
+    qtHostSharedCoreE2E
     ;
 
   qtHostSanitized =

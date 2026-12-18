@@ -1,10 +1,21 @@
 #include "QtHostApp.hpp"
 
 #include "HostPaths.hpp"
+#include "MemberIdentity.hpp"
 #include "QmlAdapter.hpp"
-#if defined(__linux__) && !LCN_QT_HOST_WITH_WIDGETS
+#if LCN_QT_HOST_WITH_WIDGETS
+#include "EmbedderPolicy.hpp"
+#include "FormBSurfaceRegistry.hpp"
+#include <lcn/form_b_host.h>
+#include <lcn/qt/TrustedDialog.h>
+#include <QApplication>
+#include <QDialog>
+#else
+#include <QGuiApplication>
+#if defined(__linux__)
 #include "FormAViewHost.hpp"
 #include "view/FormAHostServices.hpp"
+#endif
 #endif
 
 #include <lcn/member.h>
@@ -20,14 +31,6 @@
 #include <lcn/qt/ViewShortcuts.h>
 #include <lcn/qt/ViewWindows.h>
 
-#if LCN_QT_HOST_WITH_WIDGETS
-#include <lcn/qt/TrustedDialog.h>
-#include <QApplication>
-#include <QDialog>
-#else
-#include <QGuiApplication>
-#endif
-
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QMetaObject>
@@ -41,15 +44,18 @@
 
 #include <atomic>
 #include <climits>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -58,14 +64,31 @@
 
 namespace {
 
-#if LCN_MEMBER_API_VERSION < 2
-#error "logos-qt-host Q2 requires LCN_MEMBER_API_VERSION >= 2 (logos-core-nim C2)"
+#if LCN_MEMBER_API_VERSION < 3
+#error "logos-qt-host Q4 requires LCN_MEMBER_API_VERSION >= 3 (logos-core-nim C3)"
 #endif
+
+struct HostState;
+
+struct MemberSlot {
+    HostState* host = nullptr;
+    std::uint64_t memberSeq = 0;  // 0 in solo mode; >= 1 from C3 group_add_member
+    std::string module;           // Runtime-authenticated module name
+    std::string instanceId;       // Runtime-authenticated instance ID
+    std::atomic<int> loadKind{-1};  // -1 = unchecked, LCN_SC_STUB, LCN_SC_TRUSTED_NATIVE
+    std::atomic<bool> alive{true};
+    bool inGroupMode = false;
+};
 
 struct HostState {
     lcn_tn_list* trustedList = nullptr;
     void* adapterHandle = nullptr;
     std::atomic<bool> appAlive{false};
+
+    // Leaf mutex protecting ONLY `membersBySeq` — NEVER held across Qt GUI dispatches,
+    // `lcn_sc_check`, `dlopen`, or blocking I/O [G1220, G1225].
+    std::mutex membersMu;
+    std::unordered_map<std::uint64_t, std::shared_ptr<MemberSlot>> membersBySeq;
 
     std::mutex channelMu;
     lcn_host_channel_fn channelFn = nullptr;
@@ -75,8 +98,45 @@ struct HostState {
     lcn_trusted_dialog_observer_fn dialogObserverFn = nullptr;
     void* dialogObserverUser = nullptr;
     int openTrustedDialogs = 0;
+    lcn::qt_host::FormBSurfaceRegistry* surfaceRegistry = nullptr;
 #endif
 };
+
+thread_local MemberSlot* g_tlsCurrentMemberSlot = nullptr;
+
+class ScopedMemberSlot final {
+public:
+    explicit ScopedMemberSlot(MemberSlot* slot) : prev_(g_tlsCurrentMemberSlot) { g_tlsCurrentMemberSlot = slot; }
+    ~ScopedMemberSlot() { g_tlsCurrentMemberSlot = prev_; }
+
+    ScopedMemberSlot(const ScopedMemberSlot&) = delete;
+    ScopedMemberSlot& operator=(const ScopedMemberSlot&) = delete;
+
+private:
+    MemberSlot* prev_ = nullptr;
+};
+
+MemberSlot* resolveCurrentMemberSlot()
+{
+    // [C3-C6, G1220] Prefer the authoritative Runtime/kit-provided member host_data first.
+    if (void* raw = lcn_current_member_host_data(); raw != nullptr) {
+        return static_cast<MemberSlot*>(raw);
+    }
+    return g_tlsCurrentMemberSlot;
+}
+
+bool qtHostResolveCurrentMember(lcn::qt_host::CurrentMemberInfo& out)
+{
+    MemberSlot* slot = resolveCurrentMemberSlot();
+    if (slot == nullptr) return false;
+    out.memberSeq = slot->memberSeq;
+    out.module = slot->module;
+    out.instanceId = slot->instanceId;
+    out.loadKind = slot->loadKind.load(std::memory_order_acquire);
+    out.opaqueSlot = slot;
+    out.inGroupMode = slot->inGroupMode;
+    return true;
+}
 
 #if LCN_QT_HOST_WITH_WIDGETS
 class TrustedDialogTracker final : public QObject {
@@ -146,45 +206,83 @@ std::string executableRealPath()
     return std::string(realBuf);
 }
 
-// Before-load hook: delegates to liblcn_stubcheck (TRUSTED-NATIVE.md §3, G1152).
-int beforeLoadHook(void* hostData, const char* module, const char* hashSuite, const uint8_t* digest, size_t digestLen,
-    const char* /*path*/, char* reason, size_t reasonCap)
+void writeReason(char* reason, size_t reasonCap, const char* msg)
 {
-    auto* st = static_cast<HostState*>(hostData);
+    if (reason == nullptr || reasonCap == 0) return;
+    std::snprintf(reason, reasonCap, "%s", msg != nullptr ? msg : "");
+}
+
+// Per-member `before_load` hook: receives `MemberSlot*` in BOTH solo and `--group` mode
+// [TRUSTED-NATIVE.md §3, G1152, G1221, Q4-C1].
+int memberBeforeLoadHook(void* hostData, const char* module, const char* hashSuite, const uint8_t* digest,
+    size_t digestLen, const char* /*path*/, char* reason, size_t reasonCap)
+{
+    auto* slot = static_cast<MemberSlot*>(hostData);
+    if (slot == nullptr || slot->host == nullptr) {
+        writeReason(reason, reasonCap, "missing host member slot");
+        return -1;
+    }
+    if (slot->inGroupMode) {
+        if (module == nullptr || slot->module != module) {
+            slot->loadKind.store(-1, std::memory_order_release);
+            writeReason(reason, reasonCap, "authenticated group member module mismatch");
+            return -1;
+        }
+    }
     lcn_sc_kind kind = LCN_SC_STUB;
-    return lcn_sc_check(st ? st->trustedList : nullptr, module, hashSuite, digest, digestLen, &kind, reason, reasonCap);
+    const int rc
+        = lcn_sc_check(slot->host->trustedList, module, hashSuite, digest, digestLen, &kind, reason, reasonCap);
+    if (rc != 0) {
+        slot->loadKind.store(-1, std::memory_order_release);
+        return rc;
+    }
+    if (!slot->inGroupMode && slot->module.empty() && module != nullptr) {
+        slot->module = module;
+    }
+    slot->loadKind.store(static_cast<int>(kind), std::memory_order_release);
+    return 0;
 }
 
 // Compile-time signature check against liblcn_member's hook typedef (TRUSTED-NATIVE.md §3).
-[[maybe_unused]] const lcn_member_before_load_fn kBeforeLoadSigCheck = &beforeLoadHook;
+[[maybe_unused]] const lcn_member_before_load_fn kBeforeLoadSigCheck = &memberBeforeLoadHook;
 
-void runOnMainHook(void* hostData, void (*fn)(void*), void* arg)
+// Per-member `run_on_main` hook: receives `MemberSlot*` in BOTH solo and `--group` mode [Q4-C1].
+void memberRunOnMainHook(void* hostData, void (*fn)(void*), void* arg)
 {
     if (fn == nullptr) return;
+    auto* slot = static_cast<MemberSlot*>(hostData);
     QCoreApplication* app = QCoreApplication::instance();
     if (app == nullptr) {
+        ScopedMemberSlot guard(slot);
         fn(arg);
         return;
     }
     if (QThread::currentThread() == app->thread()) {
+        ScopedMemberSlot guard(slot);
         fn(arg);
         return;
     }
     // [Q2-R2] Refuse cross-thread BlockingQueuedConnection once GUI drain has completed so
-    // `liblcn_member`'s `onMain` check (`if not c.ran: carrierLost(...)`) terminates cleanly
-    // instead of blocking forever on a stopped Qt event queue.
-    const auto* st = static_cast<const HostState*>(hostData);
-    if (st != nullptr && !st->appAlive.load(std::memory_order_acquire)) {
+    // `liblcn_member`'s `onMain` check terminates cleanly instead of blocking forever.
+    if (slot != nullptr && slot->host != nullptr && !slot->host->appAlive.load(std::memory_order_acquire)) {
         return;
     }
-    QMetaObject::invokeMethod(app, [fn, arg]() { fn(arg); }, Qt::BlockingQueuedConnection);
+    QMetaObject::invokeMethod(
+        app,
+        [slot, fn, arg]() {
+            ScopedMemberSlot guard(slot);
+            fn(arg);
+        },
+        Qt::BlockingQueuedConnection);
 }
 
-[[maybe_unused]] const lcn_member_run_on_main_fn kRunOnMainSigCheck = &runOnMainHook;
+[[maybe_unused]] const lcn_member_run_on_main_fn kRunOnMainSigCheck = &memberRunOnMainHook;
 
-void onChannelHook(void* hostData, const char* channel, const char* peerModule, const char* peerInstance, int fd)
+// Per-member `on_channel` hook: receives `MemberSlot*` in BOTH solo and `--group` mode [Q4-C1].
+void memberOnChannelHook(void* hostData, const char* channel, const char* peerModule, const char* peerInstance, int fd)
 {
-    auto* st = static_cast<HostState*>(hostData);
+    auto* slot = static_cast<MemberSlot*>(hostData);
+    HostState* st = slot != nullptr ? slot->host : nullptr;
     lcn_host_channel_fn fn = nullptr;
     void* user = nullptr;
     if (st != nullptr) {
@@ -201,7 +299,112 @@ void onChannelHook(void* hostData, const char* channel, const char* peerModule, 
     }
 }
 
-[[maybe_unused]] const lcn_member_channel_fn kOnChannelSigCheck = &onChannelHook;
+[[maybe_unused]] const lcn_member_channel_fn kOnChannelSigCheck = &memberOnChannelHook;
+
+// [Q4-C1] Separate `lcn_trusted_qt_host_v1_t::run_on_main` taking `HostState*` — NEVER shares
+// `&memberRunOnMainHook` (`MemberSlot*`) and NEVER pushes `HostState*` onto `ScopedMemberSlot`!
+void tableRunOnMain(void* hostCtx, void (*fn)(void*), void* arg)
+{
+    if (fn == nullptr) return;
+    QCoreApplication* app = QCoreApplication::instance();
+    if (app == nullptr) {
+        fn(arg);
+        return;
+    }
+    if (QThread::currentThread() == app->thread()) {
+        fn(arg);
+        return;
+    }
+    const auto* st = static_cast<const HostState*>(hostCtx);
+    if (st != nullptr && !st->appAlive.load(std::memory_order_acquire)) {
+        return;
+    }
+    QMetaObject::invokeMethod(app, [fn, arg]() { fn(arg); }, Qt::BlockingQueuedConnection);
+}
+
+// `lcn_group_hooks_t::on_member_add`: runs on `lcn_group_run`'s control-socket thread [G1220].
+int onMemberAddHook(void* groupData, uint64_t memberSeq, const char* module, const char* instance,
+    lcn_member_hooks_t* outHooks, char* reason, size_t reasonCap)
+{
+    auto* host = static_cast<HostState*>(groupData);
+    if (host == nullptr || outHooks == nullptr) {
+        writeReason(reason, reasonCap, "invalid group host context");
+        return -1;
+    }
+    if (memberSeq == 0u || module == nullptr || module[0] == '\0' || instance == nullptr || instance[0] == '\0') {
+        writeReason(reason, reasonCap, "missing group member identity");
+        return -1;
+    }
+
+    auto slot = std::make_shared<MemberSlot>();
+    slot->host = host;
+    slot->memberSeq = memberSeq;
+    slot->module = module;
+    slot->instanceId = instance;
+    slot->inGroupMode = true;
+
+    MemberSlot* rawSlot = slot.get();
+    {
+        std::lock_guard<std::mutex> lock(host->membersMu);
+        if (host->membersBySeq.find(memberSeq) != host->membersBySeq.end()) {
+            writeReason(reason, reasonCap, "duplicate group member_seq");
+            return -1;
+        }
+        host->membersBySeq.emplace(memberSeq, std::move(slot));
+    }
+
+    outHooks->flags = LCN_MEMBER_RETURN | LCN_MEMBER_SHARED;
+    outHooks->host_data = rawSlot;
+    outHooks->before_load = &memberBeforeLoadHook;
+    outHooks->run_on_main = &memberRunOnMainHook;
+    outHooks->on_channel = &memberOnChannelHook;
+    return 0;
+}
+
+[[maybe_unused]] const lcn_group_member_add_fn kOnMemberAddSigCheck = &onMemberAddHook;
+
+// `lcn_group_hooks_t::on_member_remove`: runs after a member's `lcn_member_run` thread exits
+// (including on init failure or per-member carrier loss) [G1220, G1225, Q4-C3].
+void onMemberRemoveHook(void* groupData, uint64_t memberSeq, void* /*memberHostData*/, int /*exitStatus*/)
+{
+    auto* host = static_cast<HostState*>(groupData);
+    if (host == nullptr) return;
+
+    std::shared_ptr<MemberSlot> slot;
+    {
+        std::lock_guard<std::mutex> lock(host->membersMu);
+        const auto it = host->membersBySeq.find(memberSeq);
+        if (it != host->membersBySeq.end()) {
+            slot = std::move(it->second);
+            host->membersBySeq.erase(it);
+        }
+    }
+    if (!slot) return;
+    slot->alive.store(false, std::memory_order_release);
+
+    if (host->appAlive.load(std::memory_order_acquire)) {
+        if (QCoreApplication* app = QCoreApplication::instance(); app != nullptr) {
+            // Capture `slot` by `std::shared_ptr<MemberSlot>` so its memory remains valid until
+            // this GUI-thread cleanup finishes (zero UAF on racing join/leave!) [G1225, Q4-C3].
+            QMetaObject::invokeMethod(
+                app,
+                [host, slot = std::move(slot), memberSeq]() {
+                    lcn::qt_host::qmlAdapterOnMemberRemoved(memberSeq);
+#if LCN_QT_HOST_WITH_WIDGETS
+                    if (host->surfaceRegistry != nullptr) {
+                        host->surfaceRegistry->onEmbedderEnded(slot.get());
+                        host->surfaceRegistry->withdrawViewsByMember(slot.get());
+                    }
+#else
+                    (void)host;
+#endif
+                },
+                Qt::QueuedConnection);
+        }
+    }
+}
+
+[[maybe_unused]] const lcn_group_member_remove_fn kOnMemberRemoveSigCheck = &onMemberRemoveHook;
 
 int tableRegisterChannelHandler(void* hostCtx, lcn_host_channel_fn fn, void* user)
 {
@@ -286,7 +489,7 @@ void drainGuiEventsUntilDone(const std::atomic<bool>& done)
 
 int runHostMain(int argc, char** argv)
 {
-  // 1. Parse host CLI args strictly before constructing Qt or calling lcn_host_start [Q2-C3].
+  // 1. Parse host CLI args strictly before constructing Qt or calling lcn_host_start [Q2-C3, G1220].
   //    Never forward `-platformpluginpath` or `-plugin` to Qt! Only forward `argv[0]` plus any
   //    `-qmljsdebugger=...` (so Qt's QT_NO_QML_DEBUGGER refusal is directly observable).
     std::string embedderName =
@@ -306,6 +509,8 @@ int runHostMain(int argc, char** argv)
         qtArgv.push_back(kFallbackProg);
     }
 
+    bool sawGroup = false;
+    bool sawSandbox = false;
     for (int i = 1; i < argc && argv != nullptr; ++i) {
         if (argv[i] == nullptr) continue;
         const std::string_view arg(argv[i]);
@@ -313,13 +518,33 @@ int runHostMain(int argc, char** argv)
             qtArgv.push_back(argv[i]);
             continue;
         }
-        if (arg == "--sandbox" || arg == "--allow-core-dumps" || startsWith(arg, "--parent=")) {
+        if (arg == "--group") {
+#if !LCN_QT_HOST_WITH_WIDGETS
+            std::fprintf(stderr, "%s: --group is not supported by lcn-qt-view-host\n", memberArgv[0]);
+            return 2;
+#else
+            sawGroup = true;
+            memberArgv.push_back(argv[i]);
+            continue;
+#endif
+        }
+        if (arg == "--sandbox") {
+            sawSandbox = true;
+            memberArgv.push_back(argv[i]);
+            continue;
+        }
+        if (arg == "--allow-core-dumps" || startsWith(arg, "--parent=")) {
             memberArgv.push_back(argv[i]);
             continue;
         }
         std::fprintf(stderr, "%s: unknown argument: %s\n", memberArgv[0], argv[i]);
         return 2;
     }
+    if (sawGroup && sawSandbox) {
+        std::fprintf(stderr, "%s: --group cannot be combined with --sandbox\n", memberArgv[0]);
+        return 2;
+    }
+
     const int memberArgc = static_cast<int>(memberArgv.size());
     memberArgv.push_back(nullptr);
 
@@ -334,7 +559,18 @@ int runHostMain(int argc, char** argv)
     fds.size = sizeof(fds);
     lcn_host_start(memberArgc, memberArgv.data(), &fds);
 
-  // 3. Load trusted-native.list beside our executable BEFORE sandbox lockdown [G1153].
+#if !LCN_QT_HOST_WITH_WIDGETS
+    if (fds.group != 0) {
+        std::fprintf(stderr, "%s: --group is not supported by lcn-qt-view-host\n", memberArgv[0]);
+        return 2;
+    }
+#endif
+    if (fds.group != 0 && fds.sandbox != 0) {
+        std::fprintf(stderr, "%s: --group cannot be combined with --sandbox\n", memberArgv[0]);
+        return 2;
+    }
+
+  // 3. Load publisher-owned trust files beside our executable BEFORE sandbox lockdown [G1153, G1222].
   //    Defense-in-depth [B1 §0.3 #3]: `lcn-qt-view-host` ONLY ever runs format-1 view stubs,
   //    never trusted-native modules, so it always passes `trustedList = nullptr` and ignores any
   //    sibling `trusted-native.list` even when both hosts sit in `<prefix>/bin/`.
@@ -344,6 +580,13 @@ int runHostMain(int argc, char** argv)
 #if LCN_QT_HOST_WITH_WIDGETS
     if (lcn_tn_load_beside_program(&hostState.trustedList, errBuf, sizeof(errBuf)) != 0) {
         std::fprintf(stderr, "%s: trusted-native list error: %s\n", memberArgv[0], errBuf);
+        return 70;
+    }
+    EmbedderPolicy embedderPolicy{};
+    std::string policyErr;
+    if (!EmbedderPolicy::loadBesideProgram(embedderPolicy, policyErr)) {
+        std::fprintf(stderr, "%s: embedder-module error: %s\n", memberArgv[0], policyErr.c_str());
+        lcn_tn_free(hostState.trustedList);
         return 70;
     }
 #else
@@ -401,57 +644,74 @@ int runHostMain(int argc, char** argv)
         unbindFn = reinterpret_cast<UnbindFn>(symUnbind);
     }
 
+    setCurrentMemberResolver(&qtHostResolveCurrentMember);
+
     AdapterHostConfig adapterCfg{};
     adapterCfg.appLibDir = hostPaths.appLibDir;
     const lcn_qml_adapter_host_vtable_t* vtable = initQmlAdapterHost(adapterCfg);
     if (bindFn(vtable) != 0) {
         std::fprintf(stderr, "%s: failed to bind QML adapter host vtable\n", memberArgv[0]);
+        setCurrentMemberResolver(nullptr);
         lcn_tn_free(hostState.trustedList);
         return 70;
     }
 
-  // 5. Create member handle and (if --sandbox) apply OS confinement WHILE SINGLE-THREADED before
-  //    constructing Qt [Q2-C4, B1-C4, HOST-PROGRAM.md §9].
-    lcn_member_hooks_t hooks{};
-    hooks.size = sizeof(hooks);
-    hooks.flags = LCN_MEMBER_RETURN;
-    hooks.host_data = &hostState;
-    hooks.before_load = &beforeLoadHook;
-    hooks.run_on_main = &runOnMainHook;
-    hooks.on_channel = &onChannelHook;
+  // 5. Solo vs Group setup before constructing Qt [Q2-C4, B1-C4, HOST-PROGRAM.md §9, §10, G1220].
+    std::shared_ptr<MemberSlot> soloSlot;
+    lcn_member_t* soloMember = nullptr;
+    lcn_member_hooks_t baseHooks{};
+    baseHooks.size = sizeof(baseHooks);
+    baseHooks.before_load = &memberBeforeLoadHook;
+    baseHooks.run_on_main = &memberRunOnMainHook;
+    baseHooks.on_channel = &memberOnChannelHook;
 
-    lcn_member_t* member = lcn_member_new(&fds, &hooks, errBuf, sizeof(errBuf));
-    if (member == nullptr) {
-        std::fprintf(stderr, "%s: lcn_member_new failed: %s\n", memberArgv[0], errBuf);
-        unbindFn();
-        lcn_tn_free(hostState.trustedList);
-        return 70;
-    }
+    if (fds.group == 0) {
+        soloSlot = std::make_shared<MemberSlot>();
+        soloSlot->host = &hostState;
+        soloSlot->memberSeq = 0;
+        soloSlot->inGroupMode = false;
 
-    if (fds.sandbox != 0) {
-        const std::vector<std::string> roStrings = buildSandboxExtraReadOnly(hostPaths);
-        std::vector<const char*> roPtrs;
-        roPtrs.reserve(roStrings.size());
-        for (const std::string& s : roStrings) roPtrs.push_back(s.c_str());
+        baseHooks.flags = LCN_MEMBER_RETURN;
+        baseHooks.host_data = soloSlot.get();
 
-        lcn_sandbox_extra_t extra{};
-        extra.size = sizeof(extra);
-        extra.read_only = roPtrs.empty() ? nullptr : roPtrs.data();
-        extra.read_only_len = roPtrs.size();
-        extra.keep_fds = nullptr;
-        extra.keep_fds_len = 0;
-
-        if (lcn_member_sandbox(member, &extra, errBuf, sizeof(errBuf)) != 0) {
-            std::fprintf(stderr, "%s: lcn_member_sandbox failed: %s\n", memberArgv[0], errBuf);
-            lcn_member_free(member);
+        soloMember = lcn_member_new(&fds, &baseHooks, errBuf, sizeof(errBuf));
+        if (soloMember == nullptr) {
+            std::fprintf(stderr, "%s: lcn_member_new failed: %s\n", memberArgv[0], errBuf);
             unbindFn();
+            setCurrentMemberResolver(nullptr);
             lcn_tn_free(hostState.trustedList);
             return 70;
         }
+
+        if (fds.sandbox != 0) {
+            const std::vector<std::string> roStrings = buildSandboxExtraReadOnly(hostPaths);
+            std::vector<const char*> roPtrs;
+            roPtrs.reserve(roStrings.size());
+            for (const std::string& s : roStrings) roPtrs.push_back(s.c_str());
+
+            lcn_sandbox_extra_t extra{};
+            extra.size = sizeof(extra);
+            extra.read_only = roPtrs.empty() ? nullptr : roPtrs.data();
+            extra.read_only_len = roPtrs.size();
+            extra.keep_fds = nullptr;
+            extra.keep_fds_len = 0;
+
+            if (lcn_member_sandbox(soloMember, &extra, errBuf, sizeof(errBuf)) != 0) {
+                std::fprintf(stderr, "%s: lcn_member_sandbox failed: %s\n", memberArgv[0], errBuf);
+                lcn_member_free(soloMember);
+                unbindFn();
+                setCurrentMemberResolver(nullptr);
+                lcn_tn_free(hostState.trustedList);
+                return 70;
+            }
+        }
+    } else {
+        baseHooks.flags = LCN_MEMBER_RETURN | LCN_MEMBER_SHARED;
+        baseHooks.host_data = nullptr;  // Set per-member in `onMemberAddHook`
     }
 
   // 6. Initialize LcnQt::guard process settings in the exact order mandated by guard/README.md
-  //    and PRESENTATION-PROFILE.md §3.
+  //    and PRESENTATION-PROFILE.md §3 & §7.6.
     {
         lcn::qt::EmbedderNames names;
         names.displayName = QString::fromStdString(embedderName);
@@ -496,14 +756,38 @@ int runHostMain(int argc, char** argv)
     lcn::qt::view_kit::initResources();
     lcn::qt::sandbox::installViewLog();
     lcn::qt::installQmlOpenUrlRefusal();
-    lcn::qt::sandbox::installCombinedShortcutMatcher();
+    // [PRESENTATION-PROFILE.md §7.6 rule 4, G1225, Q4-C6] Fail closed if the combined shortcut
+    // context matcher cannot be installed before any QML loads!
+    if (!lcn::qt::sandbox::installCombinedShortcutMatcher()) {
+        std::fprintf(stderr, "%s: failed to install combined shortcut matcher\n", memberArgv[0]);
+        if (soloMember != nullptr) lcn_member_free(soloMember);
+        unbindFn();
+        setCurrentMemberResolver(nullptr);
+        lcn_tn_free(hostState.trustedList);
+        return 70;
+    }
+    setQmlAdapterShortcutMatcherReady(true);
     lcn::qt::sandbox::refuseViewWindows();
 
-  // Populate single-image trusted host table [Q2-C1, §4 Q3].
+  // Worker lifecycle atomics declared before `FormBSurfaceRegistry` so `on_quit_requested`
+  // gates `QEvent::Quit` interception on `!workerDone` [Q4-C3].
+    std::atomic<int> workerRc{0};
+    std::atomic<bool> workerDone{false};
+    std::atomic<bool> workerStarted{false};
+    std::thread worker;
+
+#if LCN_QT_HOST_WITH_WIDGETS
+    FormBSurfaceRegistry surfaceRegistry(hostState.trustedList, std::move(embedderPolicy), &workerDone);
+    hostState.surfaceRegistry = &surfaceRegistry;
+    (void)registerAdapterFormBSurfaceSink(&surfaceRegistry);
+    surfaceRegistry.publishGlobalTable();
+#endif
+
+  // Populate single-image trusted host table [Q2-C1, §4 Q3, Q4-C1].
     g_trustedTable.size = sizeof(lcn_trusted_qt_host_v1_t);
     g_trustedTable.version = LCN_TRUSTED_QT_HOST_VERSION;
     g_trustedTable.host_ctx = &hostState;
-    g_trustedTable.run_on_main = &runOnMainHook;
+    g_trustedTable.run_on_main = &tableRunOnMain;
     g_trustedTable.register_engine_setup = &tableRegisterEngineSetup;
     g_trustedTable.register_view_surface_hooks = &tableRegisterSurfaceHooks;
     g_trustedTable.allow_view_window = &tableAllowViewWindow;
@@ -541,20 +825,32 @@ int runHostMain(int argc, char** argv)
     (void)tableRegisterChannelHandler(&hostState, formAChannel, &formAHost);
 #endif
 
-  // 7. Start the `lcn_member_run` worker thread from `QTimer::singleShot(0, &app, ...)` so an
-  //    immediate member exit cannot race ahead of `app.exec()` [Q2-C3].
-    std::atomic<int> memberRc{0};
-    std::atomic<bool> memberDone{false};
-    std::atomic<bool> workerStarted{false};
-    std::thread worker;
-
+  // 7. Start the `lcn_member_run` / `lcn_group_run` worker thread from `QTimer::singleShot(0, &app, ...)`
+  //    so an immediate exit cannot race ahead of `app.exec()` [Q2-C3, Q4-C3].
     auto startWorker = [&]() {
         if (workerStarted.exchange(true, std::memory_order_acq_rel)) return;
         worker = std::thread([&]() {
-            const int rc = lcn_member_run(member);
-            memberRc.store(rc, std::memory_order_release);
-            memberDone.store(true, std::memory_order_release);
-            QMetaObject::invokeMethod(&app, &QCoreApplication::quit, Qt::QueuedConnection);
+            int rc = 0;
+            if (fds.group != 0) {
+                lcn_group_hooks_t groupHooks{};
+                groupHooks.size = sizeof(groupHooks);
+                groupHooks.group_data = &hostState;
+                groupHooks.on_member_add = &onMemberAddHook;
+                groupHooks.on_member_remove = &onMemberRemoveHook;
+                char groupErr[512] = "";
+                rc = lcn_group_run(&fds, &baseHooks, &groupHooks, groupErr, sizeof(groupErr));
+                if (rc < 0) {
+                    std::fprintf(stderr, "%s: lcn_group_run failed: %s\n", memberArgv[0], groupErr);
+                    rc = 70;
+                }
+            } else {
+                rc = lcn_member_run(soloMember);
+            }
+            workerRc.store(rc, std::memory_order_release);
+            // [Q4-C3] Set `workerDone` BEFORE posting `app.exit(0)` (never `&QCoreApplication::quit`,
+            // which would be swallowed by `on_quit_requested`!) so `app.exec()` always unwinds!
+            workerDone.store(true, std::memory_order_release);
+            QMetaObject::invokeMethod(&app, [&app]() { app.exit(0); }, Qt::QueuedConnection);
         });
     };
 
@@ -562,19 +858,32 @@ int runHostMain(int argc, char** argv)
 
     (void)app.exec();
 
-    // [Q2-R2] If `QCoreApplication::quit()` ran before `lcn_member_run` finished (or even before
-    // `singleShot(0)` fired), keep servicing the GUI event loop until `memberDone` becomes true so
-    // `lcn_member_run`'s `run_on_main` callbacks (`_MODULE_destroy`, etc.) never deadlock while
-    // the GUI thread waits in `worker.join()`.
+    // [Q2-R2] Keep servicing the GUI event loop until `workerDone` becomes true so `run_on_main`
+    // callbacks during last-member release never deadlock while waiting for `worker`.
     startWorker();
-    drainGuiEventsUntilDone(memberDone);
-
-    hostState.appAlive.store(false, std::memory_order_release);
-    setQmlAdapterHostAlive(false);
+    drainGuiEventsUntilDone(workerDone);
 
     if (worker.joinable()) {
         worker.join();
     }
+
+    // [Q4-R2] Close `appAlive` immediately after `worker.join()` (BEFORE final event pump & drain)
+    // so lingering background threads calling `tableRunOnMain` cannot enter BlockingQueuedConnection
+    // after the Qt event loop stops pumping permanently.
+    hostState.appAlive.store(false, std::memory_order_release);
+    setQmlAdapterHostAlive(false);
+
+    // [Q4-C3] Pump posted events (including any `on_member_remove` GUI cleanups queued right before
+    // `lcn_group_run` returned) BEFORE draining G1109 deferred deletions and shutting down Qt!
+    QCoreApplication::sendPostedEvents(nullptr, 0);
+    QCoreApplication::processEvents();
+
+#if LCN_QT_HOST_WITH_WIDGETS
+    surfaceRegistry.drainDeferredDeletions(250);
+    surfaceRegistry.unpublishGlobalTable();
+    (void)registerAdapterFormBSurfaceSink(nullptr);
+    hostState.surfaceRegistry = nullptr;
+#endif
 
 #if defined(__linux__) && !LCN_QT_HOST_WITH_WIDGETS
     (void)tableRegisterChannelHandler(&hostState, nullptr, nullptr);
@@ -584,11 +893,15 @@ int runHostMain(int argc, char** argv)
 #endif
 
     g_activeHost = nullptr;
-    lcn_member_free(member);
+    setQmlAdapterShortcutMatcherReady(false);
+    setCurrentMemberResolver(nullptr);
+    if (soloMember != nullptr) {
+        lcn_member_free(soloMember);
+    }
     unbindFn();
     lcn_tn_free(hostState.trustedList);
 
-    return memberDone.load(std::memory_order_acquire) ? memberRc.load(std::memory_order_acquire) : 0;
+    return workerDone.load(std::memory_order_acquire) ? workerRc.load(std::memory_order_acquire) : 0;
 }
 
 }  // namespace lcn::qt_host

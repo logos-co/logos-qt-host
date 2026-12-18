@@ -930,6 +930,7 @@ int main(int argc, char** argv)
     lcn::qt::sandbox::installViewLog();
     lcn::qt::installQmlOpenUrlRefusal();
     lcn::qt::sandbox::installCombinedShortcutMatcher();
+    lcn::qt_host::setQmlAdapterShortcutMatcherReady(true);
     lcn::qt::sandbox::refuseViewWindows();
 
     char tmpl[] = "/tmp/lcn_logos_view_XXXXXX";

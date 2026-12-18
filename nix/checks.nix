@@ -204,7 +204,9 @@ in
     # The shipped library: no path loader or parser (only the test build has them).
     nm -g ${native}/lib/liblcn_stubcheck.a >syms
     grep -q 'T _*lcn_sc_check' syms
-    if grep -E 'lcn_tn_(load_path|parse)' syms; then
+    grep -q 'T _*lcn_tn_distinct_modules' syms
+    grep -q 'T _*lcn_em_load_beside_program' syms
+    if grep -E 'lcn_(tn|em)_(load_path|parse)' syms; then
       echo "the shipped library has a test entry point"; exit 1
     fi
     echo "shipped library: no path loader" | tee $out

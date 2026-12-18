@@ -653,6 +653,71 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
   - Linked `Logos::DesignSystem` (`Logos.Theme`, `Logos.Icons`, `Logos.Controls`, `Logos.Layouts`; built against `hostPkgs` Qt 6.12.1 with static `/qt/qml` `RESOURCE_PREFIX` + `WHOLE_ARCHIVE`, zero `Qt6::Widgets`) into both `lcn-qt-view-host` and `lcn-qt-host` (`B2-C2`), keeping `qt-host-no-widgets` green while `LogosTextArea` right-click `LogosTextContextMenu` (`Popup.Item`) works inside sandboxed views.
 - **Status:** built; verified by `tst_logos_view`, `qt-host-no-widgets`, `qt-host-asan`, `qt-host-tidy`, and planted negative controls `NC-B2-C1-G1109`, `NC-B2-C1-bidi`, and `NC-B2-C1-wipe`.
 
+### G1220: `lcn-qt-host --group` multi-member shared host on `liblcn_member` v3 (`Q4`, `Q4-C1`, `Q4-C3`)
+- **Kind:** `[AMEND HOST-GROUPS]` + IMPL (provisional under D32 until host-group amendment freezes) · **Specs:** `HOST-PROGRAM.md` §10, `PRESENTATION-PROFILE.md` §5–§6.
+- **Decision:**
+  - Upgraded `host/src/QtHostApp.cpp` to `liblcn_member` v3 (`LCN_MEMBER_API_VERSION >= 3`, `lcn_group_run`, `lcn_group_hooks_t` `on_member_add`/`on_member_remove`, `LCN_MEMBER_SHARED`, `lcn_current_member_host_data()`), tracking each live member in `std::shared_ptr<MemberSlot>` under a leaf `membersMu` mutex (never held across `QMetaObject::invokeMethod` or module callbacks).
+  - Enforced `Q4-C1` hook separation: `memberBeforeLoadHook`, `memberRunOnMainHook`, and `memberOnChannelHook` take per-member `MemberSlot*`, while `g_trustedTable.run_on_main` uses distinct `tableRunOnMain(HostState*)` (never shared with `memberRunOnMainHook`). Non-NULL `register_embedder` must execute synchronously within an authorized trusted-native member's `_MODULE_init` where `resolveCurrentMember()` identifies the live `MemberSlot`.
+  - Enforced `Q4-C3` shutdown & carrier-loss hygiene: `QEvent::Quit` interception in `FormBSurfaceRegistry` is gated on `!workerDone`; the worker sets `workerDone = true` before posting `app.exit(0)` (never `&QCoreApplication::quit`); after `worker.join()`, the main thread pumps `sendPostedEvents` + `processEvents` before `drainDeferredDeletions(250)`; `on_member_remove` invokes `qmlAdapterOnMemberRemoved(memberSeq)` to free abandoned `ViewContext*` on carrier loss.
+  - Checked `installCombinedShortcutMatcher()` return value fail-closed (exit `70` on failure; `QmlAdapter` defaults `isQmlAdapterShortcutMatcherReady()` to `false` and refuses view init until set).
+  - Preserved strict binary boundaries: `bin/lcn-qt-view-host` stays 100% Qt Widgets-free and Form-B-free (`qt-host-no-widgets` asserts absence of `QtWidgets`, `lcn_form_b_host_v1`, and `FormBSurfaceRegistry`) and refuses `--group` with exit `2`; `bin/lcn-qt-host` refuses `--group --sandbox` with exit `2`.
+- **Status:** built; verified by `qt-host`, `qt-host-asan`, `qt-host-no-widgets`, `qt-host-shared-core-e2e`.
+
+### G1221: `QmlAdapter` multi-member keying & `IFormBSurfaceSink` decoupling (`Q4`)
+- **Kind:** IMPL · **Specs:** `PRESENTATION-PROFILE.md` §5, `G1181`.
+- **Decision:**
+  - Keyed `QmlAdapter` view instances by `ViewInstanceKey { memberSeq, moduleName, instanceId }` instead of a global single-instance slot, allowing arbitrary concurrent views (including multiple instances of the same view module) in one shared host process.
+  - Verified in `--group` mode that `lcn_current_member_host_data()` resolves to a live `MemberSlot` whose `loadKind == LCN_SC_STUB` and whose authenticated `module` matches the stub's `module` argument before constructing any `QQmlEngine`.
+  - Kept `QmlAdapter.cpp` 100% Qt Widgets-free via the pure-virtual `IFormBSurfaceSink` interface (`host/src/QmlAdapter.hpp`), implemented by `FormBSurfaceRegistry` only in `lcn-qt-host`, and wired `Logos.View 1.0` `HostServices` via `FormBHostServices` (`host/src/view/FormBHostServices.{hpp,cpp}`).
+- **Status:** built; verified by `qt-host`, `qt-host-no-widgets`, `qt-host-asan`, `qt-host-shared-core-e2e`.
+
+### G1222: Publisher-owned embedder-role selection (`embedder-module` & `lcn_tn_distinct_modules`) (`Q4-C4`)
+- **Kind:** IMPL (provisional under D32) · **Specs:** `PRESENTATION-PROFILE.md` §5, `G1153`, `G1154`.
+- **Decision:**
+  - Added `lcn_tn_distinct_modules(const lcn_tn_list*, const char** sole_module_out)` and beside-program `lcn_em_load_beside_program(...)` (`embedder-module`, optional ASCII file with `#` comments/blank lines/no trailing spaces, `<= 256` B, sharing `beside.c`'s `G1153` bundle/exe resolution, `O_NONBLOCK`, `S_ISREG`, and dangling-symlink refusal) to `check/` (`liblcn_stubcheck.a`).
+  - Test-only helpers `lcn_em_load_path` and `lcn_em_parse` are gated under `#ifdef LCN_STUBCHECK_TESTING` and enforced absent from shipped `liblcn_stubcheck.a` by `checks.stubcheck`.
+  - `EmbedderPolicy` (`host/src/EmbedderPolicy.{hpp,cpp}`) authorizes a caller for the Form B embedder role iff `loadKind == LCN_SC_TRUSTED_NATIVE` and either (a) beside-program `embedder-module` explicitly names that module, or (b) `embedder-module` is absent and `lcn_tn_distinct_modules(trustedList)` equals `1` (supporting multi-digest single-module `trusted-native.list` files without `embedder-module`). Malformed `embedder-module` exits `70` fail-closed at startup; `argv`/env/daemon config are never consulted.
+- **Status:** built; verified by `sc-units`, `stubcheck`, `tst_embedder_policy`, `tst_form_b_registry`.
+
+### G1223: Pure-C `lcn_form_b_host_v1()` process-local registry ABI & `QQuickWidget` lifetime (`Q4-C2`, `Q4-C5`, `Q4-C6`)
+- **Kind:** IMPL (provisional under D32) · **Specs:** `PRESENTATION-PROFILE.md` §5, §8, `G1102`, `G1180`.
+- **Decision:**
+  - Exported pure-C11 `include/lcn/form_b_host.h` (`LCN_FORM_B_HOST_VERSION` `1u`, `lcn_form_b_host_v1()`) from `bin/lcn-qt-host` (checked by `checks.format` [`Q4-C6`], absent from `bin/lcn-qt-view-host` [`qt-host-no-widgets`]), providing member identity query (`get_current_member`), embedder registration/unregistration (`register_embedder`), surface acquire/release with hold counting (`acquire_surface`, `release_surface`), `set_surface_active`, `set_density`, `teardown_embedder`, and §8 file pick/save replies (`reply_file_pick`, `reply_file_save_start`, `reply_file_save_commit`) with explicit `fd` ownership transfer (`Q4-C5`, wrapped immediately in `ScopedFd`, closed on every error/cut/refusal path) and GUI-thread + sibling-member caller isolation (`Q4-R1`).
+  - Enforced `Q4-C2` `QQuickWidget` ownership order in `FormBSurfaceRegistry`: `widget->setContent(url, payload.component.release(), payload.root.data())` (avoiding `QQmlComponent` double-free); on teardown, `widget->setSource(QUrl())` BEFORE `delete widget` and `engine.reset()`; never call `widget->engine()` on kept empty widgets (which lazily allocates a new engine).
+  - Exposed `_lcnViewHost` in both `FormAViewHost` and `FormBViewBridge` with `Qt::QueuedConnection` (`!isCut()`) signal delivery parity (`Q4-C5`).
+- **Status:** built; verified by `tst_form_b_registry`, `tst_form_b_embedder`, `qt-host-asan`, `qt-embed-asan`, `qt-host-shared-core-e2e`.
+
+### G1224: Revised `G1109` Form B withdraw, `hasActiveJsFrame`, and bounded shutdown drain (`Q4`)
+- **Kind:** IMPL · **Specs:** `PRESENTATION-PROFILE.md` §6, `G1109`, `SPEC INTERFACE l.1956-1958`.
+- **Decision:**
+  - Added Widgets-free `bool lcn::qt::sandbox::hasActiveJsFrame(const QQmlEngine*)` (`v4->currentStackFrame != nullptr`) to `LcnQt::guard` (`guard/include/lcn/qt/ViewConsoleFrames.h`).
+  - Implemented revised `G1109` withdraw in `FormBSurfaceRegistry::withdrawSurfaceRecord`: (1) cut `FormBViewBridge` + `ViewContext::beginShutdown()` (cutting `RouteSet`), (2) `engine->setInterrupted(true)` BEFORE closing popups/withdraw so zero JS runs in `catch` or `Component.onDestruction`, (3) close view `QMenu`/`QDialog`/`QQuickPopup` and `QDrag::cancel()`, (4) direct synchronous `on_surface_withdraw` (never queued), (5) if `holdCount == 0 && loopLevel() <= 1 && !hasActiveJsFrame(engine)`, destroy immediately; else defer via 25 ms timer until safe; if faulty embedder retains `holdCount > 0`, destroy scene + engine while keeping the empty `QQuickWidget` alive until release (zero UAF).
+  - Bounded shutdown drain `drainDeferredDeletions(250)` avoids hanging past short stop deadlines without swallowing signals.
+- **Status:** built; verified by `tst_view_console`, `tst_form_b_registry` (offscreen + ASan + real macOS Cocoa), and `NC-Q4-3`/`NC-Q4-4`/`NC-Q4-5`.
+
+### G1225: Multi-view Form B trusted-dialog isolation (`PRESENTATION-PROFILE.md` §7.6 rule 6) (`Q4-C6`)
+- **Kind:** IMPL · **Specs:** `PRESENTATION-PROFILE.md` §7.6, `G1166`, `G1214`.
+- **Decision:**
+  - Verified two concurrent `QQuickWidget` views (including `Logos.ViewKit` `ViewTextField` + `Shortcut`/`Action` key traps + `Qt.inputMethod` caret watcher) inside one embedder `QWidget` window under a window-modal `trustDialog(QDialog*)` password dialog: zero stolen keys, zero password caret IM leaks, and all typed password characters delivered to the dialog.
+  - Verified fail-closed `isQmlAdapterShortcutMatcherReady()` refusal when `installCombinedShortcutMatcher()` has not been called (`Q4-C6`).
+- **Status:** built; verified by `tst_form_b_trusted_dialog` (Linux offscreen + ASan + real macOS Cocoa) and `NC-Q4-6a`/`NC-Q4-6b`.
+
+### G1226: Cross-platform `LcnQt::embed` (`FormBEmbedder` & POSIX-portable `FormAFileService`) (`Q4-C5`)
+- **Kind:** IMPL · **Specs:** `PRESENTATION-PROFILE.md` §5, §8, `Q3-C4`.
+- **Decision:**
+  - Added `FormBSurfaceHandle` (session-epoch guarded and checking `release_surface(...) == 0` before detaching `widget_`, `Q4-R2`) and `FormBEmbedder` (`embed/include/lcn/qt/embed/FormBEmbedder.hpp`, `embed/src/FormBEmbedder.cpp`) linking `LcnQt::guard_headers` ONLY (verified by `qt-embed-single-image` on both Linux and macOS), with `wrapTrustedDialog(QDialog*)` forwarding to `lcn_trusted_qt_host_v1()->trust_dialog` and `attachedFd.release()` ownership transfer on file pick/save replies.
+  - Ported `embed/src/FormAFileService.cpp` across Linux and macOS (`arc4random_buf`, `O_CLOEXEC` `pipe()` helper replacing `::pipe2`, wakeup pipe replacing `eventfd`, `F_FULLFSYNC` with `fsync` fallback on `__APPLE__`) and gated Wayland compositor sources/dependencies strictly under `if(UNIX AND NOT APPLE)` / `lib.optionals isLinux`.
+- **Status:** built; verified by `qt-embed`, `qt-embed-asan`, `qt-embed-single-image`, `qt-embed-tidy` on Linux, plus AppleClang 21 + real macOS Cocoa `tst_form_b_embedder`, `tst_form_a_files`, and macOS `nm` single-image check.
+
+### G1227: Q4 verification & planted negative control evidence (`NC-Q4-1`–`NC-Q4-7`)
+- **Kind:** evidence (Q4 `qt-host-shared`) · **Specs:** `GEMINI.md` Rule 5.
+- **Decision:**
+  - Verified all 36 `x86_64-linux` Nix flake checks green against locked GitHub `logos-co/logos-core-nim` `b7779026c0afe83af7215b358c6dea6cd438ad16` (including `format` covering 136 files incl. `include/lcn/form_b_host.h`, `stubcheck`, `beside`, `sanitizers`, `tidy`, `guard-*`, `view-kit*`, `qt-host*`, `qt-embed*`, and live multi-member `qt-host-shared-core-e2e` exercising shared PID co-hosting, `evil_unlisted` `before_load` refusal, in-place view upgrade, independent release, and 2 s short stop deadline shared-fate recovery).
+  - Verified macOS ARM64 (`Qt 6.12.1`, AppleClang 21, `QT_QPA_PLATFORM=cocoa`, built in external volume without modifying `/`) on `sc-units`, `tst_view_console`, `tst_trusted_dialog`, `tst_form_b_embedder`, `tst_form_a_files`, `tst_embedder_policy`, `tst_form_b_registry`, `tst_form_b_trusted_dialog`, and macOS `liblcn_qt_embed.a` `nm` single-image check. Untested gap recorded honestly: full local macOS `nix flake check` / macOS `liblcn_member` v3 live `lcn-qt-host --group` binary link was not run locally because `/` free space (18–19 GiB) is below the 27 GiB floor.
+  - Verified all 7 planted negative controls (`NC-Q4-1`–`NC-Q4-7`, including `Q4-C6` `NC-Q4-6a` + `NC-Q4-6b`, `NC-Q4-7a` + `NC-Q4-7b`, plus `Q4-R1` GUI-thread & sibling-member refusal planted negative control), each compiling cleanly and failing for the exact expected security/isolation/lifetime signal before restoring green.
+  - Rows `G1228`–`G1239` reserved.
+- **Status:** verified.
+
 ---
 
 | Row | Title | Kind | Section |
@@ -705,3 +770,11 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 | G1217 | custom `lcnSecretField` `QWidget` protection in `TrustedDialog` (`B1-C2`) | IMPL | guard |
 | G1218 | pre-sandbox bundle-local Qt paths, ambient env exclusion, beside-program embedder name, and `lcn-qt-view-host` `trustedList = nullptr` (`B1-C4`, `B1 §0.3`) | IMPL | host |
 | G1219 | `Logos.View 1.0` over `S1` `RouteSet` (zero `Host.prompt`, `O4`) and static `Logos::DesignSystem` in single-image Qt hosts (`B2-C1`, `B2-C2`) | IMPL | host |
+| G1220 | `lcn-qt-host --group` multi-member shared host on `liblcn_member` v3 (`Q4-C1`, `Q4-C3`) | AMEND + IMPL | host |
+| G1221 | `QmlAdapter` multi-member keying & `IFormBSurfaceSink` decoupling | IMPL | host |
+| G1222 | publisher-owned embedder-role selection (`embedder-module` & `lcn_tn_distinct_modules`, `Q4-C4`) | IMPL | check/host |
+| G1223 | pure-C `lcn_form_b_host_v1()` process-local registry ABI & `QQuickWidget` lifetime (`Q4-C2`, `Q4-C5`, `Q4-C6`) | IMPL | host |
+| G1224 | revised `G1109` Form B withdraw, `hasActiveJsFrame`, and bounded shutdown drain | IMPL | guard/host |
+| G1225 | multi-view Form B trusted-dialog isolation (`PRESENTATION-PROFILE.md` §7.6 rule 6, `Q4-C6`) | IMPL | host |
+| G1226 | cross-platform `LcnQt::embed` (`FormBEmbedder` & POSIX-portable `FormAFileService`, `Q4-C5`) | IMPL | embed |
+| G1227 | Q4 verification & planted negative control evidence (`NC-Q4-1`–`NC-Q4-7`) | evidence | host/embed |
