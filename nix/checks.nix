@@ -109,6 +109,26 @@ in
     echo "names: $n candidates agree with logos-sdk-common ($ok valid, $sys valid only as system names)" | tee $out
   '';
 
+  # [SPEC CONFIG §6 l.203-206, G1182, Q2-R1] Verify the embedded `qt_view.config` 32-byte
+  # `schema_root` and `schema_subtree_root` in `host/src/QtViewConfigRoots.hpp` match
+  # `logos-sdk-common`'s recomputation from `schema/qt_view_config.cddl` (never hand-typed).
+  qt-host-config-roots = pkgs.runCommand "lcn-qt-host-config-roots" { } ''
+    ${namesRef}/bin/config_roots_ref ${src}/schema/qt_view_config.cddl qt_view.config >want.txt
+    wantSchema=$(sed -n 's/^schema_root=//p' want.txt)
+    wantSubtree=$(sed -n 's/^schema_subtree_root=//p' want.txt)
+    [ ''${#wantSchema} -eq 64 ] || { echo "bad schema_root hex: $wantSchema"; exit 1; }
+    [ ''${#wantSubtree} -eq 64 ] || { echo "bad schema_subtree_root hex: $wantSubtree"; exit 1; }
+    hdr=${src}/host/src/QtViewConfigRoots.hpp
+    grep -Fq "\"$wantSchema\"" "$hdr" || { echo "schema_root mismatch in QtViewConfigRoots.hpp (want $wantSchema)"; exit 1; }
+    grep -Fq "\"$wantSubtree\"" "$hdr" || { echo "schema_subtree_root mismatch in QtViewConfigRoots.hpp (want $wantSubtree)"; exit 1; }
+    # Verify the 32-byte C++ arrays match the hex strings byte-for-byte too.
+    gotSchema=$(awk '/kQtViewConfigSchemaRoot =/,/};/' "$hdr" | grep -oE '0x[0-9a-f]{2}' | sed 's/0x//' | tr -d '\n')
+    gotSubtree=$(awk '/kQtViewConfigSubtreeRoot =/,/};/' "$hdr" | grep -oE '0x[0-9a-f]{2}' | sed 's/0x//' | tr -d '\n')
+    [ "$gotSchema" = "$wantSchema" ] || { echo "kQtViewConfigSchemaRoot bytes ($gotSchema) != $wantSchema"; exit 1; }
+    [ "$gotSubtree" = "$wantSubtree" ] || { echo "kQtViewConfigSubtreeRoot bytes ($gotSubtree) != $wantSubtree"; exit 1; }
+    echo "qt-host-config-roots: schema_root=$wantSchema schema_subtree_root=$wantSubtree match schema/qt_view_config.cddl" | tee $out
+  '';
+
   # The emitter against tests/vectors/format1.txt and every released file; b3sum on each stub.
   # Then a release in a scratch copy: windows-x86_64 is left out, the file's name gives the format,
   # and a misnamed released file or a changed released line is refused.

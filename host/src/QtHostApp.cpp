@@ -23,6 +23,7 @@
 #endif
 
 #include <QCoreApplication>
+#include <QEventLoop>
 #include <QMetaObject>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -180,7 +181,7 @@ int beforeLoadHook(void* hostData, const char* module, const char* hashSuite, co
 // Compile-time signature check against liblcn_member's hook typedef (TRUSTED-NATIVE.md §3).
 [[maybe_unused]] const lcn_member_before_load_fn kBeforeLoadSigCheck = &beforeLoadHook;
 
-void runOnMainHook(void* /*hostData*/, void (*fn)(void*), void* arg)
+void runOnMainHook(void* hostData, void (*fn)(void*), void* arg)
 {
     if (fn == nullptr) return;
     QCoreApplication* app = QCoreApplication::instance();
@@ -190,6 +191,13 @@ void runOnMainHook(void* /*hostData*/, void (*fn)(void*), void* arg)
     }
     if (QThread::currentThread() == app->thread()) {
         fn(arg);
+        return;
+    }
+    // [Q2-R2] Refuse cross-thread BlockingQueuedConnection once GUI drain has completed so
+    // `liblcn_member`'s `onMain` check (`if not c.ran: carrierLost(...)`) terminates cleanly
+    // instead of blocking forever on a stopped Qt event queue.
+    const auto* st = static_cast<const HostState*>(hostData);
+    if (st != nullptr && !st->appAlive.load(std::memory_order_acquire)) {
         return;
     }
     QMetaObject::invokeMethod(app, [fn, arg]() { fn(arg); }, Qt::BlockingQueuedConnection);
@@ -249,6 +257,13 @@ extern "C" __attribute__((visibility("default"))) const lcn_trusted_qt_host_v1_t
 }
 
 namespace lcn::qt_host {
+
+void drainGuiEventsUntilDone(const std::atomic<bool>& done)
+{
+    while (!done.load(std::memory_order_acquire)) {
+        QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 20);
+    }
+}
 
 int runHostMain(int argc, char** argv)
 {
@@ -462,29 +477,43 @@ int runHostMain(int argc, char** argv)
 #endif
     g_activeHost = &hostState;
     hostState.appAlive.store(true, std::memory_order_release);
+    setQmlAdapterHostAlive(true);
 
   // 7. Start the `lcn_member_run` worker thread from `QTimer::singleShot(0, &app, ...)` so an
   //    immediate member exit cannot race ahead of `app.exec()` [Q2-C3].
     std::atomic<int> memberRc{0};
     std::atomic<bool> memberDone{false};
+    std::atomic<bool> workerStarted{false};
     std::thread worker;
 
-    QTimer::singleShot(0, &app, [&]() {
+    auto startWorker = [&]() {
+        if (workerStarted.exchange(true, std::memory_order_acq_rel)) return;
         worker = std::thread([&]() {
             const int rc = lcn_member_run(member);
             memberRc.store(rc, std::memory_order_release);
             memberDone.store(true, std::memory_order_release);
             QMetaObject::invokeMethod(&app, &QCoreApplication::quit, Qt::QueuedConnection);
         });
-    });
+    };
+
+    QTimer::singleShot(0, &app, startWorker);
 
     (void)app.exec();
+
+    // [Q2-R2] If `QCoreApplication::quit()` ran before `lcn_member_run` finished (or even before
+    // `singleShot(0)` fired), keep servicing the GUI event loop until `memberDone` becomes true so
+    // `lcn_member_run`'s `run_on_main` callbacks (`_MODULE_destroy`, etc.) never deadlock while
+    // the GUI thread waits in `worker.join()`.
+    startWorker();
+    drainGuiEventsUntilDone(memberDone);
+
+    hostState.appAlive.store(false, std::memory_order_release);
+    setQmlAdapterHostAlive(false);
 
     if (worker.joinable()) {
         worker.join();
     }
 
-    hostState.appAlive.store(false, std::memory_order_release);
     g_activeHost = nullptr;
     lcn_member_free(member);
     unbindFn();

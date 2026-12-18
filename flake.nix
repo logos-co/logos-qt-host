@@ -58,6 +58,7 @@
           ./tools
           ./guard
           ./host
+          ./schema
         ];
       };
 

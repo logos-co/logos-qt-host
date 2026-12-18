@@ -1,0 +1,6 @@
+; The configuration schema for a Logos Qt view module [PRESENTATION-PROFILE.md §2.3, G1175].
+; Single source of truth for QtViewConfigRoots.hpp (verified by the `qt-host-config-roots` check),
+; the view kit (Q5), and installers (D1 / B1).
+qt_view.config = {
+  resource_folder: tstr .size (1..4096),
+}

@@ -128,6 +128,7 @@ let
               if readelf -d "$shim" | grep -E "$anyQtLib"; then
                 echo "FAIL: liblcn_qml_adapter links Qt (violates Q2-C1 single-image rule)" >&2; exit 1
               fi
+              readelf -d "$shim" | grep -E 'SONAME.*\[liblcn_qml_adapter\.so\]' > /dev/null
             ''
         }
         echo "qt-host-no-widgets: lcn-qt-view-host is Widgets-free, liblcn_qml_adapter is Qt-free, lcn-qt-host positive control matched" | tee $out

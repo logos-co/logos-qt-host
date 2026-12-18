@@ -511,15 +511,15 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 - **Decision:**
   - `libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}` (`host/adapter_shim/lcn_qml_adapter.c`) is pure C11 with zero Qt and zero `LcnQt::guard` dependencies (`qt-host-no-widgets` verifies zero Qt libraries linked).
   - The host executable `dlopen`s it by full path (`<exeDir>/../libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}`, `RTLD_NOW | RTLD_LOCAL`, never on `LD_LIBRARY_PATH` or `LC_RPATH`) before `lcn_member_sandbox` and before any view stub loads, and binds its single-image C++ QML adapter via `lcn_qml_adapter_bind_host`. Calling `lcn_qml_adapter_init` while unbound fails closed (`LOGOS_ERR_MODULE`, `"lcn_qml_adapter: host is not bound"`).
-  - View module names are validated via `lcn_vs_check_module_name(module, 0, ...)` before touching any map; diagnostic strings live in a bounded per-thread per-module store (at most 64 modules, FIFO eviction) to satisfy `INTERFACE l.1786`; duplicate active module init is refused (`Q2-C6`).
+  - View module names are validated via `lcn_vs_check_module_name(module, 0, ...)` before touching any map; `input->abi_version` and `struct_size` are checked for `LOGOS_ERR_VERSION_MISMATCH` (`SPEC INTERFACE l.2773-2776`, `Q2-R1`); diagnostic strings live in a bounded per-thread per-module store (at most 64 modules, FIFO eviction) clipped on UTF-8 codepoint boundaries (`SPEC INTERFACE §5.1`, `Q2-R3`); QML roots must be `QQuickItem` held by `QPointer<QObject>` (`Q2-R3`); duplicate active module init is refused (`Q2-C6`).
 - **Status:** built; verified with real format-1 stubs and `ViewLog` `"view:<module>"` attribution (`NC4`).
 
 ### G1182: Strict RFC 8949 §4.2.1 deterministic CBOR decoder (`CborMin`) and one-line `title` rules
-- **Kind:** IMPL (`G1175`, `Q2-C2`, `Q2-C6`) · **Specs:** `spec-cbor-deterministic-encoding.md`, `spec-module-configuration.md` §6 l.227, `PRESENTATION-PROFILE.md` §2.2–§2.3, `CONSENT-PROMPT.md` §2.2.
+- **Kind:** IMPL (`G1175`, `Q2-C2`, `Q2-C6`, `Q2-R1`) · **Specs:** `spec-cbor-deterministic-encoding.md`, `spec-module-configuration.md` §6 l.203-206, l.227, `PRESENTATION-PROFILE.md` §2.2–§2.3, `CONSENT-PROMPT.md` §2.2.
 - **Decision:**
-  - `host/src/CborMin.cpp` (pure C++17, zero Qt) decodes `logos.module_configuration.configuration_input` (validating `schema_commitment` model/profile/suite literals and 32-byte roots, `value_revision`, and inner `qt_view.config` `value` bstr) and `qt_view.metadata` (`view.cbor`, max 4096 bytes), enforcing minimal integer/length encodings, no indefinite lengths, no trailing bytes, strict UTF-8, and strict RFC 8949 §4.2.1 **raw encoded CBOR key byte order** (`"icon"` < `"entry"` < `"title"` < `"format"` < `"stub_format"`), rejecting both out-of-order and duplicate keys.
+  - `host/src/CborMin.cpp` (pure C++17, zero Qt) decodes `logos.module_configuration.configuration_input` (verifying `schema_commitment` model/profile/suite literals AND comparing the 32-byte `schema_root` and `schema_subtree_root` against `host/src/QtViewConfigRoots.hpp` recomputed from `schema/qt_view_config.cddl` by `logos-sdk-common` and verified by `qt-host-config-roots`, returning `LOGOS_ERR_VERSION_MISMATCH` on any mismatch before decoding `value`), `value_revision`, inner `qt_view.config` `value` bstr, and `qt_view.metadata` (`view.cbor`, max 4096 bytes), enforcing minimal integer/length encodings, no indefinite lengths, no trailing bytes, strict UTF-8, and strict RFC 8949 §4.2.1 **raw encoded CBOR key byte order** (`"icon"` < `"entry"` < `"title"` < `"format"` < `"stub_format"`), rejecting both out-of-order and duplicate keys.
   - `title` (`1..64` UTF-8 bytes) rejects all C0 controls (`U+0000..U+001F`, including `\n`, `\r`, `\t`), `U+007F`, all C1 controls (`U+0080..U+009F`), `U+2028..U+2029`, and bidirectional controls (`U+061C`, `U+200E..U+200F`, `U+202A..U+202E`, `U+2066..U+2069`).
-- **Status:** built; verified by `tst_cbor_min` and NC1.
+- **Status:** built; verified by `tst_cbor_min`, `qt-host-config-roots`, and NC1.
 
 ### G1183: Symlink-refusing `openat(..., O_NOFOLLOW)` resource containment and PNG `IHDR` verification
 - **Kind:** IMPL (`G1175`, `Q2-C2`) · **Specs:** `PRESENTATION-PROFILE.md` §2.2.
@@ -529,11 +529,11 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 - **Status:** built; verified by `tst_view_files` and NC2.
 
 ### G1184: Host startup, CLI flag hygiene, event-loop handoff, and `--sandbox` `extra.read_only`
-- **Kind:** IMPL (`Q2-C3`, `Q2-C4`, `Q2-C5`) · **Specs:** `HOST-PROGRAM.md` §3, §6, §9; `PRESENTATION-PROFILE.md` §3, §6.
+- **Kind:** IMPL (`Q2-C3`, `Q2-C4`, `Q2-C5`, `Q2-R2`) · **Specs:** `HOST-PROGRAM.md` §3, §6, §9; `PRESENTATION-PROFILE.md` §3, §6.
 - **Decision:**
   - `runHostMain` parses host arguments strictly before Qt construction and forwards ONLY `argv[0]` plus any `-qmljsdebugger=...` to `QGuiApplication`/`QApplication` (keeping `qtArgc`/`qtArgv` alive in `runHostMain`'s frame); `-platformpluginpath`, `-plugin`, and unknown flags exit 2 before Qt initializes.
   - `lcn_tn_load_beside_program`, `liblcn_qml_adapter` `dlopen`/binding, and `lcn_member_sandbox` (when `--sandbox` is set) execute single-threaded before Qt construction. `extra.read_only` passes only canonicalized, existing, deduplicated leaf directories (`libexec/lcn-qt-host`, `LCN_QT_QML_DIR`, `LCN_QT_PLUGINS_DIR`, `QML*_IMPORT_PATH`, `QT_PLUGIN_PATH`, macOS `/Library/Fonts`), never `"/nix/store"` (avoiding C2's `resource_dir` overlap rejection).
-  - The `lcn_member_run` worker thread starts from `QTimer::singleShot(0, &app, ...)` so immediate carrier close cannot race ahead of `app.exec()`.
+  - The `lcn_member_run` worker thread starts from `QTimer::singleShot(0, &app, ...)` so immediate carrier close cannot race ahead of `app.exec()`. If `QCoreApplication::quit()` returns `app.exec()` early, `runHostMain` drains GUI events (`drainGuiEventsUntilDone`) until `memberDone` becomes true before clearing `appAlive` and joining `worker` (`Q2-R2`).
   - On `lcn_qml_adapter_destroy`, `engine->setInterrupted(true)` runs first on the GUI thread, followed by synchronous `on_withdraw`, then root `QObject` and `QQmlComponent` destruction before `QQmlEngine` destruction.
 - **Status:** built; verified by `tst_qt_host_e2e`, `tst_qml_adapter`, `tst_qt_host_trusted_dialog`, and live `logos-core-nim` Runtime integration.
 

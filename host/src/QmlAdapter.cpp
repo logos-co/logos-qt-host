@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 #include <QMetaObject>
 #include <QObject>
+#include <QPointer>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -17,6 +18,8 @@
 #include <QThread>
 #include <QUrl>
 
+#include <atomic>
+#include <cstddef>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -40,15 +43,50 @@ bool isValidViewModuleName(const char* name)
     return lcn_vs_check_module_name(name, 0, nullptr, 0) == 0;
 }
 
+// Clips `msg` to at most `maxBytes` bytes on a UTF-8 codepoint boundary so `logos_result_t.message`
+// is never truncated mid-character into invalid UTF-8 [SPEC INTERFACE §5.1, Q2-R3].
+std::string clipUtf8ToMaxBytes(std::string msg, std::size_t maxBytes)
+{
+    if (msg.size() <= maxBytes) return msg;
+    if (maxBytes == 0u) return {};
+    std::size_t end = maxBytes;
+    // Back up over any trailing UTF-8 continuation bytes (`10xxxxxx`).
+    while (end > 0u && (static_cast<unsigned char>(msg[end - 1u]) & 0xC0u) == 0x80u) {
+        --end;
+    }
+    if (end == 0u) return {};
+    // Inspect the lead byte at `end - 1` and drop it if its full sequence extends past `maxBytes`.
+    const unsigned char lead = static_cast<unsigned char>(msg[end - 1u]);
+    std::size_t seqLen = 1u;
+    if ((lead & 0x80u) == 0x00u) {
+        seqLen = 1u;
+    } else if ((lead & 0xE0u) == 0xC0u) {
+        seqLen = 2u;
+    } else if ((lead & 0xF0u) == 0xE0u) {
+        seqLen = 3u;
+    } else if ((lead & 0xF8u) == 0xF0u) {
+        seqLen = 4u;
+    } else {
+        // Invalid lead byte at cut boundary: drop it.
+        msg.resize(end - 1u);
+        return msg;
+    }
+    const std::size_t leadPos = end - 1u;
+    if (leadPos + seqLen <= maxBytes) {
+        msg.resize(leadPos + seqLen);
+    } else {
+        msg.resize(leadPos);
+    }
+    return msg;
+}
+
 struct TlsErrorStore {
     std::deque<std::string> order;
     std::unordered_map<std::string, std::string> messages;
 
     const char* store(const std::string& module, std::string msg)
     {
-        if (msg.size() > LOGOS_ERROR_MESSAGE_MAX_LEN) {
-            msg.resize(LOGOS_ERROR_MESSAGE_MAX_LEN);
-        }
+        msg = clipUtf8ToMaxBytes(std::move(msg), LOGOS_ERROR_MESSAGE_MAX_LEN);
         auto it = messages.find(module);
         if (it != messages.end()) {
             it->second = std::move(msg);
@@ -121,9 +159,11 @@ struct ViewContext {
     std::optional<std::string> iconPath;
     std::unique_ptr<QQmlEngine> engine;
     std::unique_ptr<QQmlComponent> component;
-    std::unique_ptr<QObject> root;
+    QPointer<QObject> root;
     bool mounted = false;
 };
+
+std::atomic<bool> g_hostAlive{true};
 
 lcn_view_surface_info_t fillSurfaceInfo(const ViewContext& ctx)
 {
@@ -135,7 +175,7 @@ lcn_view_surface_info_t fillSurfaceInfo(const ViewContext& ctx)
     info.title = ctx.title.c_str();
     info.icon_path = ctx.iconPath.has_value() ? ctx.iconPath->c_str() : nullptr;
     info.qml_engine = ctx.engine.get();
-    info.root_object = ctx.root.get();
+    info.root_object = ctx.root.data();
     return info;
 }
 
@@ -147,6 +187,7 @@ template <typename Fn> bool runOnGuiThreadSync(Fn&& fn)
         fn();
         return true;
     }
+    if (!g_hostAlive.load(std::memory_order_acquire)) return false;
     return QMetaObject::invokeMethod(app, std::forward<Fn>(fn), Qt::BlockingQueuedConnection);
 }
 
@@ -194,6 +235,13 @@ int registerAdapterSurfaceHooks(lcn_view_mount_fn onMount, lcn_view_withdraw_fn 
     return 0;
 }
 
+void setQmlAdapterHostAlive(bool alive) { g_hostAlive.store(alive, std::memory_order_release); }
+
+std::string clipUtf8ErrorForTesting(std::string msg, std::size_t maxBytes)
+{
+    return clipUtf8ToMaxBytes(std::move(msg), maxBytes);
+}
+
 void resetQmlAdapterHostForTesting()
 {
     auto& st = globalState();
@@ -204,6 +252,7 @@ void resetQmlAdapterHostForTesting()
     st.onWithdraw = nullptr;
     st.surfaceUser = nullptr;
     st.activeModules.clear();
+    g_hostAlive.store(true, std::memory_order_release);
 }
 
 logos_result_t qmlAdapterInitImpl(
@@ -219,10 +268,14 @@ logos_result_t qmlAdapterInitImpl(
     const std::string modName(module);
 
     if (input == nullptr || outContext == nullptr) {
-        return makeModuleError(modName, LOGOS_ERR_INVALID_PARAMS, "lcn_qml_adapter: null init input or out_context");
+        return makeModuleError(modName, LOGOS_ERR_MODULE, "lcn_qml_adapter: null init input or out_context");
     }
-    if (input->struct_size < sizeof(logos_module_init_input_t)) {
-        return makeModuleError(modName, LOGOS_ERR_INVALID_PARAMS, "lcn_qml_adapter: init input struct_size too small");
+    // [SPEC INTERFACE l.2773-2776, Q2-R1] Verify ABI version and minimum struct extent before reading fields.
+    constexpr std::size_t kInitExtent
+        = offsetof(logos_module_init_input_t, invocation_access) + sizeof(input->invocation_access);
+    if (input->abi_version != LOGOS_MODULE_INIT_ABI_VERSION || input->struct_size < kInitExtent) {
+        return makeModuleError(
+            modName, LOGOS_ERR_VERSION_MISMATCH, "lcn_qml_adapter: init input abi_version or struct_size mismatch");
     }
     if (input->configuration_cbor == nullptr || input->configuration_cbor_len == 0u) {
         return makeModuleError(
@@ -230,11 +283,12 @@ logos_result_t qmlAdapterInitImpl(
     }
 
   // Decode strict deterministic CBOR `logos.module_configuration.configuration_input`
-  // [SPEC CONFIG §6 l.227] containing `qt_view.config` [Q2-C2].
+  // [SPEC CONFIG §6 l.203-206, l.227; Q2-C2, Q2-R1] comparing `schema_commitment` roots before
+  // decoding `qt_view.config`.
     const auto cfgRes = decodeViewConfigInput(input->configuration_cbor, input->configuration_cbor_len);
     if (!cfgRes.value.has_value()) {
-        return makeModuleError(
-            modName, LOGOS_ERR_INVALID_PARAMS, "lcn_qml_adapter: invalid configuration_input: " + cfgRes.error);
+        const logos_error_code_t code = cfgRes.versionMismatch ? LOGOS_ERR_VERSION_MISMATCH : LOGOS_ERR_INVALID_PARAMS;
+        return makeModuleError(modName, code, "lcn_qml_adapter: invalid configuration_input: " + cfgRes.error);
     }
 
   // Validate resource_folder, view.cbor, entry, and optional PNG icon with O_NOFOLLOW [Q2-C2].
@@ -310,19 +364,22 @@ logos_result_t qmlAdapterInitImpl(
             return;
         }
 
-        std::unique_ptr<QObject> root(comp->create());
-        if (!root) {
+        std::unique_ptr<QObject> rawRoot(comp->create());
+        if (!rawRoot) {
             guiErr = "QML root creation failed: " + comp->errorString().toStdString();
             return;
         }
 
-        if (auto* item = qobject_cast<QQuickItem*>(root.get())) {
-            lcn::qt::sandbox::refuseDrops(item);
+        auto* item = qobject_cast<QQuickItem*>(rawRoot.get());
+        if (item == nullptr) {
+            guiErr = "QML root object must be a QQuickItem";
+            return;
         }
+        lcn::qt::sandbox::refuseDrops(item);
 
         ctx->engine = std::move(engine);
         ctx->component = std::move(comp);
-        ctx->root = std::move(root);
+        ctx->root = rawRoot.release();
 
         if (onMount != nullptr) {
             const lcn_view_surface_info_t info = fillSurfaceInfo(*ctx);
@@ -339,7 +396,10 @@ logos_result_t qmlAdapterInitImpl(
     // Ensure any partial Qt objects are destroyed on the GUI thread before freeing ctx.
         runOnGuiThreadSync([&]() {
             if (ctx->engine) ctx->engine->setInterrupted(true);
-            ctx->root.reset();
+            if (ctx->root) {
+                delete ctx->root.data();
+                ctx->root.clear();
+            }
             ctx->component.reset();
             ctx->engine.reset();
         });
@@ -380,11 +440,12 @@ void qmlAdapterDestroyImpl(logos_module_context_t* context, const char* /*module
             ctx->mounted = false;
         }
         if (ctx->root) {
-            if (auto* item = qobject_cast<QQuickItem*>(ctx->root.get())) {
+            if (auto* item = qobject_cast<QQuickItem*>(ctx->root.data())) {
                 item->setParentItem(nullptr);
             }
             ctx->root->setParent(nullptr);
-            ctx->root.reset();
+            delete ctx->root.data();
+            ctx->root.clear();
         }
         ctx->component.reset();
         ctx->engine.reset();

@@ -27,9 +27,12 @@ t.mkNimDerivation
       echo 'include "nimble.paths"' >config.nims
       nim c --hints:off -d:release --path:${common} --nimcache:$TMPDIR/nimcache \
         -o:names_ref tests/names/names_ref.nim
+      nim c --hints:off -d:release --path:${common} --nimcache:$TMPDIR/nimcache-cfg \
+        -o:config_roots_ref tests/names/config_roots_ref.nim
       runHook postBuild
     '';
     installPhase = ''
       install -D names_ref $out/bin/names_ref
+      install -D config_roots_ref $out/bin/config_roots_ref
     '';
   }

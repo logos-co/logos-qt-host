@@ -1,4 +1,5 @@
 #include "CborMin.hpp"
+#include "QtViewConfigRoots.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -458,7 +459,8 @@ ParseResult<ViewConfig> decodeViewConfigInput(const std::uint8_t* data, std::siz
                     std::size_t ve = 0;
                     if (!r.readTstr(sv, vb, ve, res.error)) return res;
                     if (sv != "logos.hash-suite.blake3-256") {
-                        res.error = "schema_commitment.hash_suite unsupported";
+                        res.versionMismatch = true;
+                        res.error = "schema_commitment.hash_suite mismatch for qt_view.config";
                         return res;
                     }
                     seenSuite = true;
@@ -470,6 +472,11 @@ ParseResult<ViewConfig> decodeViewConfigInput(const std::uint8_t* data, std::siz
                         res.error = "schema_commitment.schema_root must be 32 bytes";
                         return res;
                     }
+                    if (std::memcmp(bp, kQtViewConfigSchemaRoot.data(), 32u) != 0) {
+                        res.versionMismatch = true;
+                        res.error = "schema_commitment.schema_root mismatch for qt_view.config";
+                        return res;
+                    }
                     seenSchemaRoot = true;
                 } else if (ck == "hash_profile") {
                     std::string_view sv;
@@ -477,7 +484,8 @@ ParseResult<ViewConfig> decodeViewConfigInput(const std::uint8_t* data, std::siz
                     std::size_t ve = 0;
                     if (!r.readTstr(sv, vb, ve, res.error)) return res;
                     if (sv != "logos.hash-profile.2026-08.choice-index") {
-                        res.error = "schema_commitment.hash_profile unsupported";
+                        res.versionMismatch = true;
+                        res.error = "schema_commitment.hash_profile mismatch for qt_view.config";
                         return res;
                     }
                     seenProfile = true;
@@ -487,7 +495,8 @@ ParseResult<ViewConfig> decodeViewConfigInput(const std::uint8_t* data, std::siz
                     std::size_t ve = 0;
                     if (!r.readTstr(sv, vb, ve, res.error)) return res;
                     if (sv != "logos.commitment-model.2026-10") {
-                        res.error = "schema_commitment.commitment_model unsupported";
+                        res.versionMismatch = true;
+                        res.error = "schema_commitment.commitment_model mismatch for qt_view.config";
                         return res;
                     }
                     seenModel = true;
@@ -497,6 +506,11 @@ ParseResult<ViewConfig> decodeViewConfigInput(const std::uint8_t* data, std::siz
                     if (!r.readBstr(bp, bl, res.error)) return res;
                     if (bl != 32u) {
                         res.error = "schema_commitment.schema_subtree_root must be 32 bytes";
+                        return res;
+                    }
+                    if (std::memcmp(bp, kQtViewConfigSubtreeRoot.data(), 32u) != 0) {
+                        res.versionMismatch = true;
+                        res.error = "schema_commitment.schema_subtree_root mismatch for qt_view.config";
                         return res;
                     }
                     seenSubtreeRoot = true;

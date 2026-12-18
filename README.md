@@ -1,9 +1,10 @@
 # logos-qt-host
 
-The Qt pieces of Logos Basecamp that sit between Logos Core and Basecamp itself: the view-stub emitter and
-the before-load stub check, the trusted-native list, and later the Qt host program, its QML adapter, the QML
-sandbox and window guard, and the view kit. Logos Core, the SDKs and logosd hold no Qt code; this repository
-holds all of it, and nothing Basecamp-named.
+The Qt pieces of Logos Basecamp that sit between Logos Core and Basecamp itself: the view-stub emitter,
+the before-load stub check and trusted-native list, the QML sandbox and window guard, the single-image Qt
+host programs (`lcn-qt-view-host`, `lcn-qt-host`) and pure-C `liblcn_qml_adapter` shim, and later the Form A
+compositor library (Q3), Form B shared-host registry (Q4), and view kit (Q5). Logos Core, the SDKs and logosd
+hold no Qt code; this repository holds all of it, and nothing Basecamp-named.
 
 The repository's name is provisional (RELEASING.md lists where it appears).
 
@@ -14,7 +15,10 @@ The repository's name is provisional (RELEASING.md lists where it appears).
 | `stub/` | `liblcn_viewstub` and `lcn-viewstub`: the view-stub emitter, the only one (the Qt host's check, the view kit and Basecamp's installer all use it) | `docs/STUB-FORMAT.md` |
 | `check/` | `liblcn_stubcheck`: the before-load check (a view stub of this platform, or a pair on the trusted-native list) and the list, found only beside the program | `docs/TRUSTED-NATIVE.md` |
 | `include/lcn/qml_adapter.h` | the QML adapter's two entry points, part of stub format 1 | `docs/STUB-FORMAT.md` §1 |
+| `include/lcn/trusted_qt_host.h` | pure-C single-image host table (`lcn_trusted_qt_host_v1`) exported by the Qt host executable for trusted-native modules | `docs/DECISIONS.md` G1180 |
+| `schema/qt_view_config.cddl` | canonical CDDL configuration schema (`qt_view.config`) verified against `logos-sdk-common` | `docs/PRESENTATION-PROFILE.md` §2.3 |
 | `guard/` | `liblcn_qt_guard` (`LcnQt::guard`, static): the QML sandbox, the window guard, a view's log and console, the QML resource checks; `LcnQt::guard_widgets`: the trusted-dialog helper and its activation guard (Qt Widgets); `LcnQt::guard_headers` for a module that only refuses Qt's path-handing modules on its own engines | `guard/README.md`, `docs/PRESENTATION-PROFILE.md` §7 |
+| `host/` | single-image Qt host programs (`bin/lcn-qt-view-host` with `QGuiApplication` + `LcnQt::guard` only, zero Qt Widgets; `bin/lcn-qt-host` with `QApplication` + `LcnQt::guard_widgets`), pure-C zero-Qt forwarding shim `libexec/lcn-qt-host/liblcn_qml_adapter.{so,dylib}`, strict RFC 8949 deterministic CBOR decoder (`CborMin`), `O_NOFOLLOW` view-file validator (`ViewFiles`), and `QmlAdapter` | `docs/PRESENTATION-PROFILE.md` §2–§3, `docs/DECISIONS.md` G1180–G1184 |
 | `nix/host-pkgs.nix` | `hostPkgs`: the one nixpkgs for everything in the Qt host's process, Windows cross set included | `docs/DECISIONS.md` G1142 |
 | `tests/` | units, the name test against logos-sdk-common, the vectors, loader tests on every platform, W1 for Windows | `docs/STUB-FORMAT.md` §7 |
 
@@ -31,6 +35,8 @@ nix run .#apple-checks         # (macOS) the stubs read by Apple's own tools
 nix run .#regen-vectors        # rewrite tests/vectors/format1.txt from the emitter
 nix build .#lcn-qt-guard       # the guard library (guard/README.md)
 nix build .#lcn-qt-guard-tests # the same, its tests run, the guard's rows installed for a run on real windows
+nix build .#qt-host            # single-image lcn-qt-view-host, lcn-qt-host, and zero-Qt liblcn_qml_adapter shim
+nix build .#qt-host-tests      # the same with Q2 unit/E2E tests run
 ```
 
 **Qt and the libraries of the Qt host's process** come only from `hostPkgs`:

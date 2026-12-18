@@ -34,6 +34,7 @@ struct ViewMetadata {
 template <typename T> struct ParseResult {
     std::optional<T> value;
     std::string error;
+    bool versionMismatch = false;
     bool ok() const { return value.has_value(); }
 };
 

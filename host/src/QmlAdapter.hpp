@@ -28,8 +28,15 @@ int registerAdapterEngineSetup(lcn_engine_setup_fn fn, void* user);
 // Registers optional mount/withdraw surface callbacks (invoked synchronously on GUI thread).
 int registerAdapterSurfaceHooks(lcn_view_mount_fn onMount, lcn_view_withdraw_fn onWithdraw, void* user);
 
+// Marks whether the host Qt application event loop is able to service cross-thread calls [Q2-R2].
+// Set to false only after `runHostMain` has finished draining `lcn_member_run`.
+void setQmlAdapterHostAlive(bool alive);
+
 // Resets adapter hooks and active-module table (for unit tests only).
 void resetQmlAdapterHostForTesting();
+
+// UTF-8 codepoint-boundary truncation helper exposed for unit testing [Q2-R3].
+std::string clipUtf8ErrorForTesting(std::string msg, std::size_t maxBytes);
 
 // Direct entry points exposed for unit tests and host vtable binding.
 logos_result_t qmlAdapterInitImpl(
