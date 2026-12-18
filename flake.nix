@@ -8,7 +8,7 @@
     # Keeps its own logos-sdk-common input to match its nimble.lock; we supply v0.1.14's Nim
     # overlay via `hostPkgs.extend logos-sdk-common.overlays.default` so mkLcnMember works on
     # nixpkgs release-26.11 even before core relocks to v0.1.14.
-    logos-core-nim.url = "github:logos-co/logos-core-nim/b70f612e7990f2da0e9950d2988139493dd61120";
+    logos-core-nim.url = "github:logos-co/logos-core-nim/a4e431b388a7ead7475c2494ee298ecf9807a267";
     # [G1142, G1158] Qt and everything in the Qt host's process come from this nixpkgs
     # (nix/host-pkgs.nix): this repository's own, the stable release-26.11 (Qt 6.12.1), its revision in
     # flake.lock. logos-sdk-common keeps its own nixpkgs for what it builds (the name test's reference).
