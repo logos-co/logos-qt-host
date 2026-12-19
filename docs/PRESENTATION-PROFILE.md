@@ -13,8 +13,9 @@ may do, and how files the person chooses reach a view, for modules run by `logos
 - **What it grants.** Nothing. Presentation resources do not identify a consumer or grant Runtime authority
   [SPEC BCP l.524-526]. A view and its embedder are ordinary module instances with their own identity, grants,
   lifecycle and audit; Runtime creates no presentation participant [SPEC RUNTIME l.3753-3754].
-- **Status (2026-12-16).** The target of the Basecamp refactor (phase 1 step P1). Nothing here is built yet; today's
-  Basecamp still runs its Stage 2 form. Form B (§5) needs several module instances in one Module Host, which the specs
+- **Status (2026-12-19).** Form A (Linux sandboxed `lcn-qt-view-host` + `FormACompositor`) and Form B
+  (shared `lcn-qt-host --group` on Linux, macOS, and Windows x86_64 UCRT Qt 6.12.1) are built and verified
+  (`G1180`–`G1227`, `G1315`–`G1317`). Form B (§5) needs several module instances in one Module Host, which the specs
   allow only with the host-groups amendment sent to the spec owner (logos-lips `98328ef0`); until it is answered, form
   B is built on the amendment's text as if accepted (DECISIONS D32).
 - Specs at logos-lips `6cac8335`; `l.N` is a line of the named spec there. Labels: `[SPEC X l.N]` mandated, `[Gn]`

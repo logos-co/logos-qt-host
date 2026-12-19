@@ -7,8 +7,10 @@ module name, the format (1) and the platform. So the Qt host's before-load check
 installer all compute the same digest (DECISIONS G1143, G1144).
 
 The emitter is `liblcn_viewstub` (`stub/include/lcn/viewstub.h`) and its command is `lcn-viewstub`. It is the
-only implementation of this document. Where the two disagree, the vectors (§6) decide, and the disagreement is
-a bug in this document.
+only implementation of this document. Format 1 PE32+ DLL stubs (`windows-x86_64`) are verified both by the W1
+loader suite (`run-w1.ps1`) and inside the Qt 6.12.1 UCRT Form B host (`lcn-qt-host.exe --group` +
+`libexec/lcn-qt-host/lcn_qml_adapter.dll`, `G1315`–`G1317`). Where the two disagree, the vectors (§6) decide, and the
+disagreement is a bug in this document.
 
 Specs are cited by line at logos-lips `6cac8335`.
 

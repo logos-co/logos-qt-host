@@ -204,6 +204,14 @@ int main()
             CHECK(r.exitCode == 2);
             CHECK(r.stderrText.find("unknown argument") != std::string::npos);
         }
+        // [P6-C1] Windows handle CLI flags MUST remain strictly rejected on POSIX with exit 2.
+        for (const char* winFlag :
+            {"--parent-handle=4", "--carrier=5", "--lock=6", "--listener=7", "--system=8"}) {
+            const auto r = runHostProcess(exe, {winFlag, parentFlag}, false);
+            CHECK(!r.timedOut);
+            CHECK(r.exitCode == 2);
+            CHECK(r.stderrText.find("unknown argument") != std::string::npos);
+        }
     }
 
   // 2. `host-qml-no-debug` + early carrier-close exit (no app.exec() hang!) on BOTH hosts [Q2-C3].

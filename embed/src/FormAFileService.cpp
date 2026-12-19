@@ -10,6 +10,16 @@
 #include <QWidget>
 
 #include <errno.h>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <aclapi.h>
+#include <bcrypt.h>
+#include <fcntl.h>
+#include <io.h>
+#else
 #include <fcntl.h>
 #include <poll.h>
 #if !defined(__APPLE__)
@@ -18,6 +28,7 @@
 #endif
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -48,9 +59,136 @@ using lcn::qt_host::ScopedFd;
 constexpr std::size_t kMaxTotalConcurrentSaves = 8u;
 constexpr std::size_t kPipeReadChunkBytes = 65536u;
 
+#if defined(_WIN32)
+std::optional<std::wstring> utf8ToWide(std::string_view s)
+{
+    if (s.empty()) return std::wstring();
+    const int need
+        = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (need <= 0) return std::nullopt;
+    std::wstring out(static_cast<std::size_t>(need), L'\0');
+    if (::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), out.data(), need)
+        <= 0) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+std::wstring toWinPathW(const std::string& utf8)
+{
+    auto w = utf8ToWide(utf8);
+    if (!w.has_value()) return {};
+    for (wchar_t& c : *w) {
+        if (c == L'/') c = L'\\';
+    }
+    return *w;
+}
+
+bool winFileIdentity(HANDLE h, std::uint64_t& devOut, std::uint64_t& inoOut, std::uint64_t& sizeOut,
+    std::uint32_t& nlinkOut, DWORD& attrsOut)
+{
+    BY_HANDLE_FILE_INFORMATION bhfi{};
+    if (!::GetFileInformationByHandle(h, &bhfi)) return false;
+    devOut = static_cast<std::uint64_t>(bhfi.dwVolumeSerialNumber);
+    inoOut = (static_cast<std::uint64_t>(bhfi.nFileIndexHigh) << 32u) | static_cast<std::uint64_t>(bhfi.nFileIndexLow);
+    sizeOut = (static_cast<std::uint64_t>(bhfi.nFileSizeHigh) << 32u) | static_cast<std::uint64_t>(bhfi.nFileSizeLow);
+    nlinkOut = static_cast<std::uint32_t>(bhfi.nNumberOfLinks);
+    attrsOut = bhfi.dwFileAttributes;
+    return true;
+}
+
+class WinSelfOnlySecurity {
+public:
+    WinSelfOnlySecurity()
+    {
+        HANDLE tok = nullptr;
+        if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &tok)) return;
+        DWORD needed = 0;
+        (void)::GetTokenInformation(tok, TokenUser, nullptr, 0, &needed);
+        if (needed == 0) {
+            ::CloseHandle(tok);
+            return;
+        }
+        userBuf_.resize(needed);
+        if (!::GetTokenInformation(tok, TokenUser, userBuf_.data(), needed, &needed)) {
+            ::CloseHandle(tok);
+            return;
+        }
+        ::CloseHandle(tok);
+
+        auto* tu = reinterpret_cast<TOKEN_USER*>(userBuf_.data());
+        EXPLICIT_ACCESSW ea{};
+        ea.grfAccessPermissions = GENERIC_ALL;
+        ea.grfAccessMode = SET_ACCESS;
+        ea.grfInheritance = NO_INHERITANCE;
+        ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        ea.Trustee.TrusteeType = TRUSTEE_IS_USER;
+        ea.Trustee.ptstrName = reinterpret_cast<LPWSTR>(tu->User.Sid);
+
+        if (::SetEntriesInAclW(1, &ea, nullptr, &dacl_) != ERROR_SUCCESS || dacl_ == nullptr) {
+            dacl_ = nullptr;
+            return;
+        }
+        if (!::InitializeSecurityDescriptor(&sd_, SECURITY_DESCRIPTOR_REVISION)
+            || !::SetSecurityDescriptorDacl(&sd_, TRUE, dacl_, FALSE)
+            || !::SetSecurityDescriptorControl(&sd_, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) {
+            ::LocalFree(dacl_);
+            dacl_ = nullptr;
+            return;
+        }
+        sa_.nLength = sizeof(sa_);
+        sa_.lpSecurityDescriptor = &sd_;
+        sa_.bInheritHandle = FALSE;
+        valid_ = true;
+    }
+
+    ~WinSelfOnlySecurity()
+    {
+        if (dacl_ != nullptr) ::LocalFree(dacl_);
+    }
+
+    WinSelfOnlySecurity(const WinSelfOnlySecurity&) = delete;
+    WinSelfOnlySecurity& operator=(const WinSelfOnlySecurity&) = delete;
+
+    SECURITY_ATTRIBUTES* get() { return valid_ ? &sa_ : nullptr; }
+
+private:
+    std::vector<std::uint8_t> userBuf_;
+    PACL dacl_ = nullptr;
+    SECURITY_DESCRIPTOR sd_{};
+    SECURITY_ATTRIBUTES sa_{};
+    bool valid_ = false;
+};
+
+bool isAsciiAlpha(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+#endif
+
 bool createPipeCloExec(int pfd[2])
 {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = nullptr;
+    sa.bInheritHandle = FALSE;
+    HANDLE hRd = INVALID_HANDLE_VALUE;
+    HANDLE hWr = INVALID_HANDLE_VALUE;
+    if (!::CreatePipe(&hRd, &hWr, &sa, static_cast<DWORD>(kPipeReadChunkBytes))) return false;
+    const int rfd = ::_open_osfhandle(reinterpret_cast<intptr_t>(hRd), _O_RDONLY | _O_BINARY);
+    if (rfd < 0) {
+        ::CloseHandle(hRd);
+        ::CloseHandle(hWr);
+        return false;
+    }
+    const int wfd = ::_open_osfhandle(reinterpret_cast<intptr_t>(hWr), _O_WRONLY | _O_BINARY);
+    if (wfd < 0) {
+        ::_close(rfd);
+        ::CloseHandle(hWr);
+        return false;
+    }
+    pfd[0] = rfd;
+    pfd[1] = wfd;
+    return true;
+#elif defined(__APPLE__)
     if (::pipe(pfd) != 0) return false;
     for (int i = 0; i < 2; ++i) {
         const int fl = ::fcntl(pfd[i], F_GETFD);
@@ -72,7 +210,11 @@ bool createPipeCloExec(int pfd[2])
 // for filesystems where `F_FULLFSYNC` returns ENOTSUP / EINVAL.
 int syncFileFd(int fd)
 {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    const intptr_t raw = ::_get_osfhandle(fd);
+    if (raw == -1) return -1;
+    return ::FlushFileBuffers(reinterpret_cast<HANDLE>(raw)) ? 0 : -1;
+#elif defined(__APPLE__)
     if (::fcntl(fd, F_FULLFSYNC) == 0) return 0;
     if (errno == ENOTSUP || errno == EINVAL) return ::fsync(fd);
     return -1;
@@ -84,7 +226,9 @@ int syncFileFd(int fd)
 std::string randomHex(std::size_t numBytes)
 {
     std::vector<std::uint8_t> buf(numBytes, 0);
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    (void)::BCryptGenRandom(nullptr, buf.data(), static_cast<ULONG>(buf.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+#elif defined(__APPLE__)
     ::arc4random_buf(buf.data(), numBytes);
 #else
     std::size_t got = 0;
@@ -203,6 +347,17 @@ bool writeAllFd(int fd, const void* data, std::size_t len)
     const auto* p = static_cast<const std::uint8_t*>(data);
     std::size_t written = 0;
     while (written < len) {
+#if defined(_WIN32)
+        const intptr_t raw = ::_get_osfhandle(fd);
+        if (raw == -1) return false;
+        DWORD wrote = 0;
+        const DWORD chunk
+            = static_cast<DWORD>(std::min<std::size_t>(len - written, static_cast<std::size_t>(1024u * 1024u)));
+        if (!::WriteFile(reinterpret_cast<HANDLE>(raw), p + written, chunk, &wrote, nullptr) || wrote == 0) {
+            return false;
+        }
+        written += static_cast<std::size_t>(wrote);
+#else
         const ssize_t n = ::write(fd, p + written, len - written);
         if (n > 0) {
             written += static_cast<std::size_t>(n);
@@ -210,14 +365,49 @@ bool writeAllFd(int fd, const void* data, std::size_t len)
         }
         if (n < 0 && errno == EINTR) continue;
         return false;
+#endif
     }
     return true;
 }
 
 bool splitParentAndBase(const std::string& absPath, std::string& parentDir, std::string& baseName)
 {
-    if (absPath.empty() || absPath[0] != '/') return false;
+    if (absPath.empty()) return false;
     if (absPath.find('\0') != std::string::npos) return false;
+#if defined(_WIN32)
+    // [P6-C4] Support Windows drive-letter (`C:/...`, `C:\...`) and UNC (`//srv/share/...`,
+    // `\\srv\share\...`) absolute paths returned by QFileDialog.
+    const bool isDrive = absPath.size() >= 4u && isAsciiAlpha(absPath[0]) && absPath[1] == ':'
+        && (absPath[2] == '/' || absPath[2] == '\\');
+    const bool isUnc = absPath.size() >= 5u
+        && ((absPath[0] == '/' && absPath[1] == '/') || (absPath[0] == '\\' && absPath[1] == '\\'));
+    if (!isDrive && !isUnc) return false;
+
+    const std::size_t slash = absPath.find_last_of("/\\");
+    if (slash == std::string::npos) return false;
+    baseName = absPath.substr(slash + 1u);
+    if (baseName.empty() || baseName == "." || baseName == "..") return false;
+    if (baseName.find('/') != std::string::npos || baseName.find('\\') != std::string::npos
+        || baseName.find(':') != std::string::npos) {
+        return false;
+    }
+
+    if (isDrive) {
+        if (slash < 2u) return false;
+        parentDir = (slash == 2u) ? absPath.substr(0, 3u) : absPath.substr(0, slash);
+        return true;
+    }
+
+    // UNC: require `\\server\share\...` so parentDir includes both server and share.
+    const std::size_t srvEnd = absPath.find_first_of("/\\", 2u);
+    if (srvEnd == std::string::npos || srvEnd == 2u) return false;
+    const std::size_t shareEnd = absPath.find_first_of("/\\", srvEnd + 1u);
+    if (shareEnd == std::string::npos || shareEnd == srvEnd + 1u) return false;
+    if (slash < shareEnd) return false;
+    parentDir = absPath.substr(0, slash);
+    return true;
+#else
+    if (absPath[0] != '/') return false;
     const std::size_t slash = absPath.rfind('/');
     if (slash == std::string::npos) return false;
     baseName = absPath.substr(slash + 1);
@@ -225,6 +415,7 @@ bool splitParentAndBase(const std::string& absPath, std::string& parentDir, std:
     if (baseName.find('/') != std::string::npos || baseName.find('\\') != std::string::npos) return false;
     parentDir = (slash == 0) ? "/" : absPath.substr(0, slash);
     return true;
+#endif
 }
 
 QString sanitizeErrorText(const QString& raw, const QString& fallback)
@@ -364,12 +555,44 @@ std::vector<SaveRecord> loadSaveRecordsFromDisk(const std::string& path)
 {
     std::vector<SaveRecord> out;
     if (path.empty()) return out;
+    std::string content;
+#if defined(_WIN32)
+    const std::wstring pathW = toWinPathW(path);
+    if (pathW.empty()) return out;
+    HANDLE h = ::CreateFileW(pathW.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return out;
+    if (::GetFileType(h) != FILE_TYPE_DISK) {
+        ::CloseHandle(h);
+        return out;
+    }
+    FILE_BASIC_INFO binfo{};
+    LARGE_INTEGER fsize{};
+    if (!::GetFileInformationByHandleEx(h, FileBasicInfo, &binfo, sizeof(binfo))
+        || (binfo.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE))
+            != 0
+        || !::GetFileSizeEx(h, &fsize) || fsize.QuadPart < 0 || fsize.QuadPart > 1024LL * 1024LL) {
+        ::CloseHandle(h);
+        return out;
+    }
+    content.resize(static_cast<std::size_t>(fsize.QuadPart), '\0');
+    std::size_t got = 0;
+    while (got < content.size()) {
+        DWORD n = 0;
+        if (!::ReadFile(h, content.data() + got, static_cast<DWORD>(content.size() - got), &n, nullptr) || n == 0) {
+            break;
+        }
+        got += static_cast<std::size_t>(n);
+    }
+    ::CloseHandle(h);
+    content.resize(got);
+#else
     ScopedFd fd(::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
     if (!fd.valid()) return out;
     struct stat st{};
     if (::fstat(fd.get(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > static_cast<off_t>(1024) * 1024) return out;
 
-    std::string content(static_cast<std::size_t>(st.st_size), '\0');
+    content.resize(static_cast<std::size_t>(st.st_size), '\0');
     std::size_t got = 0;
     while (got < content.size()) {
         const ssize_t n = ::read(fd.get(), content.data() + got, content.size() - got);
@@ -380,6 +603,7 @@ std::vector<SaveRecord> loadSaveRecordsFromDisk(const std::string& path)
         got += static_cast<std::size_t>(n);
     }
     content.resize(got);
+#endif
 
     std::istringstream iss(content);
     std::string line;
@@ -416,9 +640,6 @@ bool persistSaveRecordsToDisk(const std::string& path, const std::vector<SaveRec
     std::string baseName;
     if (!splitParentAndBase(path, parentDir, baseName)) return false;
 
-    ScopedFd dirFd(::open(parentDir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-    if (!dirFd.valid()) return false;
-
     std::string payload;
     for (const auto& r : records) {
         if (r.pending) {
@@ -430,6 +651,41 @@ bool persistSaveRecordsToDisk(const std::string& path, const std::vector<SaveRec
     }
 
     const std::string tmpBase = "." + baseName + ".tmp-" + randomHex(6);
+#if defined(_WIN32)
+    const std::string sep = (!parentDir.empty() && (parentDir.back() == '/' || parentDir.back() == '\\')) ? "" : "\\";
+    const std::wstring tmpW = toWinPathW(parentDir + sep + tmpBase);
+    const std::wstring dstW = toWinPathW(path);
+    if (tmpW.empty() || dstW.empty()) return false;
+    WinSelfOnlySecurity sec;
+    HANDLE h = ::CreateFileW(tmpW.c_str(), GENERIC_WRITE, 0, sec.get(), CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    std::size_t written = 0;
+    while (written < payload.size()) {
+        DWORD n = 0;
+        const DWORD chunk = static_cast<DWORD>(payload.size() - written);
+        if (!::WriteFile(h, payload.data() + written, chunk, &n, nullptr) || n == 0) {
+            ::CloseHandle(h);
+            ::DeleteFileW(tmpW.c_str());
+            return false;
+        }
+        written += static_cast<std::size_t>(n);
+    }
+    if (!::FlushFileBuffers(h)) {
+        ::CloseHandle(h);
+        ::DeleteFileW(tmpW.c_str());
+        return false;
+    }
+    ::CloseHandle(h);
+    if (!::MoveFileExW(tmpW.c_str(), dstW.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        ::DeleteFileW(tmpW.c_str());
+        return false;
+    }
+    return true;
+#else
+    ScopedFd dirFd(::open(parentDir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (!dirFd.valid()) return false;
+
     ScopedFd tmpFd(::openat(dirFd.get(), tmpBase.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
     if (!tmpFd.valid()) return false;
     if (!payload.empty() && !writeAllFd(tmpFd.get(), payload.data(), payload.size())) {
@@ -449,6 +705,7 @@ bool persistSaveRecordsToDisk(const std::string& path, const std::vector<SaveRec
     }
     (void)syncFileFd(dirFd.get());
     return true;
+#endif
 }
 
 ChannelMessage makeErrorMsg(
@@ -473,6 +730,7 @@ struct FormAFileService::Impl {
         std::string tempAbsPath;
         std::string tempBaseName;
         std::string chosenBaseName;
+        std::string chosenAbsPath;
         std::uint64_t expectedDev = 0;
         std::uint64_t expectedIno = 0;
         std::uint64_t maxBytes = 0;
@@ -481,9 +739,17 @@ struct FormAFileService::Impl {
         ScopedFd dirFd;
         ScopedFd tempFd;
         ScopedFd pipeRd;
+#if defined(_WIN32)
+        HANDLE wakeEv = nullptr;
+        ~ActiveSave()
+        {
+            if (wakeEv != nullptr) ::CloseHandle(wakeEv);
+        }
+#else
         ScopedFd wakeRd;
 #if defined(__APPLE__)
         ScopedFd wakeWr;
+#endif
 #endif
 
         std::mutex mu;
@@ -497,7 +763,9 @@ struct FormAFileService::Impl {
 
         void wake()
         {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+            if (wakeEv != nullptr) (void)::SetEvent(wakeEv);
+#elif defined(__APPLE__)
             if (wakeWr.valid()) {
                 const std::uint8_t one = 1;
                 const ssize_t ignored = ::write(wakeWr.get(), &one, sizeof(one));
@@ -636,6 +904,26 @@ void FormAFileService::Impl::runSaveWorker(
     auto unlinkMatchedTemp = [&]() {
         save->pipeRd.reset();
         save->tempFd.reset();
+#if defined(_WIN32)
+        const std::wstring tmpW = toWinPathW(save->tempAbsPath);
+        if (!tmpW.empty()) {
+            HANDLE h = ::CreateFileW(tmpW.c_str(), FILE_READ_ATTRIBUTES | DELETE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                std::uint64_t dev = 0;
+                std::uint64_t ino = 0;
+                std::uint64_t sz = 0;
+                std::uint32_t nlink = 0;
+                DWORD attrs = 0;
+                const bool ok = winFileIdentity(h, dev, ino, sz, nlink, attrs)
+                    && (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) == 0
+                    && nlink == 1u && dev == save->expectedDev && ino == save->expectedIno;
+                ::CloseHandle(h);
+                if (ok) (void)::DeleteFileW(tmpW.c_str());
+            }
+        }
+#else
         if (!save->dirFd.valid()) return;
         struct stat lst{};
         if (::fstatat(save->dirFd.get(), save->tempBaseName.c_str(), &lst, AT_SYMLINK_NOFOLLOW) == 0
@@ -644,6 +932,7 @@ void FormAFileService::Impl::runSaveWorker(
             (void)::unlinkat(save->dirFd.get(), save->tempBaseName.c_str(), 0);
         }
         save->dirFd.reset();
+#endif
     };
 
     auto finish = [&](bool committed, bool sendReply, std::uint64_t replySeq, const std::string& errCode,
@@ -691,9 +980,83 @@ void FormAFileService::Impl::runSaveWorker(
                 return;
             }
             if (bytesRead == expectedBytes) {
-                // [Q3-C5, PRESENTATION-PROFILE.md §8.3 l.453-454] Perform ONE non-blocking 1-byte
-                // read to catch extra trailing bytes already queued in the pipe; if EOF or EAGAIN,
+                // [Q3-C5, PRESENTATION-PROFILE.md §8.3 l.453-454] Perform ONE non-blocking check
+                // for extra trailing bytes already queued in the pipe; if EOF or none queued,
                 // close pipeRd immediately (even if view still holds a dup of pipeWr) and commit.
+#if defined(_WIN32)
+                if (!pipeEof && save->pipeRd.valid()) {
+                    const intptr_t rawP = ::_get_osfhandle(save->pipeRd.get());
+                    if (rawP != -1) {
+                        DWORD avail = 0;
+                        if (::PeekNamedPipe(reinterpret_cast<HANDLE>(rawP), nullptr, 0, nullptr, &avail, nullptr)) {
+                            if (avail > 0) {
+                                finish(false, true, doneSeq, "size-mismatch",
+                                    "extra bytes present after declared save_done size");
+                                return;
+                            }
+                        } else if (::GetLastError() != ERROR_BROKEN_PIPE) {
+                            finish(false, true, doneSeq, "io-error", "pipe read error during save commit");
+                            return;
+                        }
+                    }
+                }
+                save->pipeRd.reset();
+
+                const std::wstring tmpW = toWinPathW(save->tempAbsPath);
+                const std::wstring dstW = toWinPathW(save->chosenAbsPath);
+                const intptr_t rawTmp = save->tempFd.valid() ? ::_get_osfhandle(save->tempFd.get()) : -1;
+                if (rawTmp == -1 || tmpW.empty() || dstW.empty()) {
+                    finish(false, true, doneSeq, "io-error", "save temporary file identity check failed");
+                    return;
+                }
+                std::uint64_t fDev = 0;
+                std::uint64_t fIno = 0;
+                std::uint64_t fSz = 0;
+                std::uint32_t fNlink = 0;
+                DWORD fAttrs = 0;
+                if (!winFileIdentity(reinterpret_cast<HANDLE>(rawTmp), fDev, fIno, fSz, fNlink, fAttrs)
+                    || fDev != save->expectedDev || fIno != save->expectedIno || fNlink != 1u
+                    || (fAttrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE))
+                        != 0) {
+                    finish(false, true, doneSeq, "io-error", "save temporary file identity check failed");
+                    return;
+                }
+                {
+                    HANDLE probe = ::CreateFileW(tmpW.c_str(), FILE_READ_ATTRIBUTES,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+                    if (probe == INVALID_HANDLE_VALUE) {
+                        finish(false, true, doneSeq, "io-error", "save temporary file identity check failed");
+                        return;
+                    }
+                    std::uint64_t pDev = 0;
+                    std::uint64_t pIno = 0;
+                    std::uint64_t pSz = 0;
+                    std::uint32_t pNlink = 0;
+                    DWORD pAttrs = 0;
+                    const bool match = winFileIdentity(probe, pDev, pIno, pSz, pNlink, pAttrs) && pDev == fDev
+                        && pIno == fIno && pNlink == 1u
+                        && (pAttrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE))
+                            == 0;
+                    ::CloseHandle(probe);
+                    if (!match) {
+                        finish(false, true, doneSeq, "io-error", "save temporary file identity check failed");
+                        return;
+                    }
+                }
+                if (syncFileFd(save->tempFd.get()) != 0) {
+                    finish(false, true, doneSeq, "io-error", "fsync on temporary save file failed");
+                    return;
+                }
+                // Windows requires closing the open handle before atomic MoveFileExW replace.
+                save->tempFd.reset();
+                if (!::MoveFileExW(tmpW.c_str(), dstW.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                    finish(false, true, doneSeq, "io-error", "atomic rename of saved file failed");
+                    return;
+                }
+                finish(true, true, doneSeq, "", "");
+                return;
+#else
                 if (!pipeEof && save->pipeRd.valid()) {
                     char extra = 0;
                     ssize_t r = -1;
@@ -739,6 +1102,7 @@ void FormAFileService::Impl::runSaveWorker(
                 save->dirFd.reset();
                 finish(true, true, doneSeq, "", "");
                 return;
+#endif
             }
             // bytesRead < expectedBytes
             if (pipeEof) {
@@ -756,6 +1120,73 @@ void FormAFileService::Impl::runSaveWorker(
         }
         const int waitMs = static_cast<int>(std::max<std::int64_t>(1, save->idleTimeoutMs - elapsedMs));
 
+#if defined(_WIN32)
+        bool madeProgress = false;
+        if (!pipeEof && save->pipeRd.valid()) {
+            const intptr_t rawP = ::_get_osfhandle(save->pipeRd.get());
+            if (rawP == -1) {
+                finish(false, doneReceived, doneSeq, "io-error", "invalid pipe handle during save");
+                return;
+            }
+            HANDLE hPipe = reinterpret_cast<HANDLE>(rawP);
+            for (;;) {
+                DWORD avail = 0;
+                if (!::PeekNamedPipe(hPipe, nullptr, 0, nullptr, &avail, nullptr)) {
+                    const DWORD pe = ::GetLastError();
+                    if (pe == ERROR_BROKEN_PIPE) {
+                        pipeEof = true;
+                        madeProgress = true;
+                        break;
+                    }
+                    finish(false, doneReceived, doneSeq, "io-error", "pipe peek error during save");
+                    return;
+                }
+                if (avail == 0) break;
+                std::size_t toRead = std::min<std::size_t>(buf.size(), static_cast<std::size_t>(avail));
+                if (doneReceived && bytesRead < expectedBytes) {
+                    const std::uint64_t rem = expectedBytes - bytesRead;
+                    if (rem < static_cast<std::uint64_t>(toRead)) toRead = static_cast<std::size_t>(rem) + 1u;
+                }
+                DWORD got = 0;
+                if (!::ReadFile(hPipe, buf.data(), static_cast<DWORD>(toRead), &got, nullptr)) {
+                    const DWORD re = ::GetLastError();
+                    if (re == ERROR_BROKEN_PIPE) {
+                        pipeEof = true;
+                        madeProgress = true;
+                        break;
+                    }
+                    finish(false, doneReceived, doneSeq, "io-error", "pipe read error during save");
+                    return;
+                }
+                if (got == 0) {
+                    pipeEof = true;
+                    madeProgress = true;
+                    break;
+                }
+                const auto chunk = static_cast<std::uint64_t>(got);
+                if (chunk > save->maxBytes - bytesRead) {
+                    finish(false, doneReceived, doneSeq, "too-large", "save stream exceeded maximum size limit");
+                    return;
+                }
+                if (!writeAllFd(save->tempFd.get(), buf.data(), static_cast<std::size_t>(got))) {
+                    finish(false, doneReceived, doneSeq, "io-error", "write to temporary save file failed");
+                    return;
+                }
+                bytesRead += chunk;
+                lastProgress = std::chrono::steady_clock::now();
+                madeProgress = true;
+                if (doneReceived && bytesRead >= expectedBytes) break;
+            }
+        }
+        if (!madeProgress) {
+            const DWORD sliceMs = static_cast<DWORD>(std::min<int>(waitMs, 5));
+            if (save->wakeEv != nullptr) {
+                (void)::WaitForSingleObject(save->wakeEv, sliceMs);
+            } else {
+                ::Sleep(sliceMs);
+            }
+        }
+#else
         struct pollfd pfds[2];
         pfds[0].fd = (!pipeEof && save->pipeRd.valid()) ? save->pipeRd.get() : -1;
         pfds[0].events = POLLIN;
@@ -810,6 +1241,7 @@ void FormAFileService::Impl::runSaveWorker(
                 return;
             }
         }
+#endif
     }
 }
 
@@ -919,7 +1351,9 @@ int FormAFileService::cleanupAtStart()
     if (d_->recordsPathUtf8.empty()) return 0;
     const std::vector<SaveRecord> diskRecords = loadSaveRecordsFromDisk(d_->recordsPathUtf8);
     int unlinked = 0;
+#if !defined(_WIN32)
     const uid_t myUid = ::geteuid();
+#endif
 
     for (const auto& rec : diskRecords) {
         std::string parentDir;
@@ -927,6 +1361,33 @@ int FormAFileService::cleanupAtStart()
         if (!splitParentAndBase(rec.tempAbsPath, parentDir, baseName)) continue;
         if (!isValidSaveTempBaseName(baseName, d_->deploymentToken)) continue;
 
+#if defined(_WIN32)
+        const std::wstring pathW = toWinPathW(rec.tempAbsPath);
+        if (pathW.empty()) continue;
+        HANDLE h = ::CreateFileW(pathW.c_str(), FILE_READ_ATTRIBUTES | DELETE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        std::uint64_t dev = 0;
+        std::uint64_t ino = 0;
+        std::uint64_t sz = 0;
+        std::uint32_t nlink = 0;
+        DWORD attrs = 0;
+        bool matched = false;
+        if (::GetFileType(h) == FILE_TYPE_DISK && winFileIdentity(h, dev, ino, sz, nlink, attrs)
+            && (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) == 0
+            && nlink == 1u) {
+            if (rec.pending) {
+                matched = (sz == 0u);
+            } else {
+                matched = (dev == rec.dev && ino == rec.ino);
+            }
+        }
+        ::CloseHandle(h);
+        if (matched && ::DeleteFileW(pathW.c_str())) {
+            ++unlinked;
+        }
+#else
         struct stat st{};
         if (::lstat(rec.tempAbsPath.c_str(), &st) != 0) continue;
         if (!S_ISREG(st.st_mode)) continue;
@@ -943,6 +1404,7 @@ int FormAFileService::cleanupAtStart()
         if (matched && ::unlink(rec.tempAbsPath.c_str()) == 0) {
             ++unlinked;
         }
+#endif
     }
 
     d_->liveRecords.clear();
@@ -1045,14 +1507,58 @@ void FormAFileService::handlePickReq(const QString& viewKey, const QString& modu
             d_->reapFinishedPickWorkers();
             auto pw = std::make_unique<Impl::PickWorker>();
             Impl::PickWorker* pwRaw = pw.get();
-            pw->thread = std::thread(
-                [this, pwRaw, weakOwner, viewKey, expectedGen, seq, pathUtf8, cb = std::move(cb)]() mutable {
-                    ScopedFd fd(::open(pathUtf8.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
-                    int openErrno = errno;
+            pw->thread = std::thread([this, pwRaw, weakOwner, viewKey, expectedGen, seq, pathUtf8,
+                                         cb = std::move(cb)]() mutable {
+                ScopedFd fd;
+                bool ok = false;
+                std::uint64_t fileSize = 0u;
+                std::string errMsg;
+                std::string baseName;
+#if defined(_WIN32)
+                const std::wstring pathW = toWinPathW(pathUtf8);
+                HANDLE h = pathW.empty()
+                    ? INVALID_HANDLE_VALUE
+                    : ::CreateFileW(pathW.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                          FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+                if (h == INVALID_HANDLE_VALUE) {
+                    errMsg = "failed to open selected file";
+                } else {
+                    FILE_BASIC_INFO binfo{};
+                    LARGE_INTEGER fsize{};
+                    if (!::GetFileInformationByHandleEx(h, FileBasicInfo, &binfo, sizeof(binfo))) {
+                        ::CloseHandle(h);
+                        errMsg = "failed to inspect selected file";
+                    } else if ((binfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                        ::CloseHandle(h);
+                        errMsg = "refused symbolic link";
+                    } else if (::GetFileType(h) != FILE_TYPE_DISK
+                        || (binfo.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) != 0
+                        || !::GetFileSizeEx(h, &fsize) || fsize.QuadPart < 0) {
+                        ::CloseHandle(h);
+                        errMsg = "selected path is not a regular file";
+                    } else {
+                        std::string parentDir;
+                        if (!splitParentAndBase(pathUtf8, parentDir, baseName)
+                            || !lcn::qt_host::validateSuggestedFileName(baseName)) {
+                            ::CloseHandle(h);
+                            errMsg = "selected filename is not valid";
+                        } else {
+                            const int crtFd = ::_open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDONLY | _O_BINARY);
+                            if (crtFd < 0) {
+                                ::CloseHandle(h);
+                                errMsg = "failed to wrap selected file handle";
+                            } else {
+                                fd.reset(crtFd);
+                                fileSize = static_cast<std::uint64_t>(fsize.QuadPart);
+                                ok = true;
+                            }
+                        }
+                    }
+                }
+#else
+                    fd.reset(::open(pathUtf8.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+                    const int openErrno = errno;
                     struct stat st{};
-                    bool ok = false;
-                    std::string errMsg;
-                    std::string baseName;
                     if (!fd.valid()) {
                         errMsg = (openErrno == ELOOP) ? "refused symbolic link" : "failed to open selected file";
                     } else if (::fstat(fd.get(), &st) != 0 || !S_ISREG(st.st_mode)) {
@@ -1065,44 +1571,45 @@ void FormAFileService::handlePickReq(const QString& viewKey, const QString& modu
                             fd.reset();
                             errMsg = "selected filename is not valid";
                         } else {
+                            fileSize = static_cast<std::uint64_t>(st.st_size);
                             ok = true;
                         }
                     }
+#endif
 
-                    auto sharedFd = std::make_shared<ScopedFd>(std::move(fd));
-                    const std::uint64_t fileSize = ok ? static_cast<std::uint64_t>(st.st_size) : 0u;
-                    QMetaObject::invokeMethod(
-                        weakOwner.data(),
-                        [this, weakOwner, viewKey, expectedGen, seq, ok, errMsg, baseName, fileSize, sharedFd,
-                            cb = std::move(cb)]() mutable {
-                            if (!weakOwner) return;
-                            auto it = d_->views.find(viewKey);
-                            if (it == d_->views.end() || it->second.generation != expectedGen) return;
-                            if (it->second.inFlightPickOpens > 0u) --it->second.inFlightPickOpens;
-                            if (!ok) {
-                                cb(makeErrorMsg(ChannelMsgKind::PickErr, seq, 0, "io-error", errMsg), ScopedFd{});
-                                return;
-                            }
-                            if (it->second.openPickIds.size() >= lcn::qt_host::kFormAMaxOpenPickFds) {
-                                cb(makeErrorMsg(ChannelMsgKind::PickErr, seq, 0, "limit-reached",
-                                       "maximum open picked files reached"),
-                                    ScopedFd{});
-                                return;
-                            }
-                            const std::uint64_t id = d_->nextHandleId++;
-                            it->second.openPickIds.insert(id);
+                auto sharedFd = std::make_shared<ScopedFd>(std::move(fd));
+                QMetaObject::invokeMethod(
+                    weakOwner.data(),
+                    [this, weakOwner, viewKey, expectedGen, seq, ok, errMsg, baseName, fileSize, sharedFd,
+                        cb = std::move(cb)]() mutable {
+                        if (!weakOwner) return;
+                        auto it = d_->views.find(viewKey);
+                        if (it == d_->views.end() || it->second.generation != expectedGen) return;
+                        if (it->second.inFlightPickOpens > 0u) --it->second.inFlightPickOpens;
+                        if (!ok) {
+                            cb(makeErrorMsg(ChannelMsgKind::PickErr, seq, 0, "io-error", errMsg), ScopedFd{});
+                            return;
+                        }
+                        if (it->second.openPickIds.size() >= lcn::qt_host::kFormAMaxOpenPickFds) {
+                            cb(makeErrorMsg(ChannelMsgKind::PickErr, seq, 0, "limit-reached",
+                                   "maximum open picked files reached"),
+                                ScopedFd{});
+                            return;
+                        }
+                        const std::uint64_t id = d_->nextHandleId++;
+                        it->second.openPickIds.insert(id);
 
-                            ChannelMessage resp;
-                            resp.kind = ChannelMsgKind::PickOk;
-                            resp.seq = seq;
-                            resp.id = id;
-                            resp.name = baseName;
-                            resp.size = fileSize;
-                            cb(resp, std::move(*sharedFd));
-                        },
-                        Qt::QueuedConnection);
-                    pwRaw->done.store(true, std::memory_order_release);
-                });
+                        ChannelMessage resp;
+                        resp.kind = ChannelMsgKind::PickOk;
+                        resp.seq = seq;
+                        resp.id = id;
+                        resp.name = baseName;
+                        resp.size = fileSize;
+                        cb(resp, std::move(*sharedFd));
+                    },
+                    Qt::QueuedConnection);
+                pwRaw->done.store(true, std::memory_order_release);
+            });
             d_->pickWorkers.push_back(std::move(pw));
         });
 }
@@ -1209,6 +1716,117 @@ void FormAFileService::handleSaveReq(const QString& viewKey, const QString& modu
                 return;
             }
 
+            // [PRESENTATION-PROFILE.md §8.3 l.446-448; Q3-R2] `.<chosen_trunc>.<deployment>-save-<12hex>`.
+            std::string chosenTrunc = truncateUtf8Boundary(chosenBaseName, kMaxSaveChosenPrefixBytes);
+            if (chosenTrunc.empty() || !lcn::qt_host::validateSuggestedFileName(chosenTrunc)) {
+                chosenTrunc = "file";
+            }
+            const std::string tempBaseName = "." + chosenTrunc + "." + d_->deploymentToken + "-save-" + randomHex(6);
+
+#if defined(_WIN32)
+            const std::wstring parentW = toWinPathW(parentDir);
+            const DWORD parentAttrs = parentW.empty() ? INVALID_FILE_ATTRIBUTES : ::GetFileAttributesW(parentW.c_str());
+            if (parentAttrs == INVALID_FILE_ATTRIBUTES || (parentAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "cannot open destination directory"),
+                    ScopedFd{});
+                return;
+            }
+            const std::string sep
+                = (!parentDir.empty() && (parentDir.back() == '/' || parentDir.back() == '\\')) ? "" : "\\";
+            const std::string tempAbsPath = parentDir + sep + tempBaseName;
+            const std::string chosenAbsPath = parentDir + sep + chosenBaseName;
+            const std::wstring dstW = toWinPathW(chosenAbsPath);
+            const std::wstring tmpW = toWinPathW(tempAbsPath);
+            if (!dstW.empty()) {
+                const DWORD dstAttrs = ::GetFileAttributesW(dstW.c_str());
+                if (dstAttrs != INVALID_FILE_ATTRIBUTES && (dstAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                    cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "save target is a directory"),
+                        ScopedFd{});
+                    return;
+                }
+            }
+
+            d_->addPendingRecord(tempAbsPath);
+
+            WinSelfOnlySecurity sec;
+            HANDLE hTmp = tmpW.empty() ? INVALID_HANDLE_VALUE
+                                       : ::CreateFileW(tmpW.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, sec.get(),
+                                             CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (hTmp == INVALID_HANDLE_VALUE) {
+                d_->removeRecord(tempAbsPath);
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "failed to create temporary save file"),
+                    ScopedFd{});
+                return;
+            }
+
+            std::uint64_t tmpDev = 0;
+            std::uint64_t tmpIno = 0;
+            std::uint64_t tmpSz = 0;
+            std::uint32_t tmpNlink = 0;
+            DWORD tmpAttrs = 0;
+            if (!winFileIdentity(hTmp, tmpDev, tmpIno, tmpSz, tmpNlink, tmpAttrs)
+                || (tmpAttrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE))
+                    != 0) {
+                ::CloseHandle(hTmp);
+                ::DeleteFileW(tmpW.c_str());
+                d_->removeRecord(tempAbsPath);
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "failed to stat temporary save file"),
+                    ScopedFd{});
+                return;
+            }
+            const int tmpCrtFd = ::_open_osfhandle(reinterpret_cast<intptr_t>(hTmp), _O_WRONLY | _O_BINARY);
+            if (tmpCrtFd < 0) {
+                ::CloseHandle(hTmp);
+                ::DeleteFileW(tmpW.c_str());
+                d_->removeRecord(tempAbsPath);
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "failed to wrap temporary save handle"),
+                    ScopedFd{});
+                return;
+            }
+            ScopedFd tempFd(tmpCrtFd);
+
+            // [P6-C4] Record NTFS (dwVolumeSerialNumber, 64-bit FileIndex) BEFORE sending save_ok.
+            d_->promoteRecordToActive(tempAbsPath, tmpDev, tmpIno);
+
+            int pfd[2] = {-1, -1};
+            if (!createPipeCloExec(pfd)) {
+                tempFd.reset();
+                ::DeleteFileW(tmpW.c_str());
+                d_->removeRecord(tempAbsPath);
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "failed to create save pipe"), ScopedFd{});
+                return;
+            }
+            ScopedFd pipeRd(pfd[0]);
+            ScopedFd pipeWr(pfd[1]);
+
+            HANDLE wakeEv = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (wakeEv == nullptr) {
+                pipeRd.reset();
+                pipeWr.reset();
+                tempFd.reset();
+                ::DeleteFileW(tmpW.c_str());
+                d_->removeRecord(tempAbsPath);
+                cb(makeErrorMsg(ChannelMsgKind::SaveErr, seq, 0, "io-error", "failed to create worker wake event"),
+                    ScopedFd{});
+                return;
+            }
+
+            auto save = std::make_shared<Impl::ActiveSave>();
+            save->viewKey = viewKey;
+            save->viewGen = expectedGen;
+            save->id = d_->nextHandleId++;
+            save->tempAbsPath = tempAbsPath;
+            save->tempBaseName = tempBaseName;
+            save->chosenBaseName = chosenBaseName;
+            save->chosenAbsPath = chosenAbsPath;
+            save->expectedDev = tmpDev;
+            save->expectedIno = tmpIno;
+            save->maxBytes = d_->options.maxSaveBytes;
+            save->idleTimeoutMs = d_->options.saveIdleTimeoutMs;
+            save->tempFd = std::move(tempFd);
+            save->pipeRd = std::move(pipeRd);
+            save->wakeEv = wakeEv;
+#else
             // [Q3-C5] Anchor save operation to parent `dirFd`.
             ScopedFd dirFd(::open(parentDir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
             if (!dirFd.valid()) {
@@ -1224,12 +1842,6 @@ void FormAFileService::handleSaveReq(const QString& viewKey, const QString& modu
                 return;
             }
 
-            // [PRESENTATION-PROFILE.md §8.3 l.446-448; Q3-R2] `.<chosen_trunc>.<deployment>-save-<12hex>`.
-            std::string chosenTrunc = truncateUtf8Boundary(chosenBaseName, kMaxSaveChosenPrefixBytes);
-            if (chosenTrunc.empty() || !lcn::qt_host::validateSuggestedFileName(chosenTrunc)) {
-                chosenTrunc = "file";
-            }
-            const std::string tempBaseName = "." + chosenTrunc + "." + d_->deploymentToken + "-save-" + randomHex(6);
             const std::string tempAbsPath
                 = (parentDir == "/") ? ("/" + tempBaseName) : (parentDir + "/" + tempBaseName);
 
@@ -1327,6 +1939,7 @@ void FormAFileService::handleSaveReq(const QString& viewKey, const QString& modu
             save->wakeRd = std::move(wakeRd);
 #if defined(__APPLE__)
             save->wakeWr = std::move(wakeWr);
+#endif
 #endif
 
             vit->second.activeSaves.emplace(save->id, save);

@@ -1,14 +1,24 @@
 #include "FormBViewBridge.hpp"
 
+#include <QCoreApplication>
 #include <QMetaObject>
 #include <QPointer>
+#include <QThread>
 #include <QVariantMap>
 
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <limits>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <io.h>
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 
 namespace lcn::qt_host {
 namespace {
@@ -227,11 +237,34 @@ quint64 FormBViewBridge::requestPickFile(const QString& title, const QVariantLis
 
 QByteArray FormBViewBridge::readPickedFile(quint64 id, qint64 offset, int maxBytes)
 {
+    // [P6-C4] Enforce GUI-thread affinity so per-pickId handle reads are serialized (critical on
+    // Windows where ReadFile(..., &ov) on a synchronous handle updates the shared file pointer).
+    const QCoreApplication* app = QCoreApplication::instance();
+    if (app != nullptr && QThread::currentThread() != app->thread()) return {};
     if (cut_ || offset < 0 || maxBytes <= 0) return {};
     const auto it = openPicks_.find(id);
     if (it == openPicks_.end() || !it->second.fd.valid()) return {};
     const int capped = std::min(maxBytes, 1024 * 1024);
     QByteArray buf(capped, Qt::Uninitialized);
+#if defined(_WIN32)
+    const intptr_t rawH = ::_get_osfhandle(it->second.fd.get());
+    if (rawH == -1) return {};
+    HANDLE h = reinterpret_cast<HANDLE>(rawH);
+    OVERLAPPED ov{};
+    const auto uoff = static_cast<std::uint64_t>(offset);
+    ov.Offset = static_cast<DWORD>(uoff & 0xFFFFFFFFu);
+    ov.OffsetHigh = static_cast<DWORD>((uoff >> 32u) & 0xFFFFFFFFu);
+    DWORD got = 0;
+    const DWORD want = static_cast<DWORD>(std::min<std::uint64_t>(
+        static_cast<std::uint64_t>(capped), static_cast<std::uint64_t>(std::numeric_limits<DWORD>::max())));
+    if (!::ReadFile(h, buf.data(), want, &got, &ov)) {
+        if (::GetLastError() == ERROR_HANDLE_EOF) return {};
+        return {};
+    }
+    if (got == 0) return {};
+    buf.resize(static_cast<qsizetype>(got));
+    return buf;
+#else
     ssize_t n = 0;
     do {
         n = ::pread(it->second.fd.get(), buf.data(), static_cast<std::size_t>(capped), static_cast<off_t>(offset));
@@ -239,6 +272,7 @@ QByteArray FormBViewBridge::readPickedFile(quint64 id, qint64 offset, int maxByt
     if (n <= 0) return {};
     buf.resize(static_cast<qsizetype>(n));
     return buf;
+#endif
 }
 
 void FormBViewBridge::closePickedFile(quint64 id)
@@ -270,6 +304,17 @@ qint64 FormBViewBridge::writeSaveData(quint64 id, const QByteArray& bytes)
     std::size_t rem = static_cast<std::size_t>(bytes.size());
     std::size_t total = 0;
     while (rem > 0u) {
+#if defined(_WIN32)
+        const intptr_t rawH = ::_get_osfhandle(it->second.pipeWr.get());
+        if (rawH == -1) return -1;
+        DWORD wrote = 0;
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(rem, static_cast<std::size_t>(1024u * 1024u)));
+        if (!::WriteFile(reinterpret_cast<HANDLE>(rawH), ptr + total, chunk, &wrote, nullptr) || wrote == 0) {
+            return -1;
+        }
+        total += static_cast<std::size_t>(wrote);
+        rem -= static_cast<std::size_t>(wrote);
+#else
         ssize_t n = 0;
         do {
             n = ::write(it->second.pipeWr.get(), ptr + total, rem);
@@ -277,6 +322,7 @@ qint64 FormBViewBridge::writeSaveData(quint64 id, const QByteArray& bytes)
         if (n <= 0) return -1;
         total += static_cast<std::size_t>(n);
         rem -= static_cast<std::size_t>(n);
+#endif
     }
     it->second.written += total;
     return static_cast<qint64>(total);
@@ -308,6 +354,11 @@ bool FormBViewBridge::readPickedFileExact(
     quint64 id, quint64 offset, quint32 maxBytes, std::vector<std::uint8_t>& out, std::string& err)
 {
     out.clear();
+    const QCoreApplication* app = QCoreApplication::instance();
+    if (app != nullptr && QThread::currentThread() != app->thread()) {
+        err = "readPickedFileExact must be called on the Qt GUI thread";
+        return false;
+    }
     if (cut_) {
         err = "view bridge is closed";
         return false;
@@ -317,7 +368,11 @@ bool FormBViewBridge::readPickedFileExact(
         return false;
     }
     const std::size_t capped = std::min<std::size_t>(maxBytes, std::size_t{1024u} * 1024u);
+#if defined(_WIN32)
+    const auto maxOff = static_cast<quint64>(std::numeric_limits<std::int64_t>::max());
+#else
     const auto maxOff = static_cast<quint64>(std::numeric_limits<off_t>::max());
+#endif
     if (offset > maxOff || maxOff - offset < capped) {
         err = "read offset out of range";
         return false;
@@ -328,6 +383,31 @@ bool FormBViewBridge::readPickedFileExact(
         return false;
     }
     out.resize(capped);
+#if defined(_WIN32)
+    const intptr_t rawH = ::_get_osfhandle(it->second.fd.get());
+    if (rawH == -1) {
+        out.clear();
+        err = "invalid Win32 file handle";
+        return false;
+    }
+    OVERLAPPED ov{};
+    ov.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFu);
+    ov.OffsetHigh = static_cast<DWORD>((offset >> 32u) & 0xFFFFFFFFu);
+    DWORD got = 0;
+    const DWORD want = static_cast<DWORD>(capped);
+    if (!::ReadFile(reinterpret_cast<HANDLE>(rawH), out.data(), want, &got, &ov)) {
+        const DWORD e = ::GetLastError();
+        if (e == ERROR_HANDLE_EOF) {
+            out.clear();
+            return true;
+        }
+        out.clear();
+        err = "ReadFile failed with win32 error " + std::to_string(static_cast<unsigned long>(e));
+        return false;
+    }
+    out.resize(static_cast<std::size_t>(got));
+    return true;
+#else
     ssize_t n = 0;
     do {
         n = ::pread(it->second.fd.get(), out.data(), capped, static_cast<off_t>(offset));
@@ -339,6 +419,7 @@ bool FormBViewBridge::readPickedFileExact(
     }
     out.resize(static_cast<std::size_t>(n));
     return true;
+#endif
 }
 
 bool FormBViewBridge::writeSaveChunk(
@@ -363,6 +444,21 @@ bool FormBViewBridge::writeSaveChunk(
     }
     std::size_t total = 0;
     while (total < len) {
+#if defined(_WIN32)
+        const intptr_t rawH = ::_get_osfhandle(it->second.pipeWr.get());
+        if (rawH == -1) {
+            err = "invalid Win32 save pipe handle";
+            return false;
+        }
+        DWORD wrote = 0;
+        const DWORD chunk
+            = static_cast<DWORD>(std::min<std::size_t>(len - total, static_cast<std::size_t>(1024u * 1024u)));
+        if (!::WriteFile(reinterpret_cast<HANDLE>(rawH), data + total, chunk, &wrote, nullptr) || wrote == 0) {
+            err = "save pipe write failed";
+            return false;
+        }
+        total += static_cast<std::size_t>(wrote);
+#else
         ssize_t n = 0;
         do {
             n = ::write(it->second.pipeWr.get(), data + total, len - total);
@@ -372,6 +468,7 @@ bool FormBViewBridge::writeSaveChunk(
             return false;
         }
         total += static_cast<std::size_t>(n);
+#endif
     }
     it->second.written += total;
     totalWrittenOut = it->second.written;

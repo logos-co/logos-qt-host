@@ -11,7 +11,15 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <io.h>
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 
 #include <cstring>
 #include <functional>
@@ -90,6 +98,38 @@ std::string hexStr(const std::string& s)
     }
     return out;
 }
+
+#if defined(_WIN32)
+ssize_t writeFdAll(int fd, const void* buf, std::size_t n)
+{
+    const intptr_t raw = ::_get_osfhandle(fd);
+    if (raw == -1) return -1;
+    DWORD wrote = 0;
+    if (!::WriteFile(reinterpret_cast<HANDLE>(raw), buf, static_cast<DWORD>(n), &wrote, nullptr)) return -1;
+    return static_cast<ssize_t>(wrote);
+}
+
+bool getWinDevIno(const QString& path, std::uint64_t& devOut, std::uint64_t& inoOut)
+{
+    std::wstring w = path.toStdWString();
+    for (wchar_t& c : w) {
+        if (c == L'/') c = L'\\';
+    }
+    HANDLE h = ::CreateFileW(w.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION bhfi{};
+    const bool ok = ::GetFileInformationByHandle(h, &bhfi) != 0;
+    ::CloseHandle(h);
+    if (!ok) return false;
+    devOut = static_cast<std::uint64_t>(bhfi.dwVolumeSerialNumber);
+    inoOut = (static_cast<std::uint64_t>(bhfi.nFileIndexHigh) << 32u) | static_cast<std::uint64_t>(bhfi.nFileIndexLow);
+    return true;
+}
+#else
+ssize_t writeFdAll(int fd, const void* buf, std::size_t n) { return ::write(fd, buf, n); }
+#endif
 
 }  // namespace
 
@@ -228,9 +268,17 @@ void TestFormAFiles::pickGuardsAndLimits()
         f.write("hello world");
     }
     const QString symPath = tmp.filePath(QStringLiteral("link.txt"));
+#if !defined(_WIN32)
     QCOMPARE(::symlink(regPath.toUtf8().constData(), symPath.toUtf8().constData()), 0);
     const QString fifoPath = tmp.filePath(QStringLiteral("pipe.fifo"));
     QCOMPARE(::mkfifo(fifoPath.toUtf8().constData(), 0600), 0);
+#else
+    const QString juncDir = tmp.filePath(QStringLiteral("junc_target"));
+    QVERIFY(QDir().mkpath(juncDir));
+    const std::string mkJunc = "cmd /c mklink /J \"" + QDir::toNativeSeparators(symPath).toStdString() + "\" \""
+        + QDir::toNativeSeparators(juncDir).toStdString() + "\" >NUL 2>&1";
+    QCOMPARE(std::system(mkJunc.c_str()), 0);
+#endif
 
     auto provider = std::make_unique<MockDialogProvider>();
     MockDialogProvider* prov = provider.get();
@@ -331,7 +379,16 @@ void TestFormAFiles::pickGuardsAndLimits()
         QCOMPARE(cap.msg.name, std::string("sample.txt"));
         QCOMPARE(cap.msg.size, std::uint64_t(11));
         char buf[16] = {};
+#if defined(_WIN32)
+        const intptr_t rawRdH = ::_get_osfhandle(cap.fd.get());
+        QVERIFY(rawRdH != -1);
+        OVERLAPPED ov{};
+        DWORD gotWin = 0;
+        QVERIFY(::ReadFile(reinterpret_cast<HANDLE>(rawRdH), buf, 11, &gotWin, &ov));
+        QCOMPARE(static_cast<ssize_t>(gotWin), ssize_t(11));
+#else
         QCOMPARE(::pread(cap.fd.get(), buf, 11, 0), ssize_t(11));
+#endif
         QCOMPARE(std::string(buf, 11), std::string("hello world"));
         ids.push_back(cap.msg.id);
     }
@@ -379,8 +436,12 @@ void TestFormAFiles::crossOperationBusyGate()
     const QString instId = QStringLiteral("inst1");
 
     const QString saveTarget = tmp.filePath(QStringLiteral("active-save.bin"));
+#if !defined(_WIN32)
     const QString fifoPath = tmp.filePath(QStringLiteral("blocking.fifo"));
     QCOMPARE(::mkfifo(fifoPath.toUtf8().constData(), 0600), 0);
+#else
+    const QString fifoPath = tmp.filePath(QStringLiteral("nonexistent.bin"));
+#endif
 
     auto provider = std::make_unique<MockDialogProvider>();
     MockDialogProvider* prov = provider.get();
@@ -429,6 +490,7 @@ void TestFormAFiles::crossOperationBusyGate()
     startCap.fd.reset();
     QTRY_COMPARE(svc.activeSaveCount(viewKey), std::size_t(0));
 
+#if !defined(_WIN32)
     // 2. Start a pick whose PickWorker blocks on opening a FIFO (no writer yet).
     //    While PickWorker is in flight, both `save_req` and `pick_req` MUST be refused `busy`
     //    BEFORE opening any dialog.
@@ -472,6 +534,7 @@ void TestFormAFiles::crossOperationBusyGate()
     svc.handleSaveFailed(viewKey, saveAfterCap.msg.id);
     saveAfterCap.fd.reset();
     QTRY_COMPARE(svc.activeSaveCount(viewKey), std::size_t(0));
+#endif
 }
 
 void TestFormAFiles::saveAtomicCommitAndDupOpen()
@@ -520,10 +583,14 @@ void TestFormAFiles::saveAtomicCommitAndDupOpen()
     }
 
     // Write payload and keep a dup of pipeWr OPEN while sending save_done (§8.3 l.453)!
+#if defined(_WIN32)
+    ScopedFd dupPipeWr(::_dup(startCap.fd.get()));
+#else
     ScopedFd dupPipeWr(::dup(startCap.fd.get()));
+#endif
     QVERIFY(dupPipeWr.valid());
     const std::string payload = "exact atomic payload 0123456789";
-    QCOMPARE(::write(startCap.fd.get(), payload.data(), payload.size()), static_cast<ssize_t>(payload.size()));
+    QCOMPARE(writeFdAll(startCap.fd.get(), payload.data(), payload.size()), static_cast<ssize_t>(payload.size()));
     startCap.fd.reset();  // dupPipeWr is STILL open!
 
     ChannelMessage done;
@@ -537,11 +604,13 @@ void TestFormAFiles::saveAtomicCommitAndDupOpen()
     QCOMPARE(commitCap.msg.kind, ChannelMsgKind::SaveCommitOk);
     QCOMPARE(commitCap.msg.id, startCap.msg.id);
 
-    // Verify committed file exists, mode 0600, exact contents, and zero leftover temp files.
+    // Verify committed file exists, mode 0600 (POSIX), exact contents, and zero leftover temp files.
+#if !defined(_WIN32)
     struct stat st{};
     QCOMPARE(::lstat(outPath.toUtf8().constData(), &st), 0);
     QVERIFY(S_ISREG(st.st_mode));
     QCOMPARE(st.st_mode & 0777, mode_t(0600));
+#endif
     QFile outF(outPath);
     QVERIFY(outF.open(QIODevice::ReadOnly));
     QCOMPARE(outF.readAll(), QByteArray::fromStdString(payload));
@@ -583,7 +652,7 @@ void TestFormAFiles::saveRejectsExtraByteShortEofTooLargeTimeout()
         QCOMPARE(startCap.msg.kind, ChannelMsgKind::SaveOk);
 
         // Write 6 bytes, declare 5!
-        QCOMPARE(::write(startCap.fd.get(), "123456", 6), ssize_t(6));
+        QCOMPARE(writeFdAll(startCap.fd.get(), "123456", 6), ssize_t(6));
         ChannelMessage done;
         done.kind = ChannelMsgKind::SaveDone;
         done.seq = 2;
@@ -621,7 +690,7 @@ void TestFormAFiles::saveRejectsExtraByteShortEofTooLargeTimeout()
         svc.handleSaveReq(viewKey, modName, instId, req, startCap.callback());
         QCOMPARE(startCap.msg.kind, ChannelMsgKind::SaveOk);
 
-        QCOMPARE(::write(startCap.fd.get(), "abc", 3), ssize_t(3));
+        QCOMPARE(writeFdAll(startCap.fd.get(), "abc", 3), ssize_t(3));
         startCap.fd.reset();  // EOF
         ChannelMessage done;
         done.kind = ChannelMsgKind::SaveDone;
@@ -770,8 +839,17 @@ void TestFormAFiles::crashRecoverySaveRecordsCleanup()
         QVERIFY(f.open(QIODevice::WriteOnly));
         f.write("partial data");
     }
+    std::uint64_t matchedDev = 0;
+    std::uint64_t matchedIno = 0;
+#if defined(_WIN32)
+    QVERIFY(getWinDevIno(matchedActive, matchedDev, matchedIno));
+    QVERIFY(matchedIno != 0u);  // [P6-C4] Real NTFS 64-bit FileIndex, never UCRT st_ino == 0!
+#else
     struct stat stMatched{};
     QCOMPARE(::lstat(matchedActive.toUtf8().constData(), &stMatched), 0);
+    matchedDev = static_cast<std::uint64_t>(stMatched.st_dev);
+    matchedIno = static_cast<std::uint64_t>(stMatched.st_ino);
+#endif
 
     // 2. Matched pending 0-byte temp file -> MUST BE UNLINKED.
     const QString matchedPending = tmp.filePath(QStringLiteral(".caf\xC3\xA9.txt.form-a-save-abcdef012345"));
@@ -804,7 +882,15 @@ void TestFormAFiles::crashRecoverySaveRecordsCleanup()
         f.write("do not touch");
     }
     const QString symTemp = tmp.filePath(QStringLiteral(".victim.txt.form-a-save-333333333333"));
+#if defined(_WIN32)
+    const QString symTargetDir = tmp.filePath(QStringLiteral("victim_dir"));
+    QVERIFY(QDir().mkpath(symTargetDir));
+    const std::string mkJunc = "cmd /c mklink /J \"" + QDir::toNativeSeparators(symTemp).toStdString() + "\" \""
+        + QDir::toNativeSeparators(symTargetDir).toStdString() + "\" >NUL 2>&1";
+    QCOMPARE(std::system(mkJunc.c_str()), 0);
+#else
     QCOMPARE(::symlink(victim.toUtf8().constData(), symTemp.toUtf8().constData()), 0);
+#endif
 
     // 6. Non-matching basename & > 64-byte chosen prefix -> MUST BE PRESERVED!
     const QString otherFile = tmp.filePath(QStringLiteral("keepme.txt"));
@@ -813,8 +899,16 @@ void TestFormAFiles::crashRecoverySaveRecordsCleanup()
         QVERIFY(f.open(QIODevice::WriteOnly));
         f.write("keep");
     }
+    std::uint64_t otherDev = 0;
+    std::uint64_t otherIno = 0;
+#if defined(_WIN32)
+    QVERIFY(getWinDevIno(otherFile, otherDev, otherIno));
+#else
     struct stat stOther{};
     QCOMPARE(::lstat(otherFile.toUtf8().constData(), &stOther), 0);
+    otherDev = static_cast<std::uint64_t>(stOther.st_dev);
+    otherIno = static_cast<std::uint64_t>(stOther.st_ino);
+#endif
 
     const QString overlongPrefix
         = tmp.filePath(QStringLiteral(".") + QString(65, QLatin1Char('x')) + QStringLiteral(".form-a-save-444444444444"));
@@ -828,17 +922,17 @@ void TestFormAFiles::crashRecoverySaveRecordsCleanup()
         QFile rf(recPath);
         QVERIFY(rf.open(QIODevice::WriteOnly));
         QTextStream ts(&rf);
-        ts << "active " << static_cast<qulonglong>(stMatched.st_dev) << " "
-           << static_cast<qulonglong>(stMatched.st_ino) << " "
+        ts << "active " << static_cast<qulonglong>(matchedDev) << " "
+           << static_cast<qulonglong>(matchedIno) << " "
            << QString::fromStdString(hexStr(matchedActive.toUtf8().toStdString())) << "\n";
         ts << "pending " << QString::fromStdString(hexStr(matchedPending.toUtf8().toStdString())) << "\n";
-        ts << "active " << static_cast<qulonglong>(stMatched.st_dev) << " "
-           << static_cast<qulonglong>(stMatched.st_ino + 999999) << " "
+        ts << "active " << static_cast<qulonglong>(matchedDev) << " "
+           << static_cast<qulonglong>(matchedIno + 999999) << " "
            << QString::fromStdString(hexStr(wrongIno.toUtf8().toStdString())) << "\n";
         ts << "pending " << QString::fromStdString(hexStr(nonEmptyPending.toUtf8().toStdString())) << "\n";
         ts << "pending " << QString::fromStdString(hexStr(symTemp.toUtf8().toStdString())) << "\n";
-        ts << "active " << static_cast<qulonglong>(stOther.st_dev) << " "
-           << static_cast<qulonglong>(stOther.st_ino) << " "
+        ts << "active " << static_cast<qulonglong>(otherDev) << " "
+           << static_cast<qulonglong>(otherIno) << " "
            << QString::fromStdString(hexStr(otherFile.toUtf8().toStdString())) << "\n";
         ts << "pending " << QString::fromStdString(hexStr(overlongPrefix.toUtf8().toStdString())) << "\n";
     }
@@ -853,9 +947,17 @@ void TestFormAFiles::crashRecoverySaveRecordsCleanup()
     QVERIFY(!QFile::exists(matchedPending));
     QVERIFY(QFile::exists(wrongIno));
     QVERIFY(QFile::exists(nonEmptyPending));
+#if defined(_WIN32)
+    {
+        std::wstring w = QDir::toNativeSeparators(symTemp).toStdWString();
+        const DWORD attrs = ::GetFileAttributesW(w.c_str());
+        QVERIFY(attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0);
+    }
+#else
     struct stat stSym{};
     QCOMPARE(::lstat(symTemp.toUtf8().constData(), &stSym), 0);
     QVERIFY(S_ISLNK(stSym.st_mode));
+#endif
     QVERIFY(QFile::exists(victim));
     QVERIFY(QFile::exists(otherFile));
     QVERIFY(QFile::exists(overlongPrefix));

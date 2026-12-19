@@ -7,7 +7,10 @@
 #include <system_error>
 
 #if defined(_WIN32)
-#error "lcn::qt::resources::checkFolder has no Windows walk yet (phase 6)"
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #else
 #include <dirent.h>
 #include <fcntl.h>
@@ -447,6 +450,235 @@ FolderVerdict checkFolder(const std::string& folder, const FolderRules& rules)
         return walk.verdict;
     }
     walk.folder(root.get(), std::string(), 0);
+    return walk.verdict;
+}
+
+#else
+
+namespace {
+
+std::string winErrorText(DWORD err) { return std::system_category().message(static_cast<int>(err)); }
+
+std::optional<std::wstring> utf8ToWide(std::string_view s)
+{
+    if (s.empty()) return std::wstring();
+    const int need
+        = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (need <= 0) return std::nullopt;
+    std::wstring out(static_cast<std::size_t>(need), L'\0');
+    if (::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), out.data(), need)
+        <= 0)
+        return std::nullopt;
+    return out;
+}
+
+std::optional<std::string> wideToUtf8(std::wstring_view ws)
+{
+    if (ws.empty()) return std::string();
+    const int need = ::WideCharToMultiByte(
+        CP_UTF8, WC_ERR_INVALID_CHARS, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
+    if (need <= 0) return std::nullopt;
+    std::string out(static_cast<std::size_t>(need), '\0');
+    if (::WideCharToMultiByte(
+            CP_UTF8, WC_ERR_INVALID_CHARS, ws.data(), static_cast<int>(ws.size()), out.data(), need, nullptr, nullptr)
+        <= 0)
+        return std::nullopt;
+    return out;
+}
+
+class WinHandle {
+public:
+    explicit WinHandle(HANDLE h = INVALID_HANDLE_VALUE) : m_h(h) {}
+    ~WinHandle()
+    {
+        if (m_h != INVALID_HANDLE_VALUE && m_h != nullptr) ::CloseHandle(m_h);
+    }
+    WinHandle(const WinHandle&) = delete;
+    WinHandle& operator=(const WinHandle&) = delete;
+    HANDLE get() const { return m_h; }
+    bool ok() const { return m_h != INVALID_HANDLE_VALUE && m_h != nullptr; }
+
+private:
+    HANDLE m_h;
+};
+
+class WinWalk {
+public:
+    explicit WinWalk(const FolderRules& rules) : m_rules(rules) {}
+
+    FolderVerdict verdict;
+
+    bool folder(const std::wstring& dirW, const std::string& rel, int depth)
+    {
+        std::wstring pattern = dirW;
+        if (!pattern.empty() && pattern.back() != L'\\' && pattern.back() != L'/') pattern += L'\\';
+        pattern += L'*';
+
+        WIN32_FIND_DATAW ffd{};
+        HANDLE findH = ::FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &ffd, FindExSearchNameMatch, nullptr, 0);
+        if (findH == INVALID_HANDLE_VALUE) {
+            const DWORD err = ::GetLastError();
+            if (err == ERROR_FILE_NOT_FOUND || err == ERROR_NO_MORE_FILES) return true;
+            return refuse(rel, "cannot be read: " + winErrorText(err));
+        }
+
+        std::vector<std::pair<std::string, std::wstring>> entries;
+        for (;;) {
+            const std::wstring nameW(ffd.cFileName);
+            if (nameW != L"." && nameW != L"..") {
+                if (++m_entries > kMaxEntries) {
+                    ::FindClose(findH);
+                    return refuse("", "holds more than " + std::to_string(kMaxEntries) + " files and folders");
+                }
+                auto nameUtf8 = wideToUtf8(nameW);
+                if (!nameUtf8.has_value()) {
+                    ::FindClose(findH);
+                    return refuse(rel, "contains an invalid UTF-16 filename");
+                }
+                entries.emplace_back(std::move(*nameUtf8), nameW);
+            }
+            if (!::FindNextFileW(findH, &ffd)) {
+                const DWORD err = ::GetLastError();
+                ::FindClose(findH);
+                if (err != ERROR_NO_MORE_FILES) return refuse(rel, "cannot be read: " + winErrorText(err));
+                break;
+            }
+        }
+
+        std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+
+        for (const auto& [name, nameW] : entries) {
+            std::string path = rel;
+            if (!path.empty()) path += '/';
+            path += name;
+            if (const std::optional<std::string> cp = hfsIgnoredChar(name))
+                return refuse(path, "has " + *cp + " in its name, which HFS+ ignores");
+
+            std::wstring fullW = dirW;
+            if (!fullW.empty() && fullW.back() != L'\\' && fullW.back() != L'/') fullW += L'\\';
+            fullW += nameW;
+
+            const WinHandle probe(::CreateFileW(fullW.c_str(), FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+            if (!probe.ok()) return refuse(path, "cannot be read: " + winErrorText(::GetLastError()));
+
+            FILE_BASIC_INFO binfo{};
+            if (!::GetFileInformationByHandleEx(probe.get(), FileBasicInfo, &binfo, sizeof(binfo)))
+                return refuse(path, "cannot be read: " + winErrorText(::GetLastError()));
+
+            if ((binfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                if (!m_rules.developerFolder) return refuse(path, "is a link");
+                if (isQmldir(path)) return refuse(path, "is a link named qmldir");
+                if (isCompiledQml(path)) return refuse(path, "is a link named as compiled QML");
+                if (isNativeCode(path, {})) return refuse(path, "is a link named as native code");
+                verdict.skippedLinks.push_back(path);
+            } else if ((binfo.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                if (depth + 1 > kMaxDepth)
+                    return refuse(path, "is more than " + std::to_string(kMaxDepth) + " folders deep");
+                if (!folder(fullW, path, depth + 1)) return false;
+            } else if ((binfo.FileAttributes & FILE_ATTRIBUTE_DEVICE) == 0) {
+                if (!file(fullW, path)) return false;
+            } else {
+                return refuse(path, "is neither a file nor a folder");
+            }
+        }
+        return true;
+    }
+
+private:
+    bool refuse(const std::string& path, std::string reason)
+    {
+        verdict.refusedPath = path;
+        verdict.reason = std::move(reason);
+        return false;
+    }
+
+    bool file(const std::wstring& fullW, const std::string& path)
+    {
+        if (isCompiledQml(path))
+            return refuse(path, "is compiled QML, which Qt's disk cache could load in place of its source");
+        const bool qmldir = isQmldir(path);
+        if (!qmldir && !m_rules.exemptBackend.empty() && path == m_rules.exemptBackend) return true;
+
+        const WinHandle fh(
+            ::CreateFileW(fullW.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (!fh.ok()) return refuse(path, "cannot be read: " + winErrorText(::GetLastError()));
+        if (::GetFileType(fh.get()) != FILE_TYPE_DISK) return refuse(path, "is neither a file nor a folder");
+
+        FILE_BASIC_INFO binfo{};
+        if (!::GetFileInformationByHandleEx(fh.get(), FileBasicInfo, &binfo, sizeof(binfo)))
+            return refuse(path, "cannot be read: " + winErrorText(::GetLastError()));
+        if ((binfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return refuse(path, "is a link");
+        if ((binfo.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) != 0)
+            return refuse(path, "is neither a file nor a folder");
+
+        const std::size_t limit = qmldir ? kMaxQmldirBytes + 1 : 4;
+        std::string bytes;
+        bytes.resize(limit);
+        std::size_t have = 0;
+        while (have < limit) {
+            DWORD got = 0;
+            const DWORD want = static_cast<DWORD>(limit - have);
+            if (!::ReadFile(fh.get(), bytes.data() + have, want, &got, nullptr)) {
+                const DWORD err = ::GetLastError();
+                if (err == ERROR_HANDLE_EOF) break;
+                return refuse(path, "cannot be read: " + winErrorText(err));
+            }
+            if (got == 0) break;
+            have += static_cast<std::size_t>(got);
+        }
+        bytes.resize(have);
+        if (isNativeCode(path, std::string_view(bytes).substr(0, 4))) return refuse(path, "is native code");
+        if (qmldir) {
+            if (have > kMaxQmldirBytes) return refuse(path, "is a qmldir larger than 1 MiB");
+            if (const std::optional<std::string> problem = qmldirProblem(bytes))
+                return refuse(path, "is a qmldir that " + *problem);
+        }
+        return true;
+    }
+
+    const FolderRules& m_rules;
+    std::size_t m_entries = 0;
+};
+
+}  // namespace
+
+FolderVerdict checkFolder(const std::string& folder, const FolderRules& rules)
+{
+    WinWalk walk(rules);
+    auto rootW = utf8ToWide(folder);
+    if (!rootW.has_value() || rootW->empty()) {
+        walk.verdict.refusedPath = std::string();
+        walk.verdict.reason = "cannot be read: invalid path";
+        return walk.verdict;
+    }
+    const WinHandle root(
+        ::CreateFileW(rootW->c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    if (!root.ok()) {
+        walk.verdict.refusedPath = std::string();
+        walk.verdict.reason = "cannot be read: " + winErrorText(::GetLastError());
+        return walk.verdict;
+    }
+    FILE_BASIC_INFO binfo{};
+    if (!::GetFileInformationByHandleEx(root.get(), FileBasicInfo, &binfo, sizeof(binfo))) {
+        walk.verdict.refusedPath = std::string();
+        walk.verdict.reason = "cannot be read: " + winErrorText(::GetLastError());
+        return walk.verdict;
+    }
+    if ((binfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        walk.verdict.refusedPath = std::string();
+        walk.verdict.reason = "is a link";
+        return walk.verdict;
+    }
+    if ((binfo.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        walk.verdict.refusedPath = std::string();
+        walk.verdict.reason = "is not a folder";
+        return walk.verdict;
+    }
+    walk.folder(*rootW, std::string(), 0);
     return walk.verdict;
 }
 

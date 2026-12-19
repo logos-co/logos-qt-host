@@ -10,8 +10,12 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
-#include <unistd.h>
 #include <vector>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -103,15 +107,46 @@ void writeText(const fs::path& p, std::string_view s)
     os.write(s.data(), static_cast<std::streamsize>(s.size()));
 }
 
+#if defined(_WIN32)
+std::string toFwd(const fs::path& p)
+{
+    std::string s = p.string();
+    for (char& c : s) {
+        if (c == '\\') c = '/';
+    }
+    if (!s.empty() && s[0] >= 'a' && s[0] <= 'z') s[0] = static_cast<char>(s[0] - 'a' + 'A');
+    return s;
+}
+
+bool createWinJunction(const fs::path& target, const fs::path& linkPath)
+{
+    std::string cmd = "cmd /c mklink /J \"" + linkPath.string() + "\" \"" + target.string() + "\" >NUL 2>&1";
+    return std::system(cmd.c_str()) == 0;
+}
+
+fs::path makeTempRoot()
+{
+    const fs::path base = fs::temp_directory_path() / ("lcn_view_files_" + std::to_string(::_getpid()));
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    fs::create_directories(base);
+    return fs::canonical(base);
+}
+#endif
+
 }  // namespace
 
 int main()
 {
+#if defined(_WIN32)
+    const fs::path root = makeTempRoot();
+#else
     char tmpl[] = "/tmp/lcn_view_files_XXXXXX";
     char* rawTmp = ::mkdtemp(tmpl);
     CHECK(rawTmp != nullptr);
     if (!rawTmp) return 1;
     const fs::path root = fs::canonical(rawTmp);
+#endif
 
   // Outside secret file that symlinks try to escape to.
     const fs::path outside = root / "outside";
@@ -130,35 +165,58 @@ int main()
         auto r = lcn::qt_host::validateViewResourceFolder(v.string());
         CHECK(r.ok());
         if (r.ok()) {
+#if defined(_WIN32)
+            CHECK(r.value->canonicalResourceFolder == toFwd(v));
+            CHECK(r.value->entryAbsPath == toFwd(v / "ui/Main.qml"));
+            CHECK(r.value->iconAbsPath.has_value() && *r.value->iconAbsPath == toFwd(v / "assets/icon.png"));
+#else
             CHECK(r.value->canonicalResourceFolder == v.string());
             CHECK(r.value->entryAbsPath == (v / "ui/Main.qml").string());
             CHECK(r.value->iconAbsPath.has_value() && *r.value->iconAbsPath == (v / "assets/icon.png").string());
+#endif
             CHECK(r.value->iconWidth == 64u && r.value->iconHeight == 64u);
             CHECK(r.value->metadata.title == "Valid View");
         }
 
-    // Non-canonical symlink to valid dir MUST be rejected.
+    // Non-canonical symlink/junction to valid dir MUST be rejected [NC-P6-7].
         const fs::path symDir = root / "valid_link";
+#if defined(_WIN32)
+        CHECK(createWinJunction(v, symDir));
+        CHECK(!lcn::qt_host::validateViewResourceFolder(symDir.string()).ok());
+#else
         fs::create_directory_symlink(v, symDir);
         CHECK(!lcn::qt_host::validateViewResourceFolder(symDir.string()).ok());
+#endif
     }
 
-  // 2. Symlink entry (leaf) MUST be rejected [Q2-C2, NC2].
+  // 2. Symlink entry (leaf) MUST be rejected [Q2-C2, NC2, NC-P6-7].
     {
         const fs::path v = root / "sym_entry_leaf";
         fs::create_directories(v);
         writeFile(v / "view.cbor", makeViewCbor("Main.qml", "Sym Entry", std::nullopt));
-        fs::create_symlink(outside / "secret.qml", v / "Main.qml");
+        std::error_code symEc;
+        fs::create_symlink(outside / "secret.qml", v / "Main.qml", symEc);
+#if defined(_WIN32)
+        if (!symEc) {
+            CHECK(!lcn::qt_host::validateViewResourceFolder(v.string()).ok());
+        }
+#else
+        CHECK(!symEc);
         auto r = lcn::qt_host::validateViewResourceFolder(v.string());
         CHECK(!r.ok());
+#endif
     }
 
-  // 3. Symlink entry (intermediate directory) MUST be rejected [Q2-C2, NC2].
+  // 3. Symlink/junction entry (intermediate directory) MUST be rejected [Q2-C2, NC2, NC-P6-7].
     {
         const fs::path v = root / "sym_entry_dir";
         fs::create_directories(v);
         writeFile(v / "view.cbor", makeViewCbor("sub/secret.qml", "Sym Dir", std::nullopt));
+#if defined(_WIN32)
+        CHECK(createWinJunction(outside, v / "sub"));
+#else
         fs::create_directory_symlink(outside, v / "sub");
+#endif
         auto r = lcn::qt_host::validateViewResourceFolder(v.string());
         CHECK(!r.ok());
     }
@@ -168,26 +226,46 @@ int main()
         const fs::path v = root / "sym_cbor";
         fs::create_directories(v);
         writeFile(outside / "view.cbor", makeViewCbor("Main.qml", "Sym Cbor", std::nullopt));
-        fs::create_symlink(outside / "view.cbor", v / "view.cbor");
+        std::error_code symEc;
+        fs::create_symlink(outside / "view.cbor", v / "view.cbor", symEc);
         writeText(v / "Main.qml", "import QtQuick\nItem {}\n");
+#if defined(_WIN32)
+        if (!symEc) {
+            CHECK(!lcn::qt_host::validateViewResourceFolder(v.string()).ok());
+        }
+#else
+        CHECK(!symEc);
         CHECK(!lcn::qt_host::validateViewResourceFolder(v.string()).ok());
+#endif
     }
 
-  // 5. Symlink icon (leaf and intermediate dir) MUST be rejected [Q2-C2].
+  // 5. Symlink/junction icon (leaf and intermediate dir) MUST be rejected [Q2-C2, NC-P6-7].
     {
         const fs::path v = root / "sym_icon";
         fs::create_directories(v);
         writeFile(v / "view.cbor", makeViewCbor("Main.qml", "Sym Icon", "icon.png"));
         writeText(v / "Main.qml", "import QtQuick\nItem {}\n");
-        fs::create_symlink(outside / "secret.png", v / "icon.png");
+        std::error_code symEc;
+        fs::create_symlink(outside / "secret.png", v / "icon.png", symEc);
+#if defined(_WIN32)
+        if (!symEc) {
+            CHECK(!lcn::qt_host::validateViewResourceFolder(v.string()).ok());
+        }
+#else
+        CHECK(!symEc);
         CHECK(!lcn::qt_host::validateViewResourceFolder(v.string()).ok());
+#endif
     }
     {
         const fs::path v = root / "sym_icon_dir";
         fs::create_directories(v);
         writeFile(v / "view.cbor", makeViewCbor("Main.qml", "Sym Icon Dir", "assets/secret.png"));
         writeText(v / "Main.qml", "import QtQuick\nItem {}\n");
+#if defined(_WIN32)
+        CHECK(createWinJunction(outside, v / "assets"));
+#else
         fs::create_directory_symlink(outside, v / "assets");
+#endif
         CHECK(!lcn::qt_host::validateViewResourceFolder(v.string()).ok());
     }
 

@@ -31,8 +31,13 @@ The list is the file `trusted-native.list`. It is found from the host program's 
 **Links.**
 - On macOS and Linux, a link to the program is resolved first, so the program's real folder decides, not the
   link's. On Windows the path is the one the program was started by; a link to it is not resolved.
-- A link in the list's own place is followed: the program's folder is the publisher's install, as writable as
-  the program itself. A link to nothing there is an error, not a missing list.
+- On macOS and Linux, a link in the list's own place is followed: the program's folder is the publisher's install,
+  as writable as the program itself. A link to nothing there is an error, not a missing list.
+- On Windows (`P6-C2`, `G1317`), `trusted-native.list` and `embedder-module` are opened with
+  `CreateFileW(..., FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)` and inspected via
+  `GetFileInformationByHandleEx(FileBasicInfo)`: any NTFS symlink or directory junction
+  (`FILE_ATTRIBUTE_REPARSE_POINT`, including dangling links) and any directory (`FILE_ATTRIBUTE_DIRECTORY`) is
+  refused fail-closed as `not a regular file`.
 
 **When it is read, and failures.**
 - `lcn_tn_load_beside_program` reads the list once, at the host's start. The loaded list never changes.
@@ -134,4 +139,4 @@ In Form B (`lcn-qt-host --group`), the host selects at most one trusted-native m
 | `sanitizers` | The units, the name tests, the check, malformed lists through the file loader (each must answer, with no sanitizer report) and the loader under ASan and UBSan (Linux x86-64). |
 | `fuzz` | libFuzzer on the parser and the check for 60 seconds (Linux x86-64). |
 | `tidy` | clang-tidy on the library code, as errors (Linux). |
-| W1 bundle | `sc-units`, the check on Windows stubs and `plain.dll`, and the `beside` cases on Windows 11 (`run-w1.ps1`): a missing list, a valid one, CRLF, a folder, a file over 1 MiB, a link in the list's place and a link to nothing (these two only where the run may make a symbolic link, and say so when skipped). |
+| W1 bundle | `sc-units`, the check on Windows stubs and `plain.dll`, and the `beside` cases on Windows 11 (`run-w1.ps1`): a missing list, a valid one, CRLF, a folder, a file over 1 MiB, an NTFS directory junction (unprivileged), and symlink / dangling-symlink refusal (`P6-C2`, all rejected fail-closed as `not a regular file`). |

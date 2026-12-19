@@ -14,6 +14,7 @@
 #include "list.h"
 
 #ifdef _WIN32
+#include <fcntl.h>
 #include <io.h>
 #include <sys/stat.h>
 #include <windows.h>
@@ -28,18 +29,50 @@
 
 #ifdef _WIN32
 FILE *tn_open_max(const wchar_t *path, size_t max_bytes, int *open_errno) {
-  FILE *f = _wfopen(path, L"rb");
-  if (f == NULL) {
-    *open_errno = errno;
-    /* GetFileAttributesW does not follow a link: something is there. */
-    if (errno == ENOENT && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) *open_errno = TN_DANGLING;
+  /* [P6-C2] Open without following NTFS symlinks/junctions so a reparse point at the trust-file
+   * path is always refused as TN_NOT_REGULAR rather than silently followed. */
+  HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  if (h == INVALID_HANDLE_VALUE) {
+    DWORD e = GetLastError();
+    if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND)
+      *open_errno = ENOENT;
+    else if (e == ERROR_ACCESS_DENIED)
+      *open_errno = EACCES;
+    else
+      *open_errno = EIO;
     return NULL;
   }
-  struct _stat64 st;
-  if (_fstat64(_fileno(f), &st) != 0 || (st.st_mode & _S_IFMT) != _S_IFREG ||
-      st.st_size > (__int64)max_bytes) {
-    fclose(f);
+  if (GetFileType(h) != FILE_TYPE_DISK) {
+    CloseHandle(h);
     *open_errno = TN_NOT_REGULAR;
+    return NULL;
+  }
+  FILE_BASIC_INFO binfo;
+  if (!GetFileInformationByHandleEx(h, FileBasicInfo, &binfo, sizeof binfo) ||
+      (binfo.FileAttributes &
+       (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) != 0) {
+    CloseHandle(h);
+    *open_errno = TN_NOT_REGULAR;
+    return NULL;
+  }
+  LARGE_INTEGER fsize;
+  if (!GetFileSizeEx(h, &fsize) || fsize.QuadPart < 0 ||
+      (unsigned long long)fsize.QuadPart > (unsigned long long)max_bytes) {
+    CloseHandle(h);
+    *open_errno = TN_NOT_REGULAR;
+    return NULL;
+  }
+  int fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY);
+  if (fd < 0) {
+    CloseHandle(h);
+    *open_errno = errno != 0 ? errno : EIO;
+    return NULL;
+  }
+  FILE *f = _fdopen(fd, "rb");
+  if (f == NULL) {
+    *open_errno = errno != 0 ? errno : EIO;
+    _close(fd);
     return NULL;
   }
   return f;

@@ -15,14 +15,23 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
-#include <dlfcn.h>
 #include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#define LCN_E2E_EXPORT __declspec(dllexport)
+#else
+#include <dlfcn.h>
 #include <unistd.h>
+#define LCN_E2E_EXPORT __attribute__((visibility("default")))
+#endif
 
 namespace {
 
@@ -34,7 +43,11 @@ void appendEvent(const std::string& line)
     if (logPath == nullptr || logPath[0] == '\0') return;
     std::lock_guard<std::mutex> lk(g_logMu);
     std::ofstream os(logPath, std::ios::app);
+#if defined(_WIN32)
+    os << "pid=" << static_cast<long>(::GetCurrentProcessId()) << " " << line << "\n";
+#else
     os << "pid=" << static_cast<long>(::getpid()) << " " << line << "\n";
+#endif
     os.flush();
 }
 
@@ -50,9 +63,9 @@ struct EmbedderContext {
 
 extern "C" {
 
-__attribute__((visibility("default"))) const char* logos_mock_embedder_MODULE_name(void) { return "mock_embedder"; }
+LCN_E2E_EXPORT const char* logos_mock_embedder_MODULE_name(void) { return "mock_embedder"; }
 
-__attribute__((visibility("default"))) logos_result_t logos_mock_embedder_MODULE_init(
+LCN_E2E_EXPORT logos_result_t logos_mock_embedder_MODULE_init(
     const logos_module_init_input_t* /*input*/, logos_module_context_t** out_context)
 {
     logos_result_t res{};
@@ -106,7 +119,12 @@ __attribute__((visibility("default"))) logos_result_t logos_mock_embedder_MODULE
     // a background thread (proves `g_trustedTable.run_on_main` uses `HostState*`, never casting it
     // to `MemberSlot*`!).
     using TrustedFn = const lcn_trusted_qt_host_v1_t* (*)();
+#if defined(_WIN32)
+    FARPROC rawSym = ::GetProcAddress(::GetModuleHandleW(nullptr), "lcn_trusted_qt_host_v1");
+    void* sym = reinterpret_cast<void*>(rawSym);
+#else
     void* sym = ::dlsym(RTLD_DEFAULT, "lcn_trusted_qt_host_v1");
+#endif
     if (sym != nullptr) {
         const lcn_trusted_qt_host_v1_t* tbl = reinterpret_cast<TrustedFn>(sym)();
         if (tbl != nullptr && tbl->run_on_main != nullptr) {
@@ -134,7 +152,7 @@ __attribute__((visibility("default"))) logos_result_t logos_mock_embedder_MODULE
     return res;
 }
 
-__attribute__((visibility("default"))) void logos_mock_embedder_MODULE_destroy(logos_module_context_t* context)
+LCN_E2E_EXPORT void logos_mock_embedder_MODULE_destroy(logos_module_context_t* context)
 {
     if (context == nullptr) return;
     std::unique_ptr<EmbedderContext> ctx(reinterpret_cast<EmbedderContext*>(context));

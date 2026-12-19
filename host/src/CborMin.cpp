@@ -212,14 +212,29 @@ private:
 bool isNormalizedAbsolutePath(std::string_view p)
 {
     if (p.empty() || p.size() > kMaxResourceFolderBytes) return false;
-    if (p[0] != '/') return false;
-    if (p.size() == 1u) return false;  // "/" is never a valid resource_folder
-    if (p.back() == '/') return false;
     if (!isValidUtf8(p)) return false;
     for (char ch : p) {
         const auto u = static_cast<unsigned char>(ch);
         if (u < 0x20u || u == 0x7Fu) return false;
     }
+#if defined(_WIN32)
+    // Normalized Windows drive-letter non-root path (`X:/...` or `X:\...`).
+    const bool driveAlpha = (p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z');
+    if (p.size() < 4u || !driveAlpha || p[1] != ':' || (p[2] != '/' && p[2] != '\\')) return false;
+    if (p.back() == '/' || p.back() == '\\') return false;
+    std::size_t i = 3u;
+    while (i < p.size()) {
+        const std::size_t sep = p.find_first_of("/\\", i);
+        const std::string_view seg = sep == std::string_view::npos ? p.substr(i) : p.substr(i, sep - i);
+        if (seg.empty() || seg == "." || seg == ".." || seg.find(':') != std::string_view::npos) return false;
+        if (sep == std::string_view::npos) break;
+        i = sep + 1u;
+    }
+    return true;
+#else
+    if (p[0] != '/') return false;
+    if (p.size() == 1u) return false;  // "/" is never a valid resource_folder
+    if (p.back() == '/') return false;
     std::size_t i = 1u;
     while (i < p.size()) {
         const std::size_t slash = p.find('/', i);
@@ -229,6 +244,7 @@ bool isNormalizedAbsolutePath(std::string_view p)
         i = slash + 1u;
     }
     return true;
+#endif
 }
 
 }  // namespace

@@ -718,6 +718,36 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
   - Rows `G1228`–`G1239` reserved.
 - **Status:** verified.
 
+### G1315: Windows UCRT Qt 6.12.1 cross-overlay via `logos-nix` `crossOverlays` (`WS6-3`)
+- **Kind:** IMPL (`G1158`, `WS6-3`) · **Specs:** `HOST-PROGRAM.md` §8–§10, `PRESENTATION-PROFILE.md` §5.
+- **Decision:**
+  - Pinned `logos-nix` (`github:logos-co/logos-nix/6e0f4a7120fced10829b0b3a698ff619a11d4605`, `flake = false` — zero extra `nixpkgs` pins in `flake.lock`) and wired `hostPkgsWindowsFor` in `nix/host-pkgs.nix` using `import nixpkgs { localSystem = system; crossSystem = { config = "x86_64-w64-mingw32"; libc = "ucrt"; }; crossOverlays = [ compat2611Overlay ]; }` (never copying `cross-overlay.nix` verbatim and never calling `pkgsCross.mingw-ucrt-x86_64.extend`, which mutates `pkgsBuildBuild` hashes).
+  - `nix/windows-cross-2611.nix` applies only the 3 surgical 1-field nixpkgs `release-26.11` compatibility overrides (`glib` build-platform `python3`, `graphite2` build-platform `python3`, `libwebp` `gifSupport = false`) on top of `${logos-nix}/nix/windows/cross-overlay.nix`, asserting `qt6.qtbase.version == "6.12.1"`.
+  - GCC 16.2.0 MCF thread model on `release-26.11` links `libmcfgthread-2.dll` alongside `libstdc++-6.dll` and `libgcc_s_seh-1.dll`; all three are included in the closed-set transitive PE runtime collector and verified by `qt-host-windows-ucrt-gate`.
+- **Status:** built & verified.
+
+### G1316: Single-UCRT Windows Form B bundle, PE `.exe` export retention, and closed-set PE gates (`P6-C3`, `WS6-3`)
+- **Kind:** IMPL (`P6-C3`, `NC-P6-2`) · **Specs:** `STUB-FORMAT.md` §1, §4; `PRESENTATION-PROFILE.md` §5.
+- **Decision:**
+  - Cross-built the complete Windows Form B stack against `hostPkgsWindowsFor` Qt 6.12.1 UCRT and `logos-core-nim` (`0ae48e689a0fee71c14bd62bf11352d15098bac5`, `mkLcnMember` / `mkLiblogosRuntime` / `mkLogosModuleHost` with `buildPkgs = hostPkgs`): `lcn-qt-host.exe` (`WIN32_EXECUTABLE` GUI subsystem `0x2`), `libexec/lcn-qt-host/lcn_qml_adapter.dll` (zero Qt, isolated outside `bin/`), `lcn_member.dll`, `LcnQt::guard*`, `Logos::DesignSystem`, `LcnQt::view_kit_qml`, `LcnQt::embed` (Form B only; `lcn-qt-view-host` and Linux Wayland Form A omitted on `WIN32`), and `tst_qt_host_shared_core_e2e.exe` + `libmock_embedder.dll` + `libevil_unlisted.dll`.
+  - Exported `lcn_form_b_host_v1` (`include/lcn/form_b_host.h`) and `lcn_trusted_qt_host_v1` (`include/lcn/trusted_qt_host.h`) with `LCN_QT_HOST_API` (`__declspec(dllexport)` under `LCN_QT_HOST_EXPORTS=1`), compiled directly as executable sources with `ENABLE_EXPORTS ON` so MinGW retains both symbols in `lcn-qt-host.exe`'s PE Export Table (`P6-C3`).
+  - Added build-time gates `checks.x86_64-linux.qt-host-windows-ucrt-gate` (verifying zero symlinks, zero `msvcrt.dll` across all 155 PE binaries, closed-set transitive PE imports against `bin/` + Windows OS DLLs, `lcn_qml_adapter.dll` isolation & zero Qt imports, `libmcfgthread-2.dll`/`libstdc++-6.dll`/`libgcc_s_seh-1.dll` presence, PE Export Table retention of `lcn_form_b_host_v1` + `lcn_trusted_qt_host_v1`, and `IMAGE_SUBSYSTEM_WINDOWS_GUI` `0x2` on `lcn-qt-host.exe`) and `checks.x86_64-linux.qt-host-windows-single-image` (verifying `liblcn_qt_embed.a` and `libmock_embedder.dll` link zero second copies of `LcnQt::guard*` or `Logos::DesignSystem`).
+- **Status:** built & verified.
+
+### G1317: `_WIN32` Form B host/embed/check hardening & verification evidence (`P6-C1`, `P6-C2`, `P6-C4`, `WS6-3`)
+- **Kind:** IMPL + evidence (`P6-C1`, `P6-C2`, `P6-C4`, `GEMINI.md` Rule 5) · **Specs:** `PRESENTATION-PROFILE.md` §2.2, §5, §6, §7.6, §8; `TRUSTED-NATIVE.md` §1.
+- **Decision:**
+  - **`P6-C1` (`host/src/QtHostApp.cpp`):** Under `#if defined(_WIN32)` ONLY, allowlisted Windows `logos-core-nim` host-launcher flags (`--parent-handle=`, `--carrier=`, `--lock=`, `--listener=`, `--system=`) into `memberArgv` (never `qtArgv`); strictly rejected as unknown arguments on POSIX (verified by `tst_qt_host_e2e` and planted negative control `NC-P6-C1`).
+  - **`P6-C2` (`check/src/beside.c`):** Hardened `_WIN32` `tn_open_max` (`trusted-native.list` and `embedder-module`) to open with `CreateFileW(..., FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)` and reject `FILE_ATTRIBUTE_REPARSE_POINT` (NTFS symlinks, dangling symlinks, and directory junctions) and directories fail-closed as `TN_NOT_REGULAR` (verified by `run-w1.ps1`, `tst_embedder_policy.exe`, and planted negative control `NC-P6-C2`).
+  - **`P6-C4` (`embed/src/FormAFileService.cpp`, `host/src/FormBViewBridge.cpp`):** Ported `splitParentAndBase` for Windows drive-letter and UNC paths (`/` and `\`), populated `SaveRecord.{dev,ino}` via `GetFileInformationByHandle` (`dwVolumeSerialNumber` + 64-bit `nFileIndexHigh`/`nFileIndexLow`, avoiding UCRT `_stat64.st_ino == 0`), implemented self-only DACL temp files + `CreatePipe` + `BCryptGenRandom` + `FlushFileBuffers` + `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`, and ported `FormBViewBridge::readPickedFile`/`readPickedFileExact` to GUI-thread-checked `ReadFile` `OVERLAPPED` positioned reads returning `{}` on `ERROR_HANDLE_EOF` (keeping `lcn_form_b_host_v1` ABI v1 unchanged via UCRT `_open_osfhandle`).
+  - Ported `guard/src/ViewResources.cpp`, `host/src/ViewFiles.cpp` (component-by-component `FILE_FLAG_OPEN_REPARSE_POINT` walk + `GetFinalPathNameByHandleW` canonicalization + NTFS ADS `:` rejection), `host/src/CborMin.cpp` (Windows drive-letter non-root `resource_folder`), `host/src/HostPaths.cpp`, `host/src/ChannelWire.cpp`, and `embed/src/FormBEmbedder.cpp` (`GetProcAddress(GetModuleHandleW(nullptr), ...)`).
+  - **Verification evidence:**
+    - Full `x86_64-linux` `nix flake check` (38 checks including `format`, `tidy`, `guard-*`, `view-kit*`, `qt-host*`, `qt-embed*`, `qt-host-windows-ucrt-gate`, `qt-host-windows-single-image`, `w1-imports`) passed 100%.
+    - Native Windows 11 x86_64 (`run-w1.ps1 -CiOnly` + `run-form-b-win.ps1`, scrubbed `PATH`) passed 100% (0 failures across all W1 checks + all 12 Form B suites including live `tst_qt_host_shared_core_e2e.exe` with real `logos_runtime.dll`, `lcn-qt-host.exe --group`, PE32+ format-1 stubs, `libevil_unlisted.dll` refusal, in-place upgrade, and 2 s Job Object short-stop-deadline kill + fresh PID recovery).
+    - Planted negative controls verified failing for exact expected signals before restoring green: `NC-P6-C1`, `NC-P6-C2`, `NC-P6-C3`, `NC-P6-2a` (adapter in `bin/`), `NC-P6-2b` (`msvcrt.dll` injection), `NC-P6-7` (`ViewFiles.cpp` reparse point), `NC-P6-C4` (`FileIndex = 0`), `NC-P6-8` (`TrustedDialog` guard).
+    - Untested gap recorded honestly: local macOS `nix flake check` was not run because local `/` free space (13 GiB) is below the 27 GiB floor; macOS CI covers `aarch64-darwin`.
+- **Status:** verified.
+
 ---
 
 | Row | Title | Kind | Section |
@@ -778,3 +808,6 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 | G1225 | multi-view Form B trusted-dialog isolation (`PRESENTATION-PROFILE.md` §7.6 rule 6, `Q4-C6`) | IMPL | host |
 | G1226 | cross-platform `LcnQt::embed` (`FormBEmbedder` & POSIX-portable `FormAFileService`, `Q4-C5`) | IMPL | embed |
 | G1227 | Q4 verification & planted negative control evidence (`NC-Q4-1`–`NC-Q4-7`) | evidence | host/embed |
+| G1315 | Windows UCRT Qt 6.12.1 cross-overlay via `logos-nix` `crossOverlays` (`WS6-3`) | IMPL | repo/nix |
+| G1316 | single-UCRT Windows Form B bundle, PE `.exe` export retention, and closed-set PE gates (`P6-C3`) | IMPL | host/nix |
+| G1317 | `_WIN32` Form B host/embed/check hardening & verification evidence (`P6-C1`, `P6-C2`, `P6-C4`) | IMPL + evidence | check/guard/host/embed |

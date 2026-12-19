@@ -17,19 +17,20 @@ __attribute__((constructor)) static void evil_ctor(void) {
   }
 }
 
-__attribute__((visibility("default"))) const char *logos_evil_unlisted_MODULE_name(void) {
-  return "evil_unlisted";
-}
+#if defined(_WIN32)
+#define LCN_E2E_EXPORT __declspec(dllexport)
+#else
+#define LCN_E2E_EXPORT __attribute__((visibility("default")))
+#endif
 
-__attribute__((visibility("default"))) logos_result_t logos_evil_unlisted_MODULE_init(
-    const logos_module_init_input_t *input, logos_module_context_t **out_context) {
+LCN_E2E_EXPORT const char *logos_evil_unlisted_MODULE_name(void) { return "evil_unlisted"; }
+
+LCN_E2E_EXPORT logos_result_t logos_evil_unlisted_MODULE_init(const logos_module_init_input_t *input,
+                                                              logos_module_context_t **out_context) {
   (void)input;
   if (out_context != NULL) *out_context = NULL;
   logos_result_t r = {LOGOS_OK, NULL, NULL, 0};
   return r;
 }
 
-__attribute__((visibility("default"))) void
-logos_evil_unlisted_MODULE_destroy(logos_module_context_t *context) {
-  (void)context;
-}
+LCN_E2E_EXPORT void logos_evil_unlisted_MODULE_destroy(logos_module_context_t *context) { (void)context; }

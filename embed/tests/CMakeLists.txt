@@ -17,7 +17,11 @@ target_link_libraries(tst_form_b_embedder PRIVATE
   lcn_qt_embed_wire
   Qt6::Test)
 target_compile_options(tst_form_b_embedder PRIVATE ${LCN_CXX_WARNINGS})
+set_target_properties(tst_form_b_embedder PROPERTIES ENABLE_EXPORTS ON)
 add_test(NAME form_b_embedder COMMAND tst_form_b_embedder)
+
+install(TARGETS tst_form_a_files tst_form_b_embedder
+  RUNTIME DESTINATION libexec/lcn-qt-embed-tests)
 
 if(UNIX AND NOT APPLE)
   list(PREPEND CMAKE_PREFIX_PATH "${LCN_VIEW_KIT_QML_DIR}")

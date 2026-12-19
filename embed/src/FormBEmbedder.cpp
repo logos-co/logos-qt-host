@@ -3,7 +3,14 @@
 #include <QDialog>
 #include <QWidget>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#endif
 #include <utility>
 #include <vector>
 
@@ -13,17 +20,33 @@ namespace {
 const lcn_form_b_host_v1_t* resolveGlobalFormBHost()
 {
     using Fn = const lcn_form_b_host_v1_t* (*)();
+#if defined(_WIN32)
+    HMODULE exe = ::GetModuleHandleW(nullptr);
+    if (exe == nullptr) return nullptr;
+    FARPROC sym = ::GetProcAddress(exe, "lcn_form_b_host_v1");
+    if (sym == nullptr) return nullptr;
+    return reinterpret_cast<Fn>(reinterpret_cast<void*>(sym))();
+#else
     void* sym = ::dlsym(RTLD_DEFAULT, "lcn_form_b_host_v1");
     if (sym == nullptr) return nullptr;
     return reinterpret_cast<Fn>(sym)();
+#endif
 }
 
 const lcn_trusted_qt_host_v1_t* resolveGlobalTrustedHost()
 {
     using Fn = const lcn_trusted_qt_host_v1_t* (*)();
+#if defined(_WIN32)
+    HMODULE exe = ::GetModuleHandleW(nullptr);
+    if (exe == nullptr) return nullptr;
+    FARPROC sym = ::GetProcAddress(exe, "lcn_trusted_qt_host_v1");
+    if (sym == nullptr) return nullptr;
+    return reinterpret_cast<Fn>(reinterpret_cast<void*>(sym))();
+#else
     void* sym = ::dlsym(RTLD_DEFAULT, "lcn_trusted_qt_host_v1");
     if (sym == nullptr) return nullptr;
     return reinterpret_cast<Fn>(sym)();
+#endif
 }
 
 std::vector<lcn::qt_host::FileFilter> convertCFilters(const lcn_form_b_file_filter_t* filters, std::size_t count)

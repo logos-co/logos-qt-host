@@ -12,11 +12,13 @@ target_link_libraries(tst_view_files PRIVATE lcn_qt_host_cbor)
 target_compile_options(tst_view_files PRIVATE ${LCN_CXX_WARNINGS})
 add_test(NAME view_files COMMAND tst_view_files)
 
-# 2b. Pure C++17 Form A control channel wire codec & SCM_RIGHTS framing tests (zero Qt).
-add_executable(tst_channel_wire tst_channel_wire.cpp)
-target_link_libraries(tst_channel_wire PRIVATE lcn_qt_host_cbor)
-target_compile_options(tst_channel_wire PRIVATE ${LCN_CXX_WARNINGS})
-add_test(NAME channel_wire COMMAND tst_channel_wire)
+# 2b. Pure C++17 Form A control channel wire codec & SCM_RIGHTS framing tests (POSIX only).
+if(NOT WIN32)
+  add_executable(tst_channel_wire tst_channel_wire.cpp)
+  target_link_libraries(tst_channel_wire PRIVATE lcn_qt_host_cbor)
+  target_compile_options(tst_channel_wire PRIVATE ${LCN_CXX_WARNINGS})
+  add_test(NAME channel_wire COMMAND tst_channel_wire)
+endif()
 
 # 2c. Pure C++17 pre-sandbox bundle path resolution, sandbox RO allowlist, and beside-program
 #     embedder-name.txt / macOS Info.plist unit tests (zero Qt) [B1-C4, B1 §0.3].
@@ -81,24 +83,26 @@ target_compile_options(tst_qt_host_trusted_dialog PRIVATE ${LCN_CXX_WARNINGS})
 target_compile_definitions(tst_qt_host_trusted_dialog PRIVATE QT_NO_QML_DEBUGGER)
 add_test(NAME qt_host_trusted_dialog COMMAND tst_qt_host_trusted_dialog)
 
-# 5. Live process E2E tests for lcn-qt-view-host and lcn-qt-host (CLI injection, qml-no-debug,
-#    early carrier-close race, malformed trusted-native.list beside program).
-add_executable(tst_qt_host_e2e tst_qt_host_e2e.cpp)
-target_include_directories(tst_qt_host_e2e PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src"
-  "${LCN_STUBCHECK_DIR}/include")
-target_link_libraries(tst_qt_host_e2e PRIVATE
-  lcn_qt_host_cbor
-  "${LCN_STUBCHECK_LIB}"
-  "${LCN_VIEWSTUB_LIB}"
-  "${LCN_BLAKE3_LIB}")
-target_compile_options(tst_qt_host_e2e PRIVATE ${LCN_CXX_WARNINGS})
-target_compile_definitions(tst_qt_host_e2e PRIVATE
-  "LCN_VIEW_HOST_BIN=\"$<TARGET_FILE:lcn-qt-view-host>\""
-  "LCN_QT_HOST_BIN=\"$<TARGET_FILE:lcn-qt-host>\""
-  "LCN_ADAPTER_SHIM_BIN=\"$<TARGET_FILE:lcn_qml_adapter>\"")
-add_dependencies(tst_qt_host_e2e lcn-qt-view-host lcn-qt-host lcn_qml_adapter)
-add_test(NAME qt_host_e2e COMMAND tst_qt_host_e2e)
+# 5. Live process E2E tests for lcn-qt-view-host and lcn-qt-host (POSIX: CLI injection,
+#    qml-no-debug, early carrier-close race, malformed trusted-native.list beside program).
+if(NOT WIN32 AND LCN_BUILD_HOST_PROGRAMS)
+  add_executable(tst_qt_host_e2e tst_qt_host_e2e.cpp)
+  target_include_directories(tst_qt_host_e2e PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+    "${LCN_STUBCHECK_DIR}/include")
+  target_link_libraries(tst_qt_host_e2e PRIVATE
+    lcn_qt_host_cbor
+    "${LCN_STUBCHECK_LIB}"
+    "${LCN_VIEWSTUB_LIB}"
+    "${LCN_BLAKE3_LIB}")
+  target_compile_options(tst_qt_host_e2e PRIVATE ${LCN_CXX_WARNINGS})
+  target_compile_definitions(tst_qt_host_e2e PRIVATE
+    "LCN_VIEW_HOST_BIN=\"$<TARGET_FILE:lcn-qt-view-host>\""
+    "LCN_QT_HOST_BIN=\"$<TARGET_FILE:lcn-qt-host>\""
+    "LCN_ADAPTER_SHIM_BIN=\"$<TARGET_FILE:lcn_qml_adapter>\"")
+  add_dependencies(tst_qt_host_e2e lcn-qt-view-host lcn-qt-host lcn_qml_adapter)
+  add_test(NAME qt_host_e2e COMMAND tst_qt_host_e2e)
+endif()
 
 # 6. `Logos.View 1.0` (`Backend` + `Host`) over S1 `RouteSet` + Form A `SCM_RIGHTS` E2E +
 #    sensitive CBOR wipe (`G1035`) + control/bidi refusal (`CONSENT-PROMPT.md §2.2`) +
@@ -191,7 +195,8 @@ if(NOT WIN32)
   target_link_libraries(tst_form_b_registry PRIVATE ${CMAKE_DL_LIBS})
 endif()
 target_compile_options(tst_form_b_registry PRIVATE ${LCN_CXX_WARNINGS})
-target_compile_definitions(tst_form_b_registry PRIVATE QT_NO_QML_DEBUGGER)
+target_compile_definitions(tst_form_b_registry PRIVATE QT_NO_QML_DEBUGGER LCN_QT_HOST_EXPORTS=1)
+set_target_properties(tst_form_b_registry PROPERTIES ENABLE_EXPORTS ON)
 add_test(NAME form_b_registry COMMAND tst_form_b_registry)
 
 # 9. Full PRESENTATION-PROFILE.md §7.6 rule 6 matrix across 2 Form B QQuickWidget views +
@@ -227,28 +232,35 @@ if(NOT WIN32)
   target_link_libraries(tst_form_b_trusted_dialog PRIVATE ${CMAKE_DL_LIBS})
 endif()
 target_compile_options(tst_form_b_trusted_dialog PRIVATE ${LCN_CXX_WARNINGS})
-target_compile_definitions(tst_form_b_trusted_dialog PRIVATE QT_NO_QML_DEBUGGER)
+target_compile_definitions(tst_form_b_trusted_dialog PRIVATE QT_NO_QML_DEBUGGER LCN_QT_HOST_EXPORTS=1)
+set_target_properties(tst_form_b_trusted_dialog PROPERTIES ENABLE_EXPORTS ON)
 add_test(NAME form_b_trusted_dialog COMMAND tst_form_b_trusted_dialog)
 
-# 10. Live process E2E for `lcn-qt-host --group` and `lcn-qt-view-host --group` refusal [G1220, G1222, NC-Q4-7].
-add_executable(tst_qt_host_shared_e2e tst_qt_host_shared_e2e.cpp)
-target_compile_options(tst_qt_host_shared_e2e PRIVATE ${LCN_CXX_WARNINGS})
-target_compile_definitions(tst_qt_host_shared_e2e PRIVATE
-  "LCN_VIEW_HOST_BIN=\"$<TARGET_FILE:lcn-qt-view-host>\""
-  "LCN_QT_HOST_BIN=\"$<TARGET_FILE:lcn-qt-host>\""
-  "LCN_ADAPTER_SHIM_BIN=\"$<TARGET_FILE:lcn_qml_adapter>\"")
-add_dependencies(tst_qt_host_shared_e2e lcn-qt-view-host lcn-qt-host lcn_qml_adapter)
-add_test(NAME qt_host_shared_e2e COMMAND tst_qt_host_shared_e2e)
+# 10. Live process E2E for `lcn-qt-host --group` and `lcn-qt-view-host --group` refusal (POSIX).
+if(NOT WIN32 AND LCN_BUILD_HOST_PROGRAMS)
+  add_executable(tst_qt_host_shared_e2e tst_qt_host_shared_e2e.cpp)
+  target_compile_options(tst_qt_host_shared_e2e PRIVATE ${LCN_CXX_WARNINGS})
+  target_compile_definitions(tst_qt_host_shared_e2e PRIVATE
+    "LCN_VIEW_HOST_BIN=\"$<TARGET_FILE:lcn-qt-view-host>\""
+    "LCN_QT_HOST_BIN=\"$<TARGET_FILE:lcn-qt-host>\""
+    "LCN_ADAPTER_SHIM_BIN=\"$<TARGET_FILE:lcn_qml_adapter>\"")
+  add_dependencies(tst_qt_host_shared_e2e lcn-qt-view-host lcn-qt-host lcn_qml_adapter)
+  add_test(NAME qt_host_shared_e2e COMMAND tst_qt_host_shared_e2e)
+endif()
 
-# Install host test binaries so apple-checks / platform sessions can run them outside Nix sandbox.
-install(TARGETS
+# Install host test binaries so platform sessions (macOS apple-checks, Windows CI) can run them.
+set(LCN_INSTALLED_HOST_TESTS
+  tst_cbor_min
+  tst_view_files
   tst_qt_host_trusted_dialog
   tst_qml_adapter
-  tst_qt_host_e2e
   tst_logos_view
   tst_host_paths
   tst_embedder_policy
   tst_form_b_registry
-  tst_form_b_trusted_dialog
-  tst_qt_host_shared_e2e
+  tst_form_b_trusted_dialog)
+if(NOT WIN32 AND LCN_BUILD_HOST_PROGRAMS)
+  list(APPEND LCN_INSTALLED_HOST_TESTS tst_qt_host_e2e tst_qt_host_shared_e2e)
+endif()
+install(TARGETS ${LCN_INSTALLED_HOST_TESTS}
   RUNTIME DESTINATION libexec/lcn-qt-host-tests)

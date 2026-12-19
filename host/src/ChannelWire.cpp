@@ -5,11 +5,15 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
-#include <fcntl.h>
 #include <set>
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#endif
 
 namespace lcn::qt_host {
 namespace {
@@ -395,6 +399,7 @@ std::optional<ChannelMsgKind> parseKind(std::string_view s)
     return std::nullopt;
 }
 
+#if !defined(_WIN32)
 void closeAll(std::vector<int>& fds) noexcept
 {
     for (int f : fds) {
@@ -402,6 +407,7 @@ void closeAll(std::vector<int>& fds) noexcept
     }
     fds.clear();
 }
+#endif
 
 }  // namespace
 
@@ -419,19 +425,28 @@ ScopedFd& ScopedFd::operator=(ScopedFd&& other) noexcept
 void ScopedFd::reset(int newFd) noexcept
 {
     if (fd_ >= 0 && fd_ != newFd) {
+#if defined(_WIN32)
+        ::_close(fd_);
+#else
         ::close(fd_);
+#endif
     }
     fd_ = newFd;
 }
 
 bool setNonBlockingCloExec(int fd)
 {
+#if defined(_WIN32)
+    (void)fd;
+    return false;
+#else
     if (fd < 0) return false;
     const int fdFlags = ::fcntl(fd, F_GETFD, 0);
     if (fdFlags < 0 || ::fcntl(fd, F_SETFD, fdFlags | FD_CLOEXEC) != 0) return false;
     const int flFlags = ::fcntl(fd, F_GETFL, 0);
     if (flFlags < 0 || ::fcntl(fd, F_SETFL, flFlags | O_NONBLOCK) != 0) return false;
     return true;
+#endif
 }
 
 bool isValidDensity(std::string_view s) { return s.empty() || s == "compact" || s == "comfortable" || s == "touch"; }
@@ -1073,6 +1088,12 @@ bool decodeChannelMessage(const std::uint8_t* data, std::size_t len, ChannelMess
 RecvStatus ChannelStreamReader::readNext(int fd, ChannelMessage& out, std::string* errOut)
 {
     out = ChannelMessage{};
+#if defined(_WIN32)
+    (void)fd;
+    (void)role_;
+    setErr(errOut, "Form A Unix socket channel is not supported on Windows");
+    return RecvStatus::Error;
+#else
     if (fd < 0) {
         setErr(errOut, "invalid channel descriptor");
         return RecvStatus::Error;
@@ -1233,6 +1254,7 @@ RecvStatus ChannelStreamReader::readNext(int fd, ChannelMessage& out, std::strin
         out.fd = std::move(frameFd);
         return RecvStatus::Message;
     }
+#endif
 }
 
 bool ChannelStreamWriter::enqueue(const ChannelMessage& msg, ScopedFd attachedFd, std::string* errOut)
@@ -1267,6 +1289,12 @@ bool ChannelStreamWriter::enqueue(const ChannelMessage& msg, ScopedFd attachedFd
 
 FlushStatus ChannelStreamWriter::flush(int fd, std::string* errOut)
 {
+#if defined(_WIN32)
+    (void)fd;
+    clear();
+    setErr(errOut, "Form A Unix socket channel is not supported on Windows");
+    return FlushStatus::Error;
+#else
     if (fd < 0) {
         setErr(errOut, "invalid channel descriptor");
         return FlushStatus::Error;
@@ -1329,6 +1357,7 @@ FlushStatus ChannelStreamWriter::flush(int fd, std::string* errOut)
         }
     }
     return FlushStatus::Done;
+#endif
 }
 
 void ChannelStreamWriter::clear() noexcept

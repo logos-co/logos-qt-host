@@ -48,15 +48,24 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dlfcn.h>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
-#include <unistd.h>
 #include <unordered_map>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <io.h>
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
 
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -188,6 +197,22 @@ lcn_trusted_qt_host_v1_t g_trustedTable{};
 
 std::string executableRealPath()
 {
+#if defined(_WIN32)
+    std::wstring wbuf(32768u, L'\0');
+    const DWORD n = ::GetModuleFileNameW(nullptr, wbuf.data(), static_cast<DWORD>(wbuf.size()));
+    if (n == 0 || n >= wbuf.size()) return {};
+    wbuf.resize(n);
+    const int need = ::WideCharToMultiByte(
+        CP_UTF8, WC_ERR_INVALID_CHARS, wbuf.data(), static_cast<int>(wbuf.size()), nullptr, 0, nullptr, nullptr);
+    if (need <= 0) return {};
+    std::string utf8(static_cast<std::size_t>(need), '\0');
+    if (::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wbuf.data(), static_cast<int>(wbuf.size()), utf8.data(),
+            need, nullptr, nullptr)
+        <= 0) {
+        return {};
+    }
+    return utf8;
+#else
     char rawBuf[PATH_MAX];
 #if defined(__APPLE__)
     uint32_t sz = sizeof(rawBuf);
@@ -204,6 +229,7 @@ std::string executableRealPath()
         return {};
     }
     return std::string(realBuf);
+#endif
 }
 
 void writeReason(char* reason, size_t reasonCap, const char* msg)
@@ -295,7 +321,11 @@ void memberOnChannelHook(void* hostData, const char* channel, const char* peerMo
         return;
     }
     if (fd >= 0) {
+#if defined(_WIN32)
+        ::_close(fd);
+#else
         ::close(fd);
+#endif
     }
 }
 
@@ -472,7 +502,7 @@ bool startsWith(std::string_view s, std::string_view prefix)
 
 }  // namespace
 
-extern "C" __attribute__((visibility("default"))) const lcn_trusted_qt_host_v1_t* lcn_trusted_qt_host_v1(void)
+extern "C" LCN_QT_HOST_API const lcn_trusted_qt_host_v1_t* lcn_trusted_qt_host_v1(void)
 {
     if (g_activeHost == nullptr) return nullptr;
     return &g_trustedTable;
@@ -537,6 +567,15 @@ int runHostMain(int argc, char** argv)
             memberArgv.push_back(argv[i]);
             continue;
         }
+#if defined(_WIN32)
+        // [P6-C1] On Windows, HostSupervisor passes inherited handles via CLI flags to
+        // `lcn_host_start` (never forwarded to `qtArgv`, and strictly rejected on POSIX).
+        if (startsWith(arg, "--parent-handle=") || startsWith(arg, "--carrier=") || startsWith(arg, "--lock=")
+            || startsWith(arg, "--listener=") || startsWith(arg, "--system=")) {
+            memberArgv.push_back(argv[i]);
+            continue;
+        }
+#endif
         std::fprintf(stderr, "%s: unknown argument: %s\n", memberArgv[0], argv[i]);
         return 2;
     }
@@ -621,17 +660,53 @@ int runHostMain(int argc, char** argv)
         embedderName = std::move(*besideName);
     }
 
+    using BindFn = int (*)(const lcn_qml_adapter_host_vtable_t*);
+    using UnbindFn = void (*)();
+    BindFn bindFn = nullptr;
+    UnbindFn unbindFn = nullptr;
+#if defined(_WIN32)
+    {
+        std::string winAdapter = hostPaths.adapterPath;
+        for (char& c : winAdapter) {
+            if (c == '/') c = '\\';
+        }
+        const int need = ::MultiByteToWideChar(
+            CP_UTF8, MB_ERR_INVALID_CHARS, winAdapter.data(), static_cast<int>(winAdapter.size()), nullptr, 0);
+        std::wstring adapterPathW(need > 0 ? static_cast<std::size_t>(need) : 0u, L'\0');
+        if (need <= 0
+            || ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, winAdapter.data(),
+                   static_cast<int>(winAdapter.size()), adapterPathW.data(), need)
+                <= 0) {
+            std::fprintf(stderr, "%s: invalid UTF-8 adapter path: %s\n", memberArgv[0], hostPaths.adapterPath.c_str());
+            lcn_tn_free(hostState.trustedList);
+            return 70;
+        }
+        HMODULE mod = ::LoadLibraryExW(
+            adapterPathW.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        if (mod == nullptr) {
+            std::fprintf(stderr, "%s: failed to load %s (win32 error %lu)\n", memberArgv[0],
+                hostPaths.adapterPath.c_str(), static_cast<unsigned long>(::GetLastError()));
+            lcn_tn_free(hostState.trustedList);
+            return 70;
+        }
+        hostState.adapterHandle = static_cast<void*>(mod);
+        FARPROC symBind = ::GetProcAddress(mod, "lcn_qml_adapter_bind_host");
+        FARPROC symUnbind = ::GetProcAddress(mod, "lcn_qml_adapter_unbind_host");
+        if (symBind == nullptr || symUnbind == nullptr) {
+            std::fprintf(stderr, "%s: adapter shim missing bind symbols\n", memberArgv[0]);
+            lcn_tn_free(hostState.trustedList);
+            return 70;
+        }
+        bindFn = reinterpret_cast<BindFn>(reinterpret_cast<void*>(symBind));
+        unbindFn = reinterpret_cast<UnbindFn>(reinterpret_cast<void*>(symUnbind));
+    }
+#else
     hostState.adapterHandle = ::dlopen(hostPaths.adapterPath.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (hostState.adapterHandle == nullptr) {
         std::fprintf(stderr, "%s: failed to load %s: %s\n", memberArgv[0], hostPaths.adapterPath.c_str(), ::dlerror());
         lcn_tn_free(hostState.trustedList);
         return 70;
     }
-
-    using BindFn = int (*)(const lcn_qml_adapter_host_vtable_t*);
-    using UnbindFn = void (*)();
-    BindFn bindFn = nullptr;
-    UnbindFn unbindFn = nullptr;
     {
         void* symBind = ::dlsym(hostState.adapterHandle, "lcn_qml_adapter_bind_host");
         void* symUnbind = ::dlsym(hostState.adapterHandle, "lcn_qml_adapter_unbind_host");
@@ -643,6 +718,7 @@ int runHostMain(int argc, char** argv)
         bindFn = reinterpret_cast<BindFn>(symBind);
         unbindFn = reinterpret_cast<UnbindFn>(symUnbind);
     }
+#endif
 
     setCurrentMemberResolver(&qtHostResolveCurrentMember);
 

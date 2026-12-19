@@ -83,9 +83,21 @@ typedef struct {
   int (*register_trusted_dialog_observer)(void *host_ctx, lcn_trusted_dialog_observer_fn fn, void *user);
 } lcn_trusted_qt_host_v1_t;
 
+#if !defined(LCN_QT_HOST_API)
+#if defined(_WIN32)
+#if defined(LCN_QT_HOST_EXPORTS)
+#define LCN_QT_HOST_API __declspec(dllexport)
+#else
+#define LCN_QT_HOST_API
+#endif
+#else
+#define LCN_QT_HOST_API __attribute__((visibility("default")))
+#endif
+#endif
+
 /* Exported by the single host executable image; returns the process's active v1 table or NULL if
  * the host has not initialized yet. */
-const lcn_trusted_qt_host_v1_t *lcn_trusted_qt_host_v1(void);
+LCN_QT_HOST_API const lcn_trusted_qt_host_v1_t *lcn_trusted_qt_host_v1(void);
 
 #ifdef __cplusplus
 }

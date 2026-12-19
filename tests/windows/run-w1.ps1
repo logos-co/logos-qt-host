@@ -1,4 +1,4 @@
-# run-w1.ps1: W1 (plan §2.2) on Windows 11. The stubs are written here by lcn-viewstub.exe, as
+﻿# run-w1.ps1: W1 (plan §2.2) on Windows 11. The stubs are written here by lcn-viewstub.exe, as
 # Basecamp's installer will write them, loaded on Windows' own loader, and what Defender, Code
 # Integrity and the taskbar make of them is read by file name. Changes no setting.
 #
@@ -161,17 +161,27 @@ Remove-Item $l
 [IO.File]::WriteAllBytes($l, [byte[]]::new(1048577))
 $fail += Expect 'beside: over 1 MiB' $sb @() 1 '^error: .*at most'
 Remove-Item $l
-# A symbolic link in the list's place: followed while its target is there, an error once it is gone.
-# Making one needs the right to (an elevated shell, or Developer Mode); without it these two are skipped.
+# [P6-C2] Reparse points (NTFS directory junctions and symbolic links) in the list's place MUST be
+# refused as TN_NOT_REGULAR (`not a regular file`) — never followed!
+$juncTarget = Join-Path $work 'junc-target'
+Fresh $juncTarget
+$juncOut = cmd /c mklink /J "`"$l`"" "`"$juncTarget`"" 2>&1
+if ($LASTEXITCODE -eq 0) {
+  $fail += Expect 'beside: NTFS junction refused (P6-C2)' $sb @() 1 '^error: .*not a regular file'
+  cmd /c rmdir "`"$l`"" | Out-Null
+} else {
+  Say "[beside: junction] failed to create NTFS junction: $juncOut"
+  $fail++
+}
 $target = Join-Path $work 'elsewhere.list'
 ListFile $target @("wallet $z")
 $linked = $false
 try { New-Item -ItemType SymbolicLink -Path $l -Target $target -ErrorAction Stop | Out-Null; $linked = $true }
-catch { Say "[beside: links] skipped: cannot make a symbolic link here ($($_.Exception.Message))" }
+catch { Say "[beside: symlink] skipped: cannot make a symbolic link here ($($_.Exception.Message))" }
 if ($linked) {
-  $fail += Expect 'beside: a link in its place' $sb @() 0 '^entries: 1$'
+  $fail += Expect 'beside: symlink refused (P6-C2)' $sb @() 1 '^error: .*not a regular file'
   Remove-Item $target
-  $fail += Expect 'beside: a link to nothing' $sb @() 1 '^error: .*a link to nothing'
+  $fail += Expect 'beside: dangling symlink refused (P6-C2)' $sb @() 1 '^error: .*not a regular file'
   Remove-Item $l
 }
 Remove-Item Env:TRUSTED_NATIVE_LIST

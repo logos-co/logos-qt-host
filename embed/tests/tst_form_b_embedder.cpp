@@ -17,8 +17,16 @@
 #include <map>
 #include <memory>
 #include <string>
-#include <unistd.h>
 #include <vector>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <io.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -358,12 +366,21 @@ private slots:
         QVERIFY(host.pickReplies[1].fd.valid());
 
         char readBuf[64] = "";
+#if defined(_WIN32)
+        const intptr_t rawReadH = ::_get_osfhandle(host.pickReplies[1].fd.get());
+        QVERIFY(rawReadH != -1);
+        OVERLAPPED ov{};
+        DWORD nrWin = 0;
+        QVERIFY(::ReadFile(reinterpret_cast<HANDLE>(rawReadH), readBuf, sizeof(readBuf) - 1, &nrWin, &ov));
+        const ssize_t nr = static_cast<ssize_t>(nrWin);
+#else
         const ssize_t nr = ::pread(host.pickReplies[1].fd.get(), readBuf, sizeof(readBuf) - 1, 0);
+#endif
         QCOMPARE(nr, ssize_t{24});
         QCOMPARE(std::string(readBuf, 24), std::string("hello-form-b-fd-transfer"));
         host.cbs.on_file_pick_close(host.user, 7, host.pickReplies[1].pickId);
 
-        // 3. Atomic dirFd-anchored pipe save (F_FULLFSYNC on macOS / fsync on Linux) [Q4-C5].
+        // 3. Atomic dirFd-anchored pipe save (F_FULLFSYNC on macOS / fsync on Linux / MoveFileExW on Windows) [Q4-C5].
         providerRaw->nextSavePath = dstFile;
         host.cbs.on_file_save_req(host.user, 7, 200, "Save Export", "saved_out.bin", nullptr, 0);
         QVERIFY(QTest::qWaitFor([&]() { return host.saveStartReplies.size() == 1; }, 2000));
@@ -371,7 +388,16 @@ private slots:
         QVERIFY(host.saveStartReplies[0].pipeWr.valid());
 
         const std::string payload = "atomic-form-b-save-payload-12345";
+#if defined(_WIN32)
+        const intptr_t rawWrH = ::_get_osfhandle(host.saveStartReplies[0].pipeWr.get());
+        QVERIFY(rawWrH != -1);
+        DWORD nwWin = 0;
+        QVERIFY(::WriteFile(
+            reinterpret_cast<HANDLE>(rawWrH), payload.data(), static_cast<DWORD>(payload.size()), &nwWin, nullptr));
+        const ssize_t nw = static_cast<ssize_t>(nwWin);
+#else
         const ssize_t nw = ::write(host.saveStartReplies[0].pipeWr.get(), payload.data(), payload.size());
+#endif
         QCOMPARE(nw, static_cast<ssize_t>(payload.size()));
         host.saveStartReplies[0].pipeWr.reset();  // Close write end for EOF
 
@@ -389,7 +415,15 @@ private slots:
         host.cbs.on_file_save_req(host.user, 7, 202, "Save Bad", "bad_size.bin", nullptr, 0);
         QVERIFY(QTest::qWaitFor([&]() { return host.saveStartReplies.size() == 2; }, 2000));
         QVERIFY(host.saveStartReplies[1].ok);
+#if defined(_WIN32)
+        const intptr_t rawWrH2 = ::_get_osfhandle(host.saveStartReplies[1].pipeWr.get());
+        QVERIFY(rawWrH2 != -1);
+        DWORD nw2Win = 0;
+        QVERIFY(::WriteFile(reinterpret_cast<HANDLE>(rawWrH2), "abc", 3, &nw2Win, nullptr));
+        const ssize_t nw2 = static_cast<ssize_t>(nw2Win);
+#else
         const ssize_t nw2 = ::write(host.saveStartReplies[1].pipeWr.get(), "abc", 3);
+#endif
         QCOMPARE(nw2, ssize_t{3});
         host.saveStartReplies[1].pipeWr.reset();
         host.cbs.on_file_save_done(host.user, 7, 203, host.saveStartReplies[1].saveId, 999);

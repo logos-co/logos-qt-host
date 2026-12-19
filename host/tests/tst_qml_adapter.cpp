@@ -37,14 +37,22 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
-#include <unistd.h>
 #include <vector>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <process.h>
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -203,19 +211,52 @@ int main(int argc, char **argv) {
   lcn::qt_host::setQmlAdapterShortcutMatcherReady(true);
   lcn::qt::sandbox::refuseViewWindows();
 
-  // 1. Load pure-C forwarding `liblcn_qml_adapter` shim and verify unbound fail-closed [Q2-C1].
+  // 1. Load pure-C forwarding `lcn_qml_adapter` shim and verify unbound fail-closed [Q2-C1].
+  using BindFn = int (*)(const lcn_qml_adapter_host_vtable_t *);
+  using UnbindFn = void (*)();
+  lcn_qml_adapter_init_fn shimInit = nullptr;
+  BindFn bindFn = nullptr;
+  UnbindFn unbindFn = nullptr;
+#if defined(_WIN32)
+  std::string adapterPath;
+  if (const char *envAdapter = std::getenv("LCN_TEST_ADAPTER_PATH"); envAdapter != nullptr && envAdapter[0] != '\0') {
+    adapterPath = envAdapter;
+  } else {
+    std::wstring wexe(32768u, L'\0');
+    const DWORD n = ::GetModuleFileNameW(nullptr, wexe.data(), static_cast<DWORD>(wexe.size()));
+    if (n > 0 && n < wexe.size()) {
+      wexe.resize(n);
+      const fs::path exeDir = fs::path(wexe).parent_path();
+      const fs::path rel = exeDir.parent_path() / "libexec" / "lcn-qt-host" / "lcn_qml_adapter.dll";
+      if (fs::exists(rel)) adapterPath = rel.string();
+    }
+    if (adapterPath.empty()) adapterPath = LCN_TEST_ADAPTER_PATH;
+  }
+  HMODULE shim = ::LoadLibraryExA(adapterPath.c_str(), nullptr,
+                                  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+  CHECK(shim != nullptr);
+  if (!shim) {
+    std::fprintf(stderr, "LoadLibraryExA %s failed: %lu\n", adapterPath.c_str(),
+                 static_cast<unsigned long>(::GetLastError()));
+    return 1;
+  }
+  {
+    void *s1 = reinterpret_cast<void *>(::GetProcAddress(shim, "lcn_qml_adapter_init"));
+    void *s2 = reinterpret_cast<void *>(::GetProcAddress(shim, "lcn_qml_adapter_bind_host"));
+    void *s3 = reinterpret_cast<void *>(::GetProcAddress(shim, "lcn_qml_adapter_unbind_host"));
+    CHECK(s1 != nullptr && s2 != nullptr && s3 != nullptr);
+    if (!s1 || !s2 || !s3) return 1;
+    std::memcpy(&shimInit, &s1, sizeof(shimInit));
+    std::memcpy(&bindFn, &s2, sizeof(bindFn));
+    std::memcpy(&unbindFn, &s3, sizeof(unbindFn));
+  }
+#else
   void *shim = ::dlopen(LCN_TEST_ADAPTER_PATH, RTLD_NOW | RTLD_LOCAL);
   CHECK(shim != nullptr);
   if (!shim) {
     std::fprintf(stderr, "dlopen %s failed: %s\n", LCN_TEST_ADAPTER_PATH, ::dlerror());
     return 1;
   }
-
-  using BindFn = int (*)(const lcn_qml_adapter_host_vtable_t *);
-  using UnbindFn = void (*)();
-  lcn_qml_adapter_init_fn shimInit = nullptr;
-  BindFn bindFn = nullptr;
-  UnbindFn unbindFn = nullptr;
   {
     void *s1 = ::dlsym(shim, "lcn_qml_adapter_init");
     void *s2 = ::dlsym(shim, "lcn_qml_adapter_bind_host");
@@ -226,6 +267,7 @@ int main(int argc, char **argv) {
     std::memcpy(&bindFn, &s2, sizeof(bindFn));
     std::memcpy(&unbindFn, &s3, sizeof(unbindFn));
   }
+#endif
 
   {
     logos_module_context_t *ctx = nullptr;
@@ -248,13 +290,23 @@ int main(int argc, char **argv) {
   CHECK(lcn::qt_host::registerAdapterSurfaceHooks(&onMountHook, &onWithdrawHook, &rec) == 0);
 
   // Create temp dir for emitted view stub and view folders.
+#if defined(_WIN32)
+  const fs::path tmpBase = fs::temp_directory_path() / ("lcn_qml_adapter_test_" + std::to_string(::_getpid()));
+  {
+    std::error_code rmEc;
+    fs::remove_all(tmpBase, rmEc);
+    fs::create_directories(tmpBase);
+  }
+  const fs::path tmpRoot = fs::canonical(tmpBase);
+#else
   char tmpl[] = "/tmp/lcn_qml_adapter_test_XXXXXX";
   char *rawTmp = ::mkdtemp(tmpl);
   CHECK(rawTmp != nullptr);
   if (!rawTmp) return 1;
   const fs::path tmpRoot = fs::canonical(rawTmp);
+#endif
 
-  // 2. Emit a REAL format-1 view stub for `sample_view` and dlopen it!
+  // 2. Emit a REAL format-1 view stub for `sample_view` and load it!
   std::uint8_t stubBuf[LCN_VS_MAX_SIZE];
   std::size_t stubLen = 0;
   char stubErr[256] = "";
@@ -262,24 +314,42 @@ int main(int argc, char **argv) {
   CHECK(plat != LCN_VS_NO_PLATFORM);
   CHECK(lcn_vs_emit("sample_view", LCN_VS_FORMAT_1, plat, stubBuf, sizeof(stubBuf), &stubLen, stubErr,
                     sizeof(stubErr)) == 0);
-#if defined(__APPLE__)
+#if defined(_WIN32)
+  const fs::path stubPath = tmpRoot / "libsample_view.view.dll";
+#elif defined(__APPLE__)
   const fs::path stubPath = tmpRoot / "libsample_view.view.dylib";
 #else
   const fs::path stubPath = tmpRoot / "libsample_view.view.so";
 #endif
   writeBytes(stubPath, Bytes(stubBuf, stubBuf + stubLen));
 
+  using StubInitFn = logos_result_t (*)(const logos_module_init_input_t *, logos_module_context_t **);
+  using StubDestroyFn = void (*)(logos_module_context_t *);
+  StubInitFn stubInit = nullptr;
+  StubDestroyFn stubDestroy = nullptr;
+#if defined(_WIN32)
+  HMODULE stubHandle = ::LoadLibraryW(stubPath.c_str());
+  CHECK(stubHandle != nullptr);
+  if (!stubHandle) {
+    std::fprintf(stderr, "LoadLibraryW stub %s failed: %lu\n", stubPath.string().c_str(),
+                 static_cast<unsigned long>(::GetLastError()));
+    return 1;
+  }
+  {
+    void *p1 = reinterpret_cast<void *>(::GetProcAddress(stubHandle, "logos_sample_view_MODULE_init"));
+    void *p2 = reinterpret_cast<void *>(::GetProcAddress(stubHandle, "logos_sample_view_MODULE_destroy"));
+    CHECK(p1 != nullptr && p2 != nullptr);
+    if (!p1 || !p2) return 1;
+    std::memcpy(&stubInit, &p1, sizeof(stubInit));
+    std::memcpy(&stubDestroy, &p2, sizeof(stubDestroy));
+  }
+#else
   void *stubHandle = ::dlopen(stubPath.c_str(), RTLD_NOW | RTLD_LOCAL);
   CHECK(stubHandle != nullptr);
   if (!stubHandle) {
     std::fprintf(stderr, "dlopen stub %s failed: %s\n", stubPath.c_str(), ::dlerror());
     return 1;
   }
-
-  using StubInitFn = logos_result_t (*)(const logos_module_init_input_t *, logos_module_context_t **);
-  using StubDestroyFn = void (*)(logos_module_context_t *);
-  StubInitFn stubInit = nullptr;
-  StubDestroyFn stubDestroy = nullptr;
   {
     void *p1 = ::dlsym(stubHandle, "logos_sample_view_MODULE_init");
     void *p2 = ::dlsym(stubHandle, "logos_sample_view_MODULE_destroy");
@@ -288,6 +358,7 @@ int main(int argc, char **argv) {
     std::memcpy(&stubInit, &p1, sizeof(stubInit));
     std::memcpy(&stubDestroy, &p2, sizeof(stubDestroy));
   }
+#endif
 
   // 3. Valid view load through real stub -> shim -> single-image host adapter + ViewLog [Q2-C1/NC4].
   const fs::path goodDir = tmpRoot / "good_view";

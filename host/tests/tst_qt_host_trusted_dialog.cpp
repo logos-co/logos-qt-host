@@ -32,8 +32,12 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
-#include <unistd.h>
 #include <vector>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -179,11 +183,21 @@ int main(int argc, char **argv) {
   std::pair<QQuickWindow *, QQuickItem **> mountPair{&viewWindow, &mountedRoot};
   CHECK(lcn::qt_host::registerAdapterSurfaceHooks(onMount, onWithdraw, &mountPair) == 0);
 
+#if defined(_WIN32)
+  const fs::path tmpBase = fs::temp_directory_path() / ("lcn_td_test_" + std::to_string(::_getpid()));
+  {
+    std::error_code rmEc;
+    fs::remove_all(tmpBase, rmEc);
+    fs::create_directories(tmpBase);
+  }
+  const fs::path tmpRoot = fs::canonical(tmpBase);
+#else
   char tmpl[] = "/tmp/lcn_td_test_XXXXXX";
   char *rawTmp = ::mkdtemp(tmpl);
   CHECK(rawTmp != nullptr);
   if (!rawTmp) return 1;
   const fs::path tmpRoot = fs::canonical(rawTmp);
+#endif
 
   const fs::path viewDir = tmpRoot / "greedy_view";
   writeBytes(viewDir / "view.cbor", encodeViewCbor("Main.qml", "Greedy View"));

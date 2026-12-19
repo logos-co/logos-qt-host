@@ -39,8 +39,12 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
-#include <unistd.h>
 #include <vector>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -188,11 +192,21 @@ int main(int argc, char** argv)
     lcn::qt_host::setCurrentMemberResolver(&testResolver);
     lcn::qt_host::initQmlAdapterHost({});
 
+#if defined(_WIN32)
+    const fs::path tmpBase = fs::temp_directory_path() / ("lcn_fb_td_" + std::to_string(::_getpid()));
+    {
+        std::error_code rmEc;
+        fs::remove_all(tmpBase, rmEc);
+        fs::create_directories(tmpBase);
+    }
+    const fs::path tmpRoot = fs::canonical(tmpBase);
+#else
     char tmpl[] = "/tmp/lcn_fb_td_XXXXXX";
     char* rawTmp = ::mkdtemp(tmpl);
     CHECK(rawTmp != nullptr);
     if (!rawTmp) return 1;
     const fs::path tmpRoot = fs::canonical(rawTmp);
+#endif
 
     // View 1: full §7.6 rule 6 attack surface + `Logos.ViewKit` `ViewTextField` + `Qt.inputMethod` observer.
     const fs::path v1Dir = tmpRoot / "view_one";

@@ -64,7 +64,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -73,10 +72,15 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 namespace cbor = logos::sdk::cbor;
@@ -916,7 +920,7 @@ logos_module_init_input_t makeInitInput(const Bytes& cfgBytes, const logos_runti
 
 int main(int argc, char** argv)
 {
-    ::setenv("QT_QPA_PLATFORM", "offscreen", 1);
+    qputenv("QT_QPA_PLATFORM", "offscreen");
     lcn::qt::EmbedderNames names;
     names.displayName = QStringLiteral("tst_logos_view");
     lcn::qt::setEmbedderNames(std::move(names));
@@ -933,11 +937,21 @@ int main(int argc, char** argv)
     lcn::qt_host::setQmlAdapterShortcutMatcherReady(true);
     lcn::qt::sandbox::refuseViewWindows();
 
+#if defined(_WIN32)
+    const fs::path tmpBase = fs::temp_directory_path() / ("lcn_logos_view_" + std::to_string(::_getpid()));
+    {
+        std::error_code rmEc;
+        fs::remove_all(tmpBase, rmEc);
+        fs::create_directories(tmpBase);
+    }
+    const fs::path root = fs::canonical(tmpBase);
+#else
     char tmpl[] = "/tmp/lcn_logos_view_XXXXXX";
     char* rawTmp = ::mkdtemp(tmpl);
     CHECK(rawTmp != nullptr);
     if (!rawTmp) return 1;
     const fs::path root = fs::canonical(rawTmp);
+#endif
 
     lcn::qt_host::AdapterHostConfig hostCfg;
     hostCfg.appLibDir = (root / "empty_lib").string();
@@ -1064,14 +1078,15 @@ int main(int argc, char** argv)
             CHECK(halfCtx == nullptr);
         }
 
-        // Symlinked `backend.lcnbd` MUST fail closed (`O_NOFOLLOW`).
+        // Symlinked `backend.lcnbd` MUST fail closed (`O_NOFOLLOW` / `FILE_FLAG_OPEN_REPARSE_POINT`).
         const fs::path symDir = root / "sym_view";
         writeBytes(symDir / "view.cbor", encodeViewCbor("Main.qml", "Sym"));
         writeText(symDir / "Main.qml", "import QtQuick 2.15\nItem {}\n");
         writeBytes(root / "outside.lcnbd", Bytes{0xA0});
         writeBytes(symDir / "backend.schema.cbor", Bytes{0xA0});
-        fs::create_symlink(root / "outside.lcnbd", symDir / "backend.lcnbd");
-        {
+        std::error_code symEc;
+        fs::create_symlink(root / "outside.lcnbd", symDir / "backend.lcnbd", symEc);
+        if (!symEc) {
             const Bytes symCfg = encodeConfig(symDir.string());
             const logos_module_init_input_t symIn = makeInitInput(symCfg, nullptr);
             logos_module_context_t* symCtx = nullptr;

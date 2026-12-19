@@ -36,11 +36,13 @@ jobs:
       - name: Flake checks
         run: nix flake check -L --keep-going
 
-      - name: The Windows bundle
+      - name: The Windows bundles
         if: matrix.os == 'ubuntu-latest'
         run: |
           nix build -L .#w1-windows -o w1
           cp -rL w1 w1-bundle
+          nix build -L .#qt-host-windows-bundle -o form-b
+          cp -rL form-b form-b-bundle
 
       - uses: actions/upload-artifact@v4
         if: matrix.os == 'ubuntu-latest'
@@ -48,22 +50,38 @@ jobs:
           name: w1-windows
           path: w1-bundle
 
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: qt-host-windows-bundle
+          path: form-b-bundle
+
       - name: Apple's tools and the hardened host
         if: matrix.os == 'macos-latest'
         run: nix run .#apple-checks
 
   windows:
-    # The bundle on Windows' own loader: the vectors written on Windows, the units, the loader cases.
-    # Defender, Code Integrity and the taskbar are W1's, on a machine with default security settings.
+    # The bundles on Windows' own loader: W1 stubs/beside/reparse-point checks and the Qt 6.12.1
+    # UCRT Form B test suite. Defender, Code Integrity and the taskbar are W1's, on a machine with
+    # default security settings.
     needs: nix
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: w1-windows
           path: w1
 
-      - name: Run the bundle
+      - uses: actions/download-artifact@v4
+        with:
+          name: qt-host-windows-bundle
+          path: form-b
+
+      - name: Run W1 bundle
         shell: pwsh
         run: powershell -NoProfile -ExecutionPolicy Bypass -File w1/run-w1.ps1 -CiOnly
+
+      - name: Run Form B Windows UCRT suite
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File form-b/run-form-b-win.ps1 -BundleDir form-b

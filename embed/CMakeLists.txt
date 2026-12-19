@@ -7,9 +7,6 @@ cmake_minimum_required(VERSION 3.21)
 #   `LcnQt::guard_widgets`! Trusted-native modules loaded into `lcn-qt-host` (which already links
 #   the process's ONE static image of `LcnQt::guard_widgets`) pass `lcn_form_b_host_v1()` and
 #   `lcn_trusted_qt_host_v1()` to route all host/guard operations through that single image.
-if(NOT UNIX)
-  message(FATAL_ERROR "LcnQt::embed requires Linux or macOS")
-endif()
 
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" LCN_QT_HOST_VERSION LIMIT_COUNT 1)
 project(lcn-qt-embed VERSION ${LCN_QT_HOST_VERSION} LANGUAGES C CXX)
@@ -96,6 +93,8 @@ if(UNIX AND NOT APPLE)
 endif()
 if(NOT WIN32)
   target_link_libraries(lcn_qt_embed PRIVATE ${CMAKE_DL_LIBS})
+else()
+  target_link_libraries(lcn_qt_embed PRIVATE bcrypt advapi32)
 endif()
 target_compile_options(lcn_qt_embed PRIVATE ${LCN_CXX_WARNINGS})
 set_target_properties(lcn_qt_embed PROPERTIES

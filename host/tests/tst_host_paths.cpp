@@ -11,9 +11,13 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <sys/stat.h>
 #include <unistd.h>
-#include <vector>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -38,20 +42,54 @@ void writeText(const fs::path& p, std::string_view text)
     os.write(text.data(), static_cast<std::streamsize>(text.size()));
 }
 
+void setEnvVar(const char* k, const char* v)
+{
+#if defined(_WIN32)
+    ::_putenv_s(k, v != nullptr ? v : "");
+#else
+    if (v != nullptr) {
+        ::setenv(k, v, 1);
+    } else {
+        ::unsetenv(k);
+    }
+#endif
+}
+
+std::string normPath(const std::string& p)
+{
+    std::string out = p;
+#if defined(_WIN32)
+    for (char& c : out) {
+        if (c == '\\') c = '/';
+    }
+#endif
+    return out;
+}
+
+#if !defined(_WIN32)
 bool containsPath(const std::vector<std::string>& list, const std::string& target)
 {
     return std::find(list.begin(), list.end(), target) != list.end();
 }
+#endif
 
 }  // namespace
 
 int main()
 {
+#if defined(_WIN32)
+    const fs::path base = fs::temp_directory_path() / ("lcn_host_paths_" + std::to_string(::_getpid()));
+    std::error_code rmEc;
+    fs::remove_all(base, rmEc);
+    fs::create_directories(base);
+    const fs::path root = fs::canonical(base);
+#else
     char tmpl[] = "/tmp/lcn_host_paths_XXXXXX";
     char* rawRoot = ::mkdtemp(tmpl);
     CHECK(rawRoot != nullptr);
     if (!rawRoot) return 1;
     const fs::path root = fs::canonical(rawRoot);
+#endif
 
     // 1. Portable Linux / prefix layout: `<prefix>/bin/lcn-qt-view-host` with bundle-local
     //    `<prefix>/lib`, `<prefix>/lib/qt-6/qml`, `<prefix>/lib/qt-6/plugins`, and
@@ -79,9 +117,9 @@ int main()
         fs::create_directories(ambientPlugins);
 
         // Pollute ambient env vars to confirm `buildSandboxExtraReadOnly` ignores them [B1-C4].
-        ::setenv("QML_IMPORT_PATH", ambientQml.c_str(), 1);
-        ::setenv("QML2_IMPORT_PATH", ambientQml.c_str(), 1);
-        ::setenv("QT_PLUGIN_PATH", ambientPlugins.c_str(), 1);
+        setEnvVar("QML_IMPORT_PATH", ambientQml.string().c_str());
+        setEnvVar("QML2_IMPORT_PATH", ambientQml.string().c_str());
+        setEnvVar("QT_PLUGIN_PATH", ambientPlugins.string().c_str());
 
         const auto resolved = lcn::qt_host::resolveHostPaths(
             (binDir / "lcn-qt-view-host").string(), fallbackQml.string(), fallbackPlugins.string());
@@ -89,13 +127,14 @@ int main()
         CHECK(!resolved.isMacBundle);
         CHECK(resolved.usingBundleQml);
         CHECK(resolved.usingBundlePlugins);
-        CHECK(resolved.exeDir == binDir.string());
-        CHECK(resolved.prefixDir == prefix.string());
-        CHECK(resolved.appLibDir == libDir.string());
-        CHECK(resolved.adapterDir == adapterDir.string());
-        CHECK(resolved.resolvedQmlDir == qmlDir.string());
-        CHECK(resolved.resolvedPluginsDir == pluginsDir.string());
+        CHECK(normPath(resolved.exeDir) == normPath(binDir.string()));
+        CHECK(normPath(resolved.prefixDir) == normPath(prefix.string()));
+        CHECK(normPath(resolved.appLibDir) == normPath(libDir.string()));
+        CHECK(normPath(resolved.adapterDir) == normPath(adapterDir.string()));
+        CHECK(normPath(resolved.resolvedQmlDir) == normPath(qmlDir.string()));
+        CHECK(normPath(resolved.resolvedPluginsDir) == normPath(pluginsDir.string()));
 
+#if !defined(_WIN32)
         const auto extraRo = lcn::qt_host::buildSandboxExtraReadOnly(resolved);
         CHECK(containsPath(extraRo, fs::canonical(adapterDir).string()));
         CHECK(containsPath(extraRo, fs::canonical(libDir).string()));
@@ -106,10 +145,13 @@ int main()
         CHECK(!containsPath(extraRo, fs::canonical(ambientQml).string()));
         CHECK(!containsPath(extraRo, fs::canonical(ambientPlugins).string()));
         CHECK(!containsPath(extraRo, "/nix/store"));
+#else
+        CHECK(lcn::qt_host::buildSandboxExtraReadOnly(resolved).empty());
+#endif
 
-        ::unsetenv("QML_IMPORT_PATH");
-        ::unsetenv("QML2_IMPORT_PATH");
-        ::unsetenv("QT_PLUGIN_PATH");
+        setEnvVar("QML_IMPORT_PATH", nullptr);
+        setEnvVar("QML2_IMPORT_PATH", nullptr);
+        setEnvVar("QT_PLUGIN_PATH", nullptr);
     }
 
     // 2. Fallback behavior when bundle-local Qt dirs do NOT exist: falls back to compile-time
@@ -131,27 +173,30 @@ int main()
         fs::create_directories(fallbackPlugins);
         fs::create_directories(ambientQml);
 
-        ::setenv("QML_IMPORT_PATH", ambientQml.c_str(), 1);
+        setEnvVar("QML_IMPORT_PATH", ambientQml.string().c_str());
         const auto resolved = lcn::qt_host::resolveHostPaths(
             (binDir / "lcn-qt-host").string(), fallbackQml.string(), fallbackPlugins.string());
 
         CHECK(!resolved.isMacBundle);
         CHECK(!resolved.usingBundleQml);
         CHECK(!resolved.usingBundlePlugins);
-        CHECK(resolved.resolvedQmlDir == fallbackQml.string());
-        CHECK(resolved.resolvedPluginsDir == fallbackPlugins.string());
+        CHECK(normPath(resolved.resolvedQmlDir) == normPath(fallbackQml.string()));
+        CHECK(normPath(resolved.resolvedPluginsDir) == normPath(fallbackPlugins.string()));
 
+#if !defined(_WIN32)
         const auto extraRo = lcn::qt_host::buildSandboxExtraReadOnly(resolved);
         CHECK(containsPath(extraRo, fs::canonical(adapterDir).string()));
         CHECK(containsPath(extraRo, fs::canonical(libDir).string()));
         CHECK(containsPath(extraRo, fs::canonical(fallbackQml).string()));
         CHECK(containsPath(extraRo, fs::canonical(fallbackPlugins).string()));
         CHECK(!containsPath(extraRo, fs::canonical(ambientQml).string()));
-        ::unsetenv("QML_IMPORT_PATH");
+#endif
+        setEnvVar("QML_IMPORT_PATH", nullptr);
     }
 
     // 3. macOS `.app` bundle layout (`Demo.app/Contents/MacOS/lcn-qt-host`):
     //    `<Contents>/Resources/qt/qml`, `<Contents>/PlugIns`, `<Contents>/Frameworks`.
+#if !defined(_WIN32)
     {
         const fs::path contents = root / "Demo.app/Contents";
         const fs::path macosDir = contents / "MacOS";
@@ -192,6 +237,7 @@ int main()
         CHECK(!containsPath(extraRo, fs::canonical(fallbackQml).string()));
         CHECK(!containsPath(extraRo, fs::canonical(fallbackPlugins).string()));
     }
+#endif
 
     // 4. Beside-program `embedder-name.txt` (G1153) outside a bundle:
     //    valid one-line name (with optional trailing LF), malformed/control/bidi/FIFO rejected.
@@ -234,14 +280,17 @@ int main()
         CHECK(!lcn::qt_host::resolveBesideEmbedderName(selfExe).has_value());
 
         // FIFO in place of `embedder-name.txt` MUST NOT block and MUST return std::nullopt.
+#if !defined(_WIN32)
         fs::remove(binDir / "embedder-name.txt");
         if (::mkfifo((binDir / "embedder-name.txt").c_str(), 0600) == 0) {
             CHECK(!lcn::qt_host::resolveBesideEmbedderName(selfExe).has_value());
             fs::remove(binDir / "embedder-name.txt");
         }
+#endif
     }
 
     // 5. macOS `.app` bundle `embedder-name.txt` + `Info.plist` display-name resolution.
+#if !defined(_WIN32)
     {
         const fs::path contents = root / "Shell.app/Contents";
         const fs::path macosDir = contents / "MacOS";
@@ -283,6 +332,7 @@ int main()
                    "<dict><key>CFBundleDisplayName</key><string>Bad\xE2\x80\xAE" "Name</string></dict>")
                    .has_value());
     }
+#endif
 
     std::error_code ec;
     fs::remove_all(root, ec);

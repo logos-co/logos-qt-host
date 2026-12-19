@@ -7,7 +7,7 @@
     # Logos Core host kit (`liblcn_member`, LCN_MEMBER_API_VERSION >= 3 from C3 `core-groups`).
     # Keeps its own logos-sdk-common input to match its nimble.lock; we supply Nim overlay via
     # `hostPkgs.extend logos-sdk-common.overlays.default` so mkLcnMember works on nixpkgs 26.11.
-    logos-core-nim.url = "github:logos-co/logos-core-nim/b7779026c0afe83af7215b358c6dea6cd438ad16";
+    logos-core-nim.url = "github:logos-co/logos-core-nim/0ae48e689a0fee71c14bd62bf11352d15098bac5";
     # Header-only C++20 SDK (S1 async RC / RouteSet / CBOR / schema / wipe) powering `Logos.View 1.0`
     # in `QmlAdapter` (`B2-C1`). Source-only (`flake = false`) so headless packages pull zero extra nodes.
     logos-sdk-cpp = {
@@ -20,6 +20,13 @@
     # (`flake = false`) so headless packages pull zero Qt and `flake.lock` gets zero extra nixpkgs.
     logos-design-system = {
       url = "github:logos-co/logos-design-system/3154821d5eba598004b3e89208688183474e9c37";
+      flake = false;
+    };
+    # Windows UCRT cross-overlay for Qt 6.12.1 [G1158, G1315]. Source-only (`flake = false`) so
+    # `flake.lock` adds zero extra nixpkgs pins; imported via `crossOverlays` with thin 26.11
+    # compatibility overrides in `nix/windows-cross-2611.nix` (never copied verbatim).
+    logos-nix = {
+      url = "github:logos-co/logos-nix/6e0f4a7120fced10829b0b3a698ff619a11d4605";
       flake = false;
     };
     # [G1142, G1158] Qt and everything in the Qt host's process come from this nixpkgs
@@ -36,6 +43,7 @@
       logos-core-nim,
       logos-sdk-cpp,
       logos-design-system,
+      logos-nix,
     }:
     let
       inherit (nixpkgs) lib;
@@ -43,7 +51,7 @@
       forAllSystems = lib.genAttrs systems;
       version = lib.fileContents ./VERSION;
       revision = self.shortRev or self.dirtyShortRev or "unknown";
-      hostPkgsFor = import ./nix/host-pkgs.nix { inherit nixpkgs; };
+      inherit (import ./nix/host-pkgs.nix { inherit nixpkgs logos-nix; }) hostPkgsFor hostPkgsWindowsFor;
 
       # What the builds see: the C sources, the tests and the tools, without the flake files and
       # the documents, so editing those rebuilds nothing.
@@ -103,6 +111,32 @@
             lcnGenPkg = logos-core-nim.packages.${system}.lcn-gen;
             logosModuleHostPkg = logos-core-nim.packages.${system}.logos-module-host;
           };
+          qhw =
+            if system == "x86_64-linux" then
+              let
+                hostPkgsWin = hostPkgsWindowsFor system;
+              in
+              import ./nix/qt-host-windows.nix {
+                inherit hostPkgs hostPkgsWin src version revision;
+                commonSrc = logos-sdk-common;
+                sdkCppSrc = logos-sdk-cpp;
+                designSystemSrc = logos-design-system;
+                lcnMemberWin = logos-core-nim.lib.mkLcnMember {
+                  pkgs = hostPkgsWin;
+                  buildPkgs = hostPkgs;
+                };
+                liblogosRuntimeWin = logos-core-nim.lib.mkLiblogosRuntime {
+                  pkgs = hostPkgsWin;
+                  buildPkgs = hostPkgs;
+                };
+                logosModuleHostWin = logos-core-nim.lib.mkLogosModuleHost {
+                  pkgs = hostPkgsWin;
+                  buildPkgs = hostPkgs;
+                };
+                lcnGenPkg = logos-core-nim.packages.${system}.lcn-gen;
+              }
+            else
+              null;
           namesRef = import ./nix/names-ref.nix {
             common = logos-sdk-common;
             inherit system src;
@@ -138,25 +172,35 @@
               qt-embed-single-image = qh.qtEmbedSingleImageCheck;
             }
             // lib.optionalAttrs (qh.qtEmbedSanitized != null) { qt-embed-asan = qh.qtEmbedSanitized; }
-            // lib.optionalAttrs (qh.qtEmbedTidy != null) { qt-embed-tidy = qh.qtEmbedTidy; };
+            // lib.optionalAttrs (qh.qtEmbedTidy != null) { qt-embed-tidy = qh.qtEmbedTidy; }
+            // lib.optionalAttrs (qhw != null) {
+              qt-host-windows-ucrt-gate = qhw.windowsUcrtGate;
+              qt-host-windows-single-image = qhw.windowsSingleImageCheck;
+            };
         in
         {
-          inherit hostPkgs p g vk qh checks;
+          inherit hostPkgs p g vk qh qhw checks;
         };
       bySystem = forAllSystems perSystem;
     in
     {
-      # [G1142] The Qt host's nixpkgs, for Basecamp and the port: they take Qt only from here.
+      # [G1142, G1315] The Qt host's nixpkgs (native and Windows UCRT cross), for downstream embedders.
       lib = {
-        inherit hostPkgsFor;
+        inherit hostPkgsFor hostPkgsWindowsFor;
         # [G1213] Qt-free view checking and packaging helpers, parameterized by system.
         checkQmlDirFor = system: bySystem.${system}.vk.checkQmlDir;
         mkViewModuleFor = system: bySystem.${system}.vk.mkViewModule;
         mkViewPackageFor = system: bySystem.${system}.vk.mkViewPackage;
       };
-      legacyPackages = forAllSystems (system: {
-        inherit (bySystem.${system}) hostPkgs;
-      });
+      legacyPackages = forAllSystems (
+        system:
+        {
+          inherit (bySystem.${system}) hostPkgs;
+        }
+        // lib.optionalAttrs (system == "x86_64-linux") {
+          hostPkgsWindows = hostPkgsWindowsFor system;
+        }
+      );
 
       packages = forAllSystems (
         system:
@@ -186,6 +230,13 @@
         // lib.optionalAttrs (s.qh.qtEmbed != null) {
           lcn-qt-embed = s.qh.qtEmbed;
           lcn-qt-embed-tests = s.qh.qtEmbedTests;
+        }
+        // lib.optionalAttrs (s.qhw != null) {
+          lcn-qt-guard-windows = s.qhw.guardWin;
+          lcn-qt-embed-windows = s.qhw.qtEmbedWin;
+          lcn-view-kit-qml-windows = s.qhw.viewKitQmlWin;
+          qt-host-windows = s.qhw.qtHostWin;
+          qt-host-windows-bundle = s.qhw.windowsFormBBundle;
         }
         // lib.optionalAttrs (s.p.windowsBundle != null) { w1-windows = s.p.windowsBundle; }
         // lib.optionalAttrs (s.p.aarch64Tests != null) { aarch64-tests = s.p.aarch64Tests; }

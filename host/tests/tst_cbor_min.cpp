@@ -349,9 +349,38 @@ void testRelativePathAndConfig() {
   CHECK(!lcn::qt_host::validateRelativePath(std::string(256, 'a')));
 
   // qt_view.config valid & invalid.
-  Bytes okCfg = encodeConfig("/opt/views/sample_view/v1");
+#if defined(_WIN32)
+  const std::string validFolder = "C:/opt/views/sample_view/v1";
+  Bytes okCfg = encodeConfig(validFolder);
   auto cr = lcn::qt_host::decodeViewConfig(okCfg.data(), okCfg.size());
-  CHECK(cr.ok() && cr.value->resourceFolder == "/opt/views/sample_view/v1");
+  CHECK(cr.ok() && cr.value->resourceFolder == validFolder);
+
+  Bytes okBackslash = encodeConfig("C:\\opt\\views\\sample_view\\v1");
+  auto crBs = lcn::qt_host::decodeViewConfig(okBackslash.data(), okBackslash.size());
+  CHECK(crBs.ok() && crBs.value->resourceFolder == "C:\\opt\\views\\sample_view\\v1");
+
+  Bytes winRootFwd = encodeConfig("C:/");
+  CHECK(!lcn::qt_host::decodeViewConfig(winRootFwd.data(), winRootFwd.size()).ok());
+  Bytes winRootBack = encodeConfig("C:\\");
+  CHECK(!lcn::qt_host::decodeViewConfig(winRootBack.data(), winRootBack.size()).ok());
+  Bytes driveRel = encodeConfig("/opt/views/sample_view/v1");
+  CHECK(!lcn::qt_host::decodeViewConfig(driveRel.data(), driveRel.size()).ok());
+  Bytes relCfg = encodeConfig("relative/dir");
+  CHECK(!lcn::qt_host::decodeViewConfig(relCfg.data(), relCfg.size()).ok());
+  Bytes dotdotCfg = encodeConfig("C:/opt/views/../etc");
+  CHECK(!lcn::qt_host::decodeViewConfig(dotdotCfg.data(), dotdotCfg.size()).ok());
+  Bytes trailSlash = encodeConfig("C:/opt/views/sample/");
+  CHECK(!lcn::qt_host::decodeViewConfig(trailSlash.data(), trailSlash.size()).ok());
+  Bytes adsPath = encodeConfig("C:/opt/views/sample:stream");
+  CHECK(!lcn::qt_host::decodeViewConfig(adsPath.data(), adsPath.size()).ok());
+  Bytes trailing = encodeConfig("C:/opt/views/sample");
+  trailing.push_back(0x01);
+  CHECK(!lcn::qt_host::decodeViewConfig(trailing.data(), trailing.size()).ok());
+#else
+  const std::string validFolder = "/opt/views/sample_view/v1";
+  Bytes okCfg = encodeConfig(validFolder);
+  auto cr = lcn::qt_host::decodeViewConfig(okCfg.data(), okCfg.size());
+  CHECK(cr.ok() && cr.value->resourceFolder == validFolder);
 
   Bytes rootCfg = encodeConfig("/");
   CHECK(!lcn::qt_host::decodeViewConfig(rootCfg.data(), rootCfg.size()).ok());
@@ -364,11 +393,12 @@ void testRelativePathAndConfig() {
   Bytes trailing = encodeConfig("/opt/views/sample");
   trailing.push_back(0x01);
   CHECK(!lcn::qt_host::decodeViewConfig(trailing.data(), trailing.size()).ok());
+#endif
 
   // logos.module_configuration.configuration_input envelope valid & invalid [SPEC CONFIG §6].
   Bytes okEnv = encodeConfigInput(okCfg);
   auto er = lcn::qt_host::decodeViewConfigInput(okEnv.data(), okEnv.size());
-  CHECK(er.ok() && er.value->resourceFolder == "/opt/views/sample_view/v1");
+  CHECK(er.ok() && er.value->resourceFolder == validFolder);
   // Raw qt_view.config without configuration_input envelope MUST be rejected!
   CHECK(!lcn::qt_host::decodeViewConfigInput(okCfg.data(), okCfg.size()).ok());
   // Wrong commitment_model / hash_profile / hash_suite / schema_root / schema_subtree_root -> versionMismatch

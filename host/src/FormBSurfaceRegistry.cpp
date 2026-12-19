@@ -1019,7 +1019,7 @@ QQuickWidget* FormBSurfaceRegistry::keptEmptyWidgetForTesting(std::uint64_t surf
 
 }  // namespace lcn::qt_host
 
-extern "C" __attribute__((visibility("default"))) const lcn_form_b_host_v1_t* lcn_form_b_host_v1(void)
+extern "C" LCN_QT_HOST_API const lcn_form_b_host_v1_t* lcn_form_b_host_v1(void)
 {
     if (lcn::qt_host::g_activeFormBRegistry == nullptr) return nullptr;
     return lcn::qt_host::g_activeFormBRegistry->table();

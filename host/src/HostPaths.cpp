@@ -6,9 +6,16 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 namespace lcn::qt_host {
 namespace {
@@ -17,19 +24,52 @@ constexpr std::size_t kMaxEmbedderNameBytes = 128u;
 constexpr std::size_t kMaxEmbedderNameFileBytes = 256u;
 constexpr std::size_t kMaxInfoPlistBytes = 65536u;
 
+#if defined(_WIN32)
+std::optional<std::wstring> utf8ToWide(std::string_view s)
+{
+    if (s.empty()) return std::wstring();
+    const int need
+        = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (need <= 0) return std::nullopt;
+    std::wstring out(static_cast<std::size_t>(need), L'\0');
+    if (::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), out.data(), need)
+        <= 0)
+        return std::nullopt;
+    return out;
+}
+#endif
+
 std::string parentDir(const std::string& path)
 {
+#if defined(_WIN32)
+    const std::size_t slash = path.find_last_of("/\\");
+    if (slash == std::string::npos) return {};
+    if (slash == 2u && path.size() >= 3u && path[1] == ':') {
+        return path.substr(0, 3u);
+    }
+    if (slash == 0u) return "/";
+    return path.substr(0, slash);
+#else
     const std::size_t slash = path.rfind('/');
     if (slash == std::string::npos || slash == 0u) return "/";
     return path.substr(0, slash);
+#endif
 }
 
 bool dirExists(const std::string& p)
 {
+#if defined(_WIN32)
+    auto w = utf8ToWide(p);
+    if (!w.has_value() || w->empty()) return false;
+    const DWORD attrs = ::GetFileAttributesW(w->c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
     struct stat st{};
     return ::stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+#endif
 }
 
+#if !defined(_WIN32)
 bool fileExists(const std::string& p)
 {
     struct stat st{};
@@ -43,6 +83,7 @@ bool pathIsUnder(const std::string& p, const char* root)
     if (p.compare(0, rlen, root) != 0) return false;
     return p.size() == rlen || p[rlen] == '/';
 }
+#endif
 
 // Matches `check/src/beside.c`'s exact G1153 bundle check: `.../X.app/Contents/MacOS`.
 bool isMacBundleExeDir(std::string_view exeDir)
@@ -57,6 +98,49 @@ bool isMacBundleExeDir(std::string_view exeDir)
 // Reads a bounded regular file using the same non-blocking open + fstat check as `beside.c`.
 std::optional<std::string> readBoundedRegularFile(const std::string& path, std::size_t maxBytes)
 {
+#if defined(_WIN32)
+    auto w = utf8ToWide(path);
+    if (!w.has_value() || w->empty()) return std::nullopt;
+    HANDLE h = ::CreateFileW(w->c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return std::nullopt;
+    if (::GetFileType(h) != FILE_TYPE_DISK) {
+        ::CloseHandle(h);
+        return std::nullopt;
+    }
+    FILE_BASIC_INFO binfo{};
+    if (!::GetFileInformationByHandleEx(h, FileBasicInfo, &binfo, sizeof(binfo))
+        || (binfo.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE))
+            != 0) {
+        ::CloseHandle(h);
+        return std::nullopt;
+    }
+    LARGE_INTEGER fsize{};
+    if (!::GetFileSizeEx(h, &fsize) || fsize.QuadPart < 0 || static_cast<std::uint64_t>(fsize.QuadPart) > maxBytes) {
+        ::CloseHandle(h);
+        return std::nullopt;
+    }
+    std::string out;
+    out.reserve(static_cast<std::size_t>(fsize.QuadPart));
+    char buf[1024];
+    for (;;) {
+        DWORD got = 0;
+        if (!::ReadFile(h, buf, sizeof(buf), &got, nullptr)) {
+            const DWORD err = ::GetLastError();
+            ::CloseHandle(h);
+            if (err == ERROR_HANDLE_EOF) return out;
+            return std::nullopt;
+        }
+        if (got == 0) break;
+        if (out.size() + static_cast<std::size_t>(got) > maxBytes) {
+            ::CloseHandle(h);
+            return std::nullopt;
+        }
+        out.append(buf, static_cast<std::size_t>(got));
+    }
+    ::CloseHandle(h);
+    return out;
+#else
     const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
     if (fd < 0) return std::nullopt;
     struct stat st{};
@@ -84,6 +168,7 @@ std::optional<std::string> readBoundedRegularFile(const std::string& path, std::
     }
     ::close(fd);
     return out;
+#endif
 }
 
 std::optional<std::string> readEmbedderNameFile(const std::string& path)
@@ -167,12 +252,15 @@ ResolvedHostPaths resolveHostPaths(
     out.prefixDir = parentDir(out.exeDir);
     out.isMacBundle = isMacBundleExeDir(out.exeDir);
 
-#if defined(__APPLE__)
+#if defined(_WIN32)
+    const std::string adapterLibName = "lcn_qml_adapter.dll";
+#elif defined(__APPLE__)
     const std::string adapterLibName = "liblcn_qml_adapter.dylib";
 #else
     const std::string adapterLibName = "liblcn_qml_adapter.so";
 #endif
 
+#if !defined(_WIN32)
     if (out.isMacBundle) {
         // `prefixDir` is `<App>.app/Contents`.
         const std::string frameworksDir = out.prefixDir + "/Frameworks";
@@ -199,7 +287,9 @@ ResolvedHostPaths resolveHostPaths(
         } else {
             out.resolvedPluginsDir = std::string(fallbackPluginsDir);
         }
-    } else {
+    } else
+#endif
+    {
         out.appLibDir = out.prefixDir + "/lib";
         out.adapterDir = out.prefixDir + "/libexec/lcn-qt-host";
         out.adapterPath = out.adapterDir + "/" + adapterLibName;
@@ -209,12 +299,28 @@ ResolvedHostPaths resolveHostPaths(
         if (dirExists(bundleQml)) {
             out.resolvedQmlDir = bundleQml;
             out.usingBundleQml = true;
+#if defined(_WIN32)
+        } else if (dirExists(out.prefixDir + "/qml")) {
+            out.resolvedQmlDir = out.prefixDir + "/qml";
+            out.usingBundleQml = true;
+        } else if (dirExists(out.exeDir + "/qml")) {
+            out.resolvedQmlDir = out.exeDir + "/qml";
+            out.usingBundleQml = true;
+#endif
         } else {
             out.resolvedQmlDir = std::string(fallbackQmlDir);
         }
         if (dirExists(bundlePlugins)) {
             out.resolvedPluginsDir = bundlePlugins;
             out.usingBundlePlugins = true;
+#if defined(_WIN32)
+        } else if (dirExists(out.prefixDir + "/plugins")) {
+            out.resolvedPluginsDir = out.prefixDir + "/plugins";
+            out.usingBundlePlugins = true;
+        } else if (dirExists(out.exeDir + "/plugins")) {
+            out.resolvedPluginsDir = out.exeDir + "/plugins";
+            out.usingBundlePlugins = true;
+#endif
         } else {
             out.resolvedPluginsDir = std::string(fallbackPluginsDir);
         }
@@ -225,6 +331,10 @@ ResolvedHostPaths resolveHostPaths(
 
 std::vector<std::string> buildSandboxExtraReadOnly(const ResolvedHostPaths& paths)
 {
+#if defined(_WIN32)
+    (void)paths;
+    return {};
+#else
     std::vector<std::string> raw;
     auto pushColonList = [&](std::string_view sv) {
         if (sv.empty()) return;
@@ -274,6 +384,7 @@ std::vector<std::string> buildSandboxExtraReadOnly(const ResolvedHostPaths& path
         if (!dup) out.push_back(canon);
     }
     return out;
+#endif
 }
 
 std::optional<std::string> parseMacInfoPlistDisplayName(std::string_view xmlText)

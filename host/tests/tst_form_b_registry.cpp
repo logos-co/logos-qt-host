@@ -43,17 +43,21 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <fcntl.h>
-#include <thread>
-#include <unistd.h>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
 #include <string>
-#include <unistd.h>
+#include <thread>
 #include <vector>
+#if defined(_WIN32)
+#include <io.h>
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -270,10 +274,20 @@ int runChildProcessEventsTest(int argc, char** argv)
     lcn::qt_host::FormBSurfaceRegistry registry(nullptr, pol);
     lcn::qt_host::registerAdapterFormBSurfaceSink(&registry);
 
+#if defined(_WIN32)
+    const fs::path tmpBase = fs::temp_directory_path() / ("lcn_fb_child_" + std::to_string(::_getpid()));
+    {
+        std::error_code rmEc;
+        fs::remove_all(tmpBase, rmEc);
+        fs::create_directories(tmpBase);
+    }
+    const fs::path tmpRoot = fs::canonical(tmpBase);
+#else
     char tmpl[] = "/tmp/lcn_fb_child_XXXXXX";
     char* rawTmp = ::mkdtemp(tmpl);
     if (!rawTmp) return 3;
     const fs::path tmpRoot = fs::canonical(rawTmp);
+#endif
     const fs::path viewDir = tmpRoot / "pe_view";
     writeBytes(viewDir / "view.cbor", encodeViewCbor("Main.qml", "PE View"));
     writeText(viewDir / "Main.qml",
@@ -408,11 +422,21 @@ int main(int argc, char** argv)
     lcn::qt_host::AdapterHostConfig cfg{};
     lcn::qt_host::initQmlAdapterHost(cfg);
 
+#if defined(_WIN32)
+    const fs::path tmpBase = fs::temp_directory_path() / ("lcn_fb_reg_" + std::to_string(::_getpid()));
+    {
+        std::error_code rmEc;
+        fs::remove_all(tmpBase, rmEc);
+        fs::create_directories(tmpBase);
+    }
+    const fs::path tmpRoot = fs::canonical(tmpBase);
+#else
     char tmpl[] = "/tmp/lcn_fb_reg_XXXXXX";
     char* rawTmp = ::mkdtemp(tmpl);
     CHECK(rawTmp != nullptr);
     if (!rawTmp) return 1;
     const fs::path tmpRoot = fs::canonical(rawTmp);
+#endif
 
     const fs::path viewADir = tmpRoot / "view_a";
     writeBytes(viewADir / "view.cbor", encodeViewCbor("Main.qml", "View A"));
@@ -783,8 +807,13 @@ int main(int argc, char** argv)
     // 11b. [Q4-R1] GUI-thread enforcement & sibling-member caller isolation on ALL
     //      `lcn_form_b_host_v1_t` entry points (including fd ownership close on refusal!).
     {
+#if defined(_WIN32)
+        auto isFdClosed = [](int fd) -> bool { return ::_get_osfhandle(fd) == -1; };
+        auto makeDupFd = []() -> int { return ::_open("NUL", _O_RDONLY | _O_BINARY | _O_NOINHERIT); };
+#else
         auto isFdClosed = [](int fd) -> bool { return ::fcntl(fd, F_GETFD) == -1 && errno == EBADF; };
         auto makeDupFd = []() -> int { return ::open("/dev/null", O_RDONLY | O_CLOEXEC); };
+#endif
 
         // Acquire a legitimate hold first so `release_surface` would succeed for the real embedder.
         QWidget* legitW = nullptr;

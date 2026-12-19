@@ -22,15 +22,23 @@
 #include <map>
 #include <mutex>
 #include <optional>
-#include <signal.h>
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <sys/stat.h>
 #include <thread>
-#include <unistd.h>
 #include <utility>
 #include <vector>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <process.h>
+#include <windows.h>
+#else
+#include <signal.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -190,7 +198,9 @@ Bytes emitRealViewStub(const std::string& moduleName, const fs::path& outPath)
     }
     bytes.resize(len);
     writeBytes(outPath, bytes);
+#if !defined(_WIN32)
     ::chmod(outPath.c_str(), 0755);
+#endif
     return blake3File(outPath);
 }
 
@@ -537,15 +547,29 @@ std::vector<long> extractPidsForToken(const std::string& text, const std::string
     return pids;
 }
 
+bool isPidAlive(long pid)
+{
+    if (pid <= 0) return false;
+#if defined(_WIN32)
+    HANDLE h = ::OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+    if (h == nullptr) return false;
+    const DWORD wr = ::WaitForSingleObject(h, 0);
+    ::CloseHandle(h);
+    return wr == WAIT_TIMEOUT;
+#else
+    return ::kill(static_cast<pid_t>(pid), 0) == 0;
+#endif
+}
+
 bool waitPidDead(long pid, int timeoutMs = 8000)
 {
     if (pid <= 0) return true;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     while (std::chrono::steady_clock::now() < deadline) {
-        if (::kill(static_cast<pid_t>(pid), 0) != 0) return true;
+        if (!isPidAlive(pid)) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
-    return ::kill(static_cast<pid_t>(pid), 0) != 0;
+    return !isPidAlive(pid);
 }
 
 }  // namespace
@@ -567,11 +591,21 @@ int main(int argc, char** argv)
     const std::string cddlDoc = readText(argv[6]);
     CHECK(!cddlDoc.empty());
 
+#if defined(_WIN32)
+    const fs::path tmpBase = fs::temp_directory_path() / ("lcn_core_e2e_" + std::to_string(::_getpid()));
+    {
+        std::error_code rmEc;
+        fs::remove_all(tmpBase, rmEc);
+        fs::create_directories(tmpBase);
+    }
+    const fs::path tmpRoot = fs::canonical(tmpBase);
+#else
     char tmpl[] = "/tmp/lcn_core_e2e_XXXXXX";
     char* rawTmp = ::mkdtemp(tmpl);
     CHECK(rawTmp != nullptr);
     if (!rawTmp) return 1;
     const fs::path tmpRoot = fs::canonical(rawTmp);
+#endif
 
     // Stage copied `lcn-qt-host` with its sibling `libexec/lcn-qt-host/liblcn_qml_adapter.*`,
     // publisher-owned `trusted-native.list` (ONLY `mock_embedder`!), and `embedder-module`.
@@ -579,12 +613,33 @@ int main(int argc, char** argv)
     const fs::path hostLibexecDir = tmpRoot / "host/libexec/lcn-qt-host";
     fs::create_directories(hostBinDir);
     fs::create_directories(hostLibexecDir);
-    const fs::path qtHostExe = hostBinDir / "lcn-qt-host";
+    const fs::path qtHostExe = hostBinDir / srcQtHost.filename();
     fs::copy_file(srcQtHost, qtHostExe, fs::copy_options::overwrite_existing);
+#if defined(_WIN32)
+    // Copy sibling runtime/Qt DLLs beside `lcn-qt-host.exe` (never `lcn_qml_adapter.dll`!).
+    for (const auto& ent : fs::directory_iterator(srcQtHost.parent_path())) {
+        if (!ent.is_regular_file()) continue;
+        const auto extLower = ent.path().extension().string();
+        if ((extLower == ".dll" || extLower == ".DLL" || ent.path().filename() == "qt.conf")
+            && ent.path().filename() != "lcn_qml_adapter.dll") {
+            fs::copy_file(ent.path(), hostBinDir / ent.path().filename(), fs::copy_options::overwrite_existing);
+        }
+    }
+    // Mirror bundle-local Qt plugins/qml if present beside `<srcPrefix>/lib/qt-6`.
+    const fs::path srcPrefix = srcQtHost.parent_path().parent_path();
+    if (fs::exists(srcPrefix / "lib/qt-6")) {
+        fs::create_directories(tmpRoot / "host/lib");
+        fs::copy(srcPrefix / "lib/qt-6", tmpRoot / "host/lib/qt-6",
+            fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    }
+#else
     ::chmod(qtHostExe.c_str(), 0755);
-    const fs::path modHostExe = hostBinDir / "logos-module-host";
+#endif
+    const fs::path modHostExe = hostBinDir / srcModuleHost.filename();
     fs::copy_file(srcModuleHost, modHostExe, fs::copy_options::overwrite_existing);
+#if !defined(_WIN32)
     ::chmod(modHostExe.c_str(), 0755);
+#endif
     fs::copy_file(srcAdapter, hostLibexecDir / srcAdapter.filename(), fs::copy_options::overwrite_existing);
 
     const Bytes embedderDigest = blake3File(mockEmbedderPath);
@@ -641,8 +696,13 @@ int main(int argc, char** argv)
 
     const fs::path logFile = tmpRoot / "e2e_events.log";
     const fs::path evilMarker = tmpRoot / "evil_ctor.marker";
+#if defined(_WIN32)
+    ::_putenv_s("LCN_E2E_LOG", logFile.string().c_str());
+    ::_putenv_s("LCN_E2E_EVIL_CTOR", evilMarker.string().c_str());
+#else
     ::setenv("LCN_E2E_LOG", logFile.c_str(), 1);
     ::setenv("LCN_E2E_EVIL_CTOR", evilMarker.c_str(), 1);
+#endif
 
     const fs::path workDir = tmpRoot / "work";
     const fs::path stateDir = tmpRoot / "state";
@@ -651,7 +711,9 @@ int main(int argc, char** argv)
     fs::create_directories(workDir);
     fs::create_directories(stateDir);
     fs::create_directories(storeDir);
+#if !defined(_WIN32)
     ::chmod(storeDir.c_str(), 0700);
+#endif
     fs::create_directories(epDir);
 
     // Build deterministic CBOR `logos-core-nim.app-config.v1` with a single `host_groups` entry
@@ -717,6 +779,22 @@ int main(int argc, char** argv)
                         cborMap({
                             {"env",
                                 cborArray({
+#if defined(_WIN32)
+                                    cborTstr("APPDATA"),
+                                    cborTstr("HOME"),
+                                    cborTstr("LCN_E2E_EVIL_CTOR"),
+                                    cborTstr("LCN_E2E_LOG"),
+                                    cborTstr("LOCALAPPDATA"),
+                                    cborTstr("QML2_IMPORT_PATH"),
+                                    cborTstr("QML_IMPORT_PATH"),
+                                    cborTstr("QT_PLUGIN_PATH"),
+                                    cborTstr("QT_QPA_PLATFORM"),
+                                    cborTstr("SYSTEMROOT"),
+                                    cborTstr("TEMP"),
+                                    cborTstr("TMP"),
+                                    cborTstr("USERPROFILE"),
+                                    cborTstr("WINDIR"),
+#else
                                     cborTstr("HOME"),
                                     cborTstr("LCN_E2E_EVIL_CTOR"),
                                     cborTstr("LCN_E2E_LOG"),
@@ -724,6 +802,7 @@ int main(int argc, char** argv)
                                     cborTstr("QML_IMPORT_PATH"),
                                     cborTstr("QT_PLUGIN_PATH"),
                                     cborTstr("QT_QPA_PLATFORM"),
+#endif
                                 })},
                             {"name", cborTstr("qt-shared")},
                             {"path", cborTstr(qtHostExe.string())},
@@ -833,7 +912,7 @@ int main(int argc, char** argv)
     CHECK(rcGetSummary(emb1).state == "ready");
     CHECK(rcGetSummary(va1).state == "ready");
     CHECK(rcGetSummary(vb1).state == "ready");
-    CHECK(::kill(static_cast<pid_t>(pidP1), 0) == 0);
+    CHECK(isPidAlive(pidP1));
 
     // =========================================================================
     // Scenario 3: View upgrade at new immutable resource path -> SAME PID P1!

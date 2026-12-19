@@ -140,9 +140,21 @@ typedef struct {
   void (*teardown_embedder)(void *host_ctx, void *embedder_qwidget, void *embedder_qml_engine);
 } lcn_form_b_host_v1_t;
 
+#if !defined(LCN_QT_HOST_API)
+#if defined(_WIN32)
+#if defined(LCN_QT_HOST_EXPORTS)
+#define LCN_QT_HOST_API __declspec(dllexport)
+#else
+#define LCN_QT_HOST_API
+#endif
+#else
+#define LCN_QT_HOST_API __attribute__((visibility("default")))
+#endif
+#endif
+
 /* Exported exclusively by `bin/lcn-qt-host`; returns the active Form B v1 table or NULL if not
  * initialized. */
-const lcn_form_b_host_v1_t *lcn_form_b_host_v1(void);
+LCN_QT_HOST_API const lcn_form_b_host_v1_t *lcn_form_b_host_v1(void);
 
 #ifdef __cplusplus
 }
