@@ -399,6 +399,7 @@ void WaylandViewSurface::detach()
         frameCallback_ = nullptr;
     }
     destroyAllShmSlots();
+    backingImage_ = QImage();
 
     if (xdgToplevel_ != nullptr) {
         xdg_toplevel_destroy(xdgToplevel_);
@@ -876,16 +877,24 @@ void WaylandViewSurface::renderFrame()
     }
 
     renderPending_ = false;
-    QImage img(
-        static_cast<uchar*>(slot->data), w, h, static_cast<qsizetype>(w) * 4, QImage::Format_ARGB32_Premultiplied);
-    img.fill(Qt::transparent);
+    if (backingImage_.size() != QSize(w, h) || backingImage_.format() != QImage::Format_ARGB32_Premultiplied) {
+        backingImage_ = QImage(w, h, QImage::Format_ARGB32_Premultiplied);
+        if (backingImage_.isNull()) return;
+        backingImage_.fill(Qt::transparent);
+    }
 
-    quickWindow_->setRenderTarget(QQuickRenderTarget::fromPaintDevice(&img));
+    quickWindow_->setRenderTarget(QQuickRenderTarget::fromPaintDevice(&backingImage_));
     renderControl_->polishItems();
     renderControl_->beginFrame();
     renderControl_->sync();
     renderControl_->render();
     renderControl_->endFrame();
+
+    const std::size_t rowBytes = static_cast<std::size_t>(w) * 4u;
+    auto* dst = static_cast<uchar*>(slot->data);
+    for (int y = 0; y < h; ++y) {
+        std::memcpy(dst + static_cast<std::size_t>(y) * rowBytes, backingImage_.constScanLine(y), rowBytes);
+    }
 
     slot->busy = true;
     wl_surface_attach(surface_, slot->buffer, 0, 0);

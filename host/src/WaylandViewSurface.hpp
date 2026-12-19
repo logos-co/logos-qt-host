@@ -12,6 +12,7 @@
 
 #include "ChannelWire.hpp"
 
+#include <QImage>
 #include <QObject>
 #include <QPointer>
 #include <QSize>
@@ -134,6 +135,10 @@ private:
 
     static constexpr int kMaxShmSlots = 2;  // Strictly capped at 2 slots [Q3-C6]
     ShmSlot slots_[kMaxShmSlots]{};
+    // Persistent CPU backing buffer for Qt Quick's software renderer: QSGSoftwareRenderer tracks
+    // incremental dirty regions across frames assuming the paint device retains previous pixels.
+    // Rendering into fresh transparent-wiped wl_shm slots drops all unchanged regions on frame 2+.
+    QImage backingImage_;
 
     QSize configuredSize_{800, 600};
     QSize pendingSize_{0, 0};

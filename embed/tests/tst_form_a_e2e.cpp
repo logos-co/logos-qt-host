@@ -361,6 +361,8 @@ void TestFormAE2E::twoProcessRenderInputFilesHeartbeatAndWithdraw()
     }
     QVERIFY2(proc.waitForStatusContains("qml=clicked"), proc.statusAccum.c_str());
 
+    QSignalSpy frameSpy(&comp, &FormACompositor::viewFrameUpdated);
+    const int framesBeforeType = frameSpy.count();
     for (Qt::Key k : {Qt::Key_H, Qt::Key_I}) {
         QKeyEvent kp(QEvent::KeyPress, k, Qt::NoModifier);
         QKeyEvent kr(QEvent::KeyRelease, k, Qt::NoModifier);
@@ -368,6 +370,15 @@ void TestFormAE2E::twoProcessRenderInputFilesHeartbeatAndWithdraw()
         QApplication::sendEvent(w, &kr);
     }
     QVERIFY2(proc.waitForStatusContains("qml=typed:hi"), proc.statusAccum.c_str());
+
+    // Regression: Qt Quick's software renderer uses incremental dirty-region updates across frames.
+    // After typing into the centered TextInput triggers frame 2+ on the second wl_shm slot, the
+    // unchanged corner pixel (10, 10) MUST still hold the solid #11aa44 background (never wiped to
+    // transparent!).
+    QTRY_VERIFY_WITH_TIMEOUT(frameSpy.count() > framesBeforeType, 5000);
+    const QImage frameAfterUpdate = comp.lastFrame(QStringLiteral("test_view"), QStringLiteral("inst_1"));
+    QVERIFY(!frameAfterUpdate.isNull());
+    QCOMPARE(frameAfterUpdate.pixel(10, 10), qRgb(0x11, 0xaa, 0x44));
 
     // 4. §8 pick & atomic save across processes via SCM_RIGHTS!
     proc.sendCmd("pick");

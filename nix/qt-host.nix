@@ -26,7 +26,7 @@ let
   typesDir = "${commonSrc}/logos_sdk_common/testing/generated";
   sdkCppIncludeDir = "${sdkCppSrc}/include";
   qtQmlDir = "${qt6.qtdeclarative}/${qt6.qtbase.qtQmlPrefix}";
-  qtPluginsDir = "${qt6.qtbase}/${qt6.qtbase.qtPluginPrefix}";
+  qtPluginsDir = "${qt6.qtbase}/${qt6.qtbase.qtPluginPrefix}:${qt6.qtsvg}/${qt6.qtbase.qtPluginPrefix}";
   ext = if hostPkgs.stdenv.hostPlatform.isDarwin then "dylib" else "so";
 
   # [B2-C2] Build `Logos::DesignSystem` (`Logos.Theme`, `Logos.Icons`, `Logos.Controls`,
