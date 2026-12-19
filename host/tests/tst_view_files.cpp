@@ -12,6 +12,10 @@
 #include <string>
 #include <vector>
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #include <process.h>
 #else
 #include <unistd.h>
@@ -130,7 +134,26 @@ fs::path makeTempRoot()
     std::error_code ec;
     fs::remove_all(base, ec);
     fs::create_directories(base);
-    return fs::canonical(base);
+    const fs::path canon = fs::canonical(base);
+    HANDLE h = ::CreateFileW(canon.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        const DWORD need = ::GetFinalPathNameByHandleW(h, nullptr, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (need > 0) {
+            std::wstring buf(need, L'\0');
+            const DWORD got = ::GetFinalPathNameByHandleW(h, buf.data(), need, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            ::CloseHandle(h);
+            if (got > 0 && got < need) {
+                buf.resize(got);
+                if (buf.rfind(L"\\\\?\\", 0) == 0) buf.erase(0, 4u);
+                return fs::path(buf);
+            }
+            return canon;
+        }
+        ::CloseHandle(h);
+    }
+    return canon;
 }
 #endif
 
@@ -312,6 +335,48 @@ int main()
         writeFile(v / "view.cbor", makeViewCbor("Main.qml", "Dir Entry", std::nullopt));
         CHECK(!lcn::qt_host::validateViewResourceFolder(v.string()).ok());
     }
+
+#if defined(_WIN32)
+  // 8. Windows 8.3 short-path aliases (e.g. `RUNNER~1` in `%TEMP%`) and differing
+  // NTFS casing MUST succeed (normalizing to the canonical long path) when zero
+  // reparse points exist, while junctions remain refused.
+    {
+        const fs::path v = root / "LongDirectoryNameFor83Test";
+        fs::create_directories(v);
+        writeFile(v / "view.cbor", makeViewCbor("Main.qml", "Long Name View", std::nullopt));
+        writeText(v / "Main.qml", "import QtQuick\nItem {}\n");
+
+        // Case-variant path on NTFS
+        std::string flipped = v.string();
+        const auto pos = flipped.find("LongDirectoryNameFor83Test");
+        CHECK(pos != std::string::npos);
+        if (pos != std::string::npos) {
+            flipped[pos] = 'l';
+            flipped[pos + 4] = 'd';
+        }
+        auto rCase = lcn::qt_host::validateViewResourceFolder(flipped);
+        CHECK(rCase.ok());
+        if (rCase.ok()) {
+            CHECK(rCase.value->canonicalResourceFolder == toFwd(v));
+        }
+
+        // 8.3 short path (when 8.3 name generation is enabled on the volume)
+        const std::wstring wv = v.wstring();
+        const DWORD sNeed = ::GetShortPathNameW(wv.c_str(), nullptr, 0);
+        if (sNeed > 0) {
+            std::wstring shortW(sNeed, L'\0');
+            const DWORD sGot = ::GetShortPathNameW(wv.c_str(), shortW.data(), sNeed);
+            if (sGot > 0 && sGot < sNeed) {
+                shortW.resize(sGot);
+                auto rShort = lcn::qt_host::validateViewResourceFolder(fs::path(shortW).string());
+                CHECK(rShort.ok());
+                if (rShort.ok()) {
+                    CHECK(rShort.value->canonicalResourceFolder == toFwd(v));
+                }
+            }
+        }
+    }
+#endif
 
     std::error_code ec;
     fs::remove_all(root, ec);

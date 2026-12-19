@@ -173,6 +173,31 @@ bool verifyCanonicalWinDirectory(
     if (finalW.rfind(L"\\\\?\\", 0) == 0) {
         finalW.erase(0, 4u);
     }
+    // Every directory segment of `curW` was already opened with
+    // `FILE_FLAG_OPEN_REPARSE_POINT` and verified to have zero
+    // `FILE_ATTRIBUTE_REPARSE_POINT`. Expand any Windows 8.3 short-path
+    // components (e.g. `RUNNER~1` -> `runneradmin` from `%TEMP%`) via
+    // `GetLongPathNameW` (which does NOT follow symlinks/junctions or resolve
+    // `subst` drives) and compare case-insensitively with `CompareStringOrdinal`
+    // to match NTFS semantics while still rejecting `subst` aliases.
+    const DWORD longNeed = ::GetLongPathNameW(curW.c_str(), nullptr, 0);
+    if (longNeed == 0) {
+        err = "resource_folder cannot be resolved";
+        return false;
+    }
+    std::wstring longCurW(longNeed, L'\0');
+    const DWORD longGot = ::GetLongPathNameW(curW.c_str(), longCurW.data(), longNeed);
+    if (longGot == 0 || longGot >= longNeed) {
+        err = "resource_folder cannot be resolved";
+        return false;
+    }
+    longCurW.resize(longGot);
+    if (::CompareStringOrdinal(longCurW.c_str(), static_cast<int>(longCurW.size()), finalW.c_str(),
+            static_cast<int>(finalW.size()), TRUE)
+        != CSTR_EQUAL) {
+        err = "resource_folder is not canonical (contains symlinks or non-normal components)";
+        return false;
+    }
     auto finalUtf8 = wideToUtf8(finalW);
     if (!finalUtf8.has_value()) {
         err = "resource_folder canonical path is not valid UTF-8";
@@ -183,10 +208,6 @@ bool verifyCanonicalWinDirectory(
         if (c == '\\') c = '/';
     }
     if (!finalFwd.empty() && isAsciiAlpha(finalFwd[0])) finalFwd[0] = upperAscii(finalFwd[0]);
-    if (finalFwd != normFwd) {
-        err = "resource_folder is not canonical (contains symlinks or non-normal components)";
-        return false;
-    }
 
     canonicalFwdOut = std::move(finalFwd);
     canonicalWinOut = std::move(finalW);
