@@ -192,8 +192,8 @@ bool verifyCanonicalWinDirectory(
         return false;
     }
     longCurW.resize(longGot);
-    if (::CompareStringOrdinal(longCurW.c_str(), static_cast<int>(longCurW.size()), finalW.c_str(),
-            static_cast<int>(finalW.size()), TRUE)
+    if (::CompareStringOrdinal(
+            longCurW.c_str(), static_cast<int>(longCurW.size()), finalW.c_str(), static_cast<int>(finalW.size()), TRUE)
         != CSTR_EQUAL) {
         err = "resource_folder is not canonical (contains symlinks or non-normal components)";
         return false;
