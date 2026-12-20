@@ -168,8 +168,14 @@
             // lib.optionalAttrs (qh.qtHostSanitized != null) { qt-host-asan = qh.qtHostSanitized; }
             // lib.optionalAttrs (qh.qtHostTidy != null) { qt-host-tidy = qh.qtHostTidy; }
             // lib.optionalAttrs (qh.qtEmbedTests != null) { qt-embed = qh.qtEmbedTests; }
+            // lib.optionalAttrs (qh.qtEmbedFormBTests != null) {
+              qt-embed-form-b = qh.qtEmbedFormBTests;
+            }
             // lib.optionalAttrs (qh.qtEmbedSingleImageCheck != null) {
               qt-embed-single-image = qh.qtEmbedSingleImageCheck;
+            }
+            // lib.optionalAttrs (qh.qtEmbedFormBNoWaylandCheck != null) {
+              qt-embed-form-b-no-wayland = qh.qtEmbedFormBNoWaylandCheck;
             }
             // lib.optionalAttrs (qh.qtEmbedSanitized != null) { qt-embed-asan = qh.qtEmbedSanitized; }
             // lib.optionalAttrs (qh.qtEmbedTidy != null) { qt-embed-tidy = qh.qtEmbedTidy; }
@@ -230,6 +236,7 @@
         // lib.optionalAttrs (s.qh.qtEmbed != null) {
           lcn-qt-embed = s.qh.qtEmbed;
           lcn-qt-embed-tests = s.qh.qtEmbedTests;
+          lcn-qt-embed-form-b = s.qh.qtEmbedFormB;
         }
         // lib.optionalAttrs (s.qhw != null) {
           lcn-qt-guard-windows = s.qhw.guardWin;

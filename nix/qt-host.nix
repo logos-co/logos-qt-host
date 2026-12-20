@@ -130,29 +130,34 @@ let
     {
       tests,
       sanitize ? false,
+      enableWayland ? isLinux,
     }:
     pname:
+    let
+      withWayland = isLinux && enableWayland;
+    in
     hostPkgs.stdenv.mkDerivation {
       inherit pname version src;
       sourceRoot = "${src.name}/embed";
       nativeBuildInputs = [
         hostPkgs.cmake
         hostPkgs.ninja
-      ] ++ linuxWaylandNative;
+      ] ++ lib.optionals withWayland linuxWaylandNative;
       buildInputs = [
         guardPkg
         viewKitQmlPkg
         qt6.qtbase
         qt6.qtdeclarative
-      ] ++ lib.optionals isLinux [
+      ] ++ lib.optionals withWayland ([
         qt6.qtwayland
-      ] ++ linuxWaylandHostInputs;
+      ] ++ linuxWaylandHostInputs);
       cmakeFlags = [
         "-DLCN_QT_VERSION=${qt6.qtbase.version}"
         "-DLCN_GUARD_DIR=${guardPkg}"
         "-DLCN_VIEW_KIT_QML_DIR=${viewKitQmlPkg}"
         "-DLCN_BUILD_TESTS=${if tests then "ON" else "OFF"}"
-      ] ++ linuxWaylandFlags;
+        "-DLCN_EMBED_FORM_A_WAYLAND=${if withWayland then "ON" else "OFF"}"
+      ] ++ lib.optionals withWayland linuxWaylandFlags;
       env = lib.optionalAttrs sanitize {
         NIX_CFLAGS_COMPILE = "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer";
         NIX_CFLAGS_LINK = "-fsanitize=address,undefined";
@@ -182,6 +187,25 @@ let
   # [G1226, Q4-C5] LcnQt::embed builds cross-platform on BOTH Linux (Form A + Form B) and macOS (Form B).
   qtEmbed = buildEmbedWith { tests = false; } "lcn-qt-embed";
   qtEmbedTests = buildEmbedWith { tests = true; } "lcn-qt-embed-tests";
+
+  # [LFB-C2] Linux non-Wayland Form B `LcnQt::embed` (`LCN_EMBED_FORM_A_WAYLAND=OFF`):
+  # Form B embedder + §8 file service ONLY, zero Qt6::WaylandCompositor / libwayland-server.
+  qtEmbedFormB =
+    if isLinux then
+      buildEmbedWith {
+        tests = false;
+        enableWayland = false;
+      } "lcn-qt-embed-form-b"
+    else
+      qtEmbed;
+  qtEmbedFormBTests =
+    if isLinux then
+      buildEmbedWith {
+        tests = true;
+        enableWayland = false;
+      } "lcn-qt-embed-form-b-tests"
+    else
+      null;
 
   # [Q2-C1, Q2-C5, Q3, NC6] Verify:
   #   1. `bin/lcn-qt-view-host` has ZERO Qt Widgets library dependencies or undefined symbols
@@ -230,6 +254,9 @@ let
               readelf -d "$sharedHost" | grep -E "$widgetsLib" > /dev/null
               nm -u "$sharedHost" | grep -E "$widgetsSym" > /dev/null
               nm -D "$sharedHost" | grep -E 'T _*lcn_form_b_host_v1' > /dev/null
+              if readelf -d "$sharedHost" | grep -i 'wayland'; then
+                echo "FAIL: lcn-qt-host dynamically links Wayland" >&2; exit 1
+              fi
               if readelf -d "$viewHost" | grep -E "$widgetsLib"; then
                 echo "FAIL: lcn-qt-view-host dynamically links Qt Widgets" >&2; exit 1
               fi
@@ -275,6 +302,62 @@ let
         grep -q 'LcnQt::guard_headers' "$targets"
         echo "qt-embed-single-image: LcnQt::embed links LcnQt::guard_headers only (zero static guard/guard_widgets)" | tee $out
       '';
+
+  # [LFB-C2] Verify Linux Form B `lcn-qt-embed-form-b` has ZERO Wayland / Form A symbols,
+  # ZERO Wayland CMake references, and ZERO static `LcnQt::guard` / `guard_widgets` (`Q3-C4`),
+  # PLUS a planted negative control proving the exact same audit rejects Form A `qtEmbed`!
+  qtEmbedFormBNoWaylandCheck =
+    if isLinux then
+      hostPkgs.runCommandCC "lcn-qt-embed-form-b-no-wayland"
+        {
+          nativeBuildInputs = [ hostPkgs.binutils ];
+        }
+        ''
+          set -euo pipefail
+          check_embed() {
+            local dir="$1"
+            local archive="$dir/lib/liblcn_qt_embed.a"
+            local targets="$dir/lib/cmake/LcnQtEmbed/LcnQtEmbedTargets.cmake"
+            local cfg="$dir/lib/cmake/LcnQtEmbed/LcnQtEmbedConfig.cmake"
+            if nm "$archive" | grep -E 'trustDialog|installWindowGuard|installSandbox|setEmbedderNames|refuseDrops'; then
+              echo "FAIL: static guard symbol in $archive" >&2
+              return 1
+            fi
+            if nm "$archive" | grep -iE 'FormACompositor|FormAChannelHost|WaylandCompositor|wl_display|wl_surface'; then
+              echo "FAIL: Wayland or Form A symbol in $archive" >&2
+              return 1
+            fi
+            if grep -iE 'WaylandCompositor|wayland-server|WAYLAND_SERVER' "$targets" "$cfg"; then
+              echo "FAIL: Wayland reference in $targets or $cfg" >&2
+              return 1
+            fi
+            if [ -e "$dir/include/lcn/qt/embed/FormACompositor.hpp" ] || [ -e "$dir/include/lcn/qt/embed/FormAChannelHost.hpp" ]; then
+              echo "FAIL: Form A header installed in $dir" >&2
+              return 1
+            fi
+            grep -q 'LcnQt::guard_headers' "$targets"
+            return 0
+          }
+
+          # Positive assertion: Form B embedder passes with zero Wayland & zero static guard.
+          check_embed "${qtEmbedFormB}"
+
+          # Also verify `bin/lcn-qt-host` itself carries zero Wayland DT_NEEDED.
+          if readelf -d "${qtHost}/bin/lcn-qt-host" | grep -i 'wayland'; then
+            echo "FAIL: bin/lcn-qt-host links Wayland" >&2
+            exit 1
+          fi
+
+          # Planted negative control: the exact same audit MUST reject Form A `qtEmbed`.
+          if check_embed "${qtEmbed}" 2>/dev/null; then
+            echo "FAIL: planted negative control — audit failed to reject Form A Wayland qtEmbed!" >&2
+            exit 1
+          fi
+
+          echo "qt-embed-form-b-no-wayland: lcn-qt-embed-form-b & lcn-qt-host are Wayland-free (planted negative control against Form A qtEmbed rejected as expected)" | tee $out
+        ''
+    else
+      null;
   # Live `logos-core-nim` C3 Runtime multi-member E2E check (`bin/lcn-qt-host --group` +
   # real format-1 stubs + trusted-native `mock_embedder` linked against installed `LcnQt::embed`
   # + `evil_unlisted` NC-Q4-1 + view upgrade + short stop deadline & shared fate) [G1220-G1227].
@@ -347,7 +430,10 @@ in
     noWidgetsCheck
     qtEmbed
     qtEmbedTests
+    qtEmbedFormB
+    qtEmbedFormBTests
     qtEmbedSingleImageCheck
+    qtEmbedFormBNoWaylandCheck
     qtHostSharedCoreE2E
     ;
 

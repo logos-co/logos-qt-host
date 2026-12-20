@@ -23,7 +23,7 @@ add_test(NAME form_b_embedder COMMAND tst_form_b_embedder)
 install(TARGETS tst_form_a_files tst_form_b_embedder
   RUNTIME DESTINATION libexec/lcn-qt-embed-tests)
 
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
   list(PREPEND CMAKE_PREFIX_PATH "${LCN_VIEW_KIT_QML_DIR}")
   find_package(LcnQtViewKitQml CONFIG REQUIRED)
   find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS GuiPrivate)

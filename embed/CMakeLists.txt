@@ -25,6 +25,7 @@ set(LCN_VIEW_KIT_QML_DIR "" CACHE PATH "Prefix holding LcnQtViewKitQml CMake con
 set(LCN_VIEW_HOST_EXE "" CACHE FILEPATH "Optional path to bin/lcn-qt-view-host for two-process E2E tests")
 set(LCN_QT_HOST_BUILD_DIR "" CACHE PATH "Optional host build/install prefix for E2E tests")
 option(LCN_BUILD_TESTS "Build LcnQt::embed tests" ON)
+option(LCN_EMBED_FORM_A_WAYLAND "Include Linux Form A Wayland compositor & channel host" ON)
 
 if(LCN_QT_VERSION STREQUAL "")
   message(FATAL_ERROR "LCN_QT_VERSION must name hostPkgs' Qt version")
@@ -32,7 +33,7 @@ endif()
 
 list(PREPEND CMAKE_PREFIX_PATH "${LCN_GUARD_DIR}")
 find_package(LcnQtGuard CONFIG REQUIRED)
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
   find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Core Gui Widgets Qml Quick WaylandCompositor)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
@@ -58,7 +59,7 @@ set(LCN_EMBED_SOURCES
   include/lcn/qt/embed/FormBEmbedder.hpp
   src/FormAFileService.cpp
   src/FormBEmbedder.cpp)
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
   list(APPEND LCN_EMBED_SOURCES
     include/lcn/qt/embed/FormACompositor.hpp
     include/lcn/qt/embed/FormAChannelHost.hpp
@@ -86,7 +87,7 @@ target_link_libraries(lcn_qt_embed
     Qt6::Widgets
   PRIVATE
     lcn_qt_embed_wire)
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
   target_link_libraries(lcn_qt_embed
     PUBLIC Qt6::WaylandCompositor
     PRIVATE PkgConfig::WAYLAND_SERVER)
@@ -115,7 +116,7 @@ install(FILES
   include/lcn/qt/embed/FormAFileService.hpp
   include/lcn/qt/embed/FormBEmbedder.hpp
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/lcn/qt/embed)
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
   install(FILES
     include/lcn/qt/embed/FormACompositor.hpp
     include/lcn/qt/embed/FormAChannelHost.hpp
@@ -132,19 +133,25 @@ install(FILES
 install(EXPORT LcnQtEmbedTargets NAMESPACE LcnQt::
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/LcnQtEmbed)
 
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/LcnQtEmbedConfig.cmake.in" [=[
+if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/LcnQtEmbedConfig.cmake.in" [=[
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
 find_dependency(LcnQtGuard)
-if(UNIX AND NOT APPLE)
-  find_dependency(Qt6 @LCN_QT_VERSION@ EXACT COMPONENTS Core Gui Widgets Qml Quick WaylandCompositor)
-  find_dependency(PkgConfig)
-  pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
-else()
-  find_dependency(Qt6 @LCN_QT_VERSION@ EXACT COMPONENTS Core Gui Widgets Qml Quick)
-endif()
+find_dependency(Qt6 @LCN_QT_VERSION@ EXACT COMPONENTS Core Gui Widgets Qml Quick WaylandCompositor)
+find_dependency(PkgConfig)
+pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
 include("${CMAKE_CURRENT_LIST_DIR}/LcnQtEmbedTargets.cmake")
 ]=])
+else()
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/LcnQtEmbedConfig.cmake.in" [=[
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+find_dependency(LcnQtGuard)
+find_dependency(Qt6 @LCN_QT_VERSION@ EXACT COMPONENTS Core Gui Widgets Qml Quick)
+include("${CMAKE_CURRENT_LIST_DIR}/LcnQtEmbedTargets.cmake")
+]=])
+endif()
 configure_package_config_file("${CMAKE_CURRENT_BINARY_DIR}/LcnQtEmbedConfig.cmake.in"
   "${CMAKE_CURRENT_BINARY_DIR}/LcnQtEmbedConfig.cmake"
   INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/LcnQtEmbed)
