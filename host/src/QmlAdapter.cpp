@@ -2,10 +2,13 @@
 
 #include "CborMin.hpp"
 #include "MemberIdentity.hpp"
+#include "QtViewConfigRoots.hpp"
 #include "ViewFiles.hpp"
 #include "view/ContractDesc.hpp"
 #include "view/Surface.hpp"
 #include "view/ViewContext.hpp"
+
+#include <logos/sdk/provider.hpp>
 
 #include <lcn/stubcheck.h>
 #include <lcn/viewstub.h>
@@ -388,6 +391,18 @@ logos_result_t qmlAdapterInitImpl(
     if (input->abi_version != LOGOS_MODULE_INIT_ABI_VERSION || input->struct_size < kInitExtent) {
         return makeModuleError(
             modName, LOGOS_ERR_VERSION_MISMATCH, "lcn_qml_adapter: init input abi_version or struct_size mismatch");
+    }
+    // [SPEC INTERFACE §5.2, IFC-0986] When a Runtime Control binding is supplied, verify its
+    // vtable ABI version (v5), struct_size, 32-byte `schema_root`, and required operations BEFORE
+    // calling any operation through the binding (`VERSION_MISMATCH` + null context on mismatch).
+    if (input->runtime_control != nullptr) {
+        const auto rcChk
+            = ::logos::sdk::abi_check::check_runtime_control(input->runtime_control, kExpectedRuntimeControlSchemaRoot);
+        if (!rcChk) {
+            return makeModuleError(modName, ::logos::sdk::to_c(rcChk.error().code),
+                "lcn_qml_adapter: invalid runtime_control binding: "
+                    + rcChk.error().message.value_or(std::string("validation failed")));
+        }
     }
     if (input->configuration_cbor == nullptr || input->configuration_cbor_len == 0u) {
         return makeModuleError(

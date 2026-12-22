@@ -18,7 +18,7 @@ may do, and how files the person chooses reach a view, for modules run by `logos
   (`G1180`–`G1227`, `G1315`–`G1317`). Form B (§5) needs several module instances in one Module Host, which the specs
   allow only with the host-groups amendment sent to the spec owner (logos-lips `98328ef0`); until it is answered, form
   B is built on the amendment's text as if accepted (DECISIONS D32).
-- Specs at logos-lips `6cac8335`; `l.N` is a line of the named spec there. Labels: `[SPEC X l.N]` mandated, `[Gn]`
+- Specs at logos-lips `513c8faa` (originally cited by line at `6cac8335`). Labels: `[SPEC X l.N]` mandated, `[Gn]`
   a recorded decision (logos-core-nim `docs/DECISIONS.md`; this profile's are G1174-G1178), `[IMPL]` our default.
 
 ## 1. Who does what

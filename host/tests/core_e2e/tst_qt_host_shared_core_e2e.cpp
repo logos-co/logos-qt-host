@@ -285,10 +285,28 @@ const char* ctrlModuleName() { return "ctrl"; }
 
 logos_result_t ctrlModuleInit(const logos_module_init_input_t* input, logos_module_context_t** outCtx)
 {
-    if (outCtx != nullptr) *outCtx = reinterpret_cast<logos_module_context_t*>(&g_ctrl);
+    if (outCtx != nullptr) *outCtx = nullptr;
+    if (input == nullptr || outCtx == nullptr || input->runtime_control == nullptr
+        || input->runtime_control->vtable == nullptr || input->runtime_control->state == nullptr) {
+        logos_result_t err{};
+        err.code = LOGOS_ERR_MODULE;
+        err.message = "ctrl: missing init input or runtime_control binding";
+        return err;
+    }
+    const logos_runtime_control_vtable_t* vt = input->runtime_control->vtable;
+    constexpr std::size_t kRcExtent = offsetof(logos_runtime_control_vtable_t, observe_subscription_end)
+        + sizeof(vt->observe_subscription_end);
+    if (vt->abi_version != LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION || vt->struct_size < kRcExtent
+        || std::memcmp(vt->schema_root, lcn::qt_host::kExpectedRuntimeControlSchemaRoot.data(), 32u) != 0) {
+        logos_result_t err{};
+        err.code = LOGOS_ERR_VERSION_MISMATCH;
+        err.message = "ctrl: runtime_control vtable abi_version, struct_size, or schema_root mismatch";
+        return err;
+    }
+    *outCtx = reinterpret_cast<logos_module_context_t*>(&g_ctrl);
     {
         std::lock_guard<std::mutex> lk(g_ctrl.mu);
-        g_ctrl.rc = input != nullptr ? input->runtime_control : nullptr;
+        g_ctrl.rc = input->runtime_control;
         g_ctrl.runtimeId = "rt-q4-e2e";
     }
     logos_result_t ok{};

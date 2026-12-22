@@ -1,8 +1,9 @@
 #pragma once
 // QtViewConfigRoots.hpp: exact 32-byte schema commitment roots and pinned commitment identifiers for
-// `schema/qt_view_config.cddl` (`qt_view.config`), recomputed by `tests/names/config_roots_ref.nim`
-// against `logos-sdk-common` and verified on every build by the `qt-host-config-roots` flake check
-// [SPEC CONFIG §6 l.203-206, G1182, Q2-R1, Q5-C1]. Do not hand-edit.
+// `schema/qt_view_config.cddl` (`qt_view.config`) and `logos.runtime_control` (INTERFACE §5.2,
+// RC vtable v5 `schema_root`), recomputed by `tests/names/config_roots_ref.nim` against
+// `logos-sdk-common` and verified on every build by the `qt-host-config-roots` flake check
+// [SPEC CONFIG §6 l.203-206, SPEC INTERFACE §5.2, G1182, Q2-R1, Q5-C1]. Do not hand-edit.
 
 #include <array>
 #include <cstdint>
@@ -88,6 +89,44 @@ inline constexpr std::array<std::uint8_t, 32> kQtViewConfigSubtreeRoot = {
     0x68u,
     0xa3u,
     0xd0u,
+};
+
+inline constexpr const char* kExpectedRuntimeControlSchemaRootHex
+    = "7cef5097fe2df53402f4cc77d0164022a62484b4edcf410e25f67e936c4df830";
+
+inline constexpr std::array<std::uint8_t, 32> kExpectedRuntimeControlSchemaRoot = {
+    0x7cu,
+    0xefu,
+    0x50u,
+    0x97u,
+    0xfeu,
+    0x2du,
+    0xf5u,
+    0x34u,
+    0x02u,
+    0xf4u,
+    0xccu,
+    0x77u,
+    0xd0u,
+    0x16u,
+    0x40u,
+    0x22u,
+    0xa6u,
+    0x24u,
+    0x84u,
+    0xb4u,
+    0xedu,
+    0xcfu,
+    0x41u,
+    0x0eu,
+    0x25u,
+    0xf6u,
+    0x7eu,
+    0x93u,
+    0x6cu,
+    0x4du,
+    0xf8u,
+    0x30u,
 };
 
 }  // namespace lcn::qt_host

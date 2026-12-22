@@ -4,6 +4,7 @@
 
 import std/[os, strutils]
 import logos_sdk_common/commitment
+import logos_sdk_common/contracts/rc_types
 import logos_sdk_common/hash
 import logos_sdk_common/iface/accept
 
@@ -41,3 +42,4 @@ echo "hash_profile=", HashProfileId
 echo "hash_suite=", HashSuiteId
 echo "schema_root=", hexBytes(sRoot)
 echo "schema_subtree_root=", hexBytes(subRoot)
+echo "rc_schema_root=", hexBytes(rcSchema().root)

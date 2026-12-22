@@ -2,7 +2,7 @@
 
 This repository's rows of the decisions ledger. Planning copies them into core's `docs/DECISIONS.md`, as for
 every repository. Labels:
-- `[SPEC X l.n]`: the spec mandates the choice (logos-lips `6cac8335`, cited by line);
+- `[SPEC X l.n]`: the spec mandates the choice (logos-lips `513c8faa`, originally cited by line at `6cac8335`);
 - `[Gn]`: a recorded decision;
 - `IMPL`: this repository's default.
 
@@ -748,6 +748,15 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     - Untested gap recorded honestly: local macOS `nix flake check` was not run because local `/` free space (13 GiB) is below the 27 GiB floor; macOS CI covers `aarch64-darwin`.
 - **Status:** verified.
 
+### G1318: Spec upgrade `6cac8335` -> `513c8faa` (C ABI v7, RC v5 `schema_root`, IC v2, byte-identical format-1 stubs)
+- **Kind:** SPEC + IMPL · **Specs:** `INTERFACE §2.6, §2.9.3, §5.1, §5.2` (`513c8faa`), `PM §4.3`, `STUB-FORMAT.md` §1, §6.
+- **Decision:**
+  - Upgraded `logos-qt-host` (`lcn-qt-host`, `lcn-qt-view-host`, `liblcn_qml_adapter`, `lcn-view-kit`, `lcn-qt-embed`, `lcn-qt-embed-form-b`, and all test harnesses) to C ABI v7 (`LOGOS_C_MAPPING_REVISION == 7u`), Runtime Control vtable v5 (`LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION == 5u`, 32-byte `schema_root`, 6-arg `connect_remote`), and Invocation Context v2 (`LOGOS_INVOCATION_CONTEXT_ABI_VERSION == 2u`, tagged union `logos_caller_view_t`, `LOGOS_CALLER_ADMISSION == 3u`), plus updated Common Schema (`1058e9bc...` with `logos.value_commitment`) and Package Manifest schema root (`ee02d7bf...` via `lcn-pkg`).
+  - Added single-source-of-truth `kExpectedRuntimeControlSchemaRoot` (`7cef5097...`) to `host/src/QtViewConfigRoots.hpp`, recomputed directly from `logos_sdk_common/contracts/rc_types` (`rcSchema().root`) in `tests/names/config_roots_ref.nim` and verified byte-for-byte on every build by `checks.<sys>.qt-host-config-roots`.
+  - Enforced `INTERFACE §5.2` / `IFC-0986` in `qmlAdapterInitImpl()` (`host/src/QmlAdapter.cpp`) via `::logos::sdk::abi_check::check_runtime_control(input->runtime_control, kExpectedRuntimeControlSchemaRoot)`: whenever a `runtime_control` binding is supplied, vtable ABI version (v5), `struct_size`, 32-byte `schema_root`, and required operations are validated before calling any operation through the binding (`LOGOS_ERR_VERSION_MISMATCH` + null context on version/size/`schema_root` mismatch; `LOGOS_ERR_MODULE` + null context on null vtable/state/op). Also enforced in live core E2E `ctrlModuleInit()`.
+  - Confirmed `lcn-viewstub` format-1 stubs do not dereference Runtime Control or invocation structs and remain 100% byte-identical across all 4 platforms (`tests/vectors/format1.txt` untouched and green).
+- **Status:** built & verified.
+
 ---
 
 | Row | Title | Kind | Section |
@@ -811,3 +820,4 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 | G1315 | Windows UCRT Qt 6.12.1 cross-overlay via `logos-nix` `crossOverlays` (`WS6-3`) | IMPL | repo/nix |
 | G1316 | single-UCRT Windows Form B bundle, PE `.exe` export retention, and closed-set PE gates (`P6-C3`) | IMPL | host/nix |
 | G1317 | `_WIN32` Form B host/embed/check hardening & verification evidence (`P6-C1`, `P6-C2`, `P6-C4`) | IMPL + evidence | check/guard/host/embed |
+| G1318 | Spec upgrade `6cac8335` -> `513c8faa` (C ABI v7, RC v5 `schema_root`, IC v2, byte-identical format-1 stubs) | SPEC + IMPL | host/tests/abi |

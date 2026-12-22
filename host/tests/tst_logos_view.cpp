@@ -459,6 +459,7 @@ struct MockRuntimeControl {
     std::atomic<int> openRouteCalls{0};
     std::atomic<int> routeReleased{0};
     std::atomic<int> slowCallCancelled{0};
+    std::atomic<int> anyOpCalled{0};
 
     // Pending async open_route / slow_call completions so the test can control exact timing.
     struct PendingAsync {
@@ -807,66 +808,87 @@ struct MockRuntimeControl {
         return &vt;
     }
 
+    static logos_runtime_control_vtable_t makeRcVtable()
+    {
+        logos_runtime_control_vtable_t vt{};
+        vt.abi_version = LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION;
+        vt.struct_size = sizeof(logos_runtime_control_vtable_t);
+        std::memcpy(vt.schema_root, lcn::qt_host::kExpectedRuntimeControlSchemaRoot.data(), 32u);
+        // call (used by RouteSet::close_route if any)
+        vt.call = [](const logos_runtime_control_binding_t* binding, const char*, const uint8_t*, size_t,
+                      uint8_t** outBuf, size_t* outLen) -> logos_result_t {
+            if (binding && binding->state) static_cast<MockRuntimeControl*>(binding->state)->anyOpCalled.fetch_add(1);
+            const Bytes empty = cbor::encode(cborMap({}));
+            auto* buf = static_cast<uint8_t*>(std::malloc(empty.size()));
+            std::memcpy(buf, empty.data(), empty.size());
+            *outBuf = buf;
+            *outLen = empty.size();
+            return logos_result_t{LOGOS_OK, nullptr, nullptr, 0u};
+        };
+        // release_response
+        vt.release_response = [](const logos_runtime_control_binding_t* binding, uint8_t* buf, size_t) {
+            if (binding && binding->state) static_cast<MockRuntimeControl*>(binding->state)->anyOpCalled.fetch_add(1);
+            std::free(buf);
+        };
+        // subscribe
+        vt.subscribe = [](const logos_runtime_control_binding_t* binding, const char*, logos_event_handler_t, void*,
+                           logos_subscription_id_t* outId) -> logos_result_t {
+            if (binding && binding->state) static_cast<MockRuntimeControl*>(binding->state)->anyOpCalled.fetch_add(1);
+            if (outId) *outId = 1u;
+            return logos_result_t{LOGOS_OK, nullptr, nullptr, 0u};
+        };
+        // unsubscribe
+        vt.unsubscribe
+            = [](const logos_runtime_control_binding_t* binding, logos_subscription_id_t) -> logos_result_t {
+            if (binding && binding->state) static_cast<MockRuntimeControl*>(binding->state)->anyOpCalled.fetch_add(1);
+            return logos_result_t{LOGOS_OK, nullptr, nullptr, 0u};
+        };
+        // materialize_route
+        vt.materialize_route = [](const logos_runtime_control_binding_t* binding, const char*, const uint8_t[32],
+                                   const uint8_t*, size_t, logos_route_handle_t* outRoute) -> logos_result_t {
+            if (binding && binding->state) static_cast<MockRuntimeControl*>(binding->state)->anyOpCalled.fetch_add(1);
+            outRoute->vtable = routeVtable();
+            outRoute->state = binding->state;
+            return logos_result_t{LOGOS_OK, nullptr, nullptr, 0u};
+        };
+        // connect_remote (6-arg C ABI v7 / RC v5)
+        vt.connect_remote = [](const logos_runtime_control_binding_t* binding, const uint8_t*, size_t, const uint8_t[32],
+                                logos_runtime_control_binding_t*, uint64_t*) -> logos_result_t {
+            if (binding && binding->state) static_cast<MockRuntimeControl*>(binding->state)->anyOpCalled.fetch_add(1);
+            return logos_result_t{LOGOS_ERR_MODULE, "unused", nullptr, 0u};
+        };
+        // release
+        vt.release = [](logos_runtime_control_binding_t* binding) {
+            if (binding && binding->state) static_cast<MockRuntimeControl*>(binding->state)->anyOpCalled.fetch_add(1);
+        };
+        // prepare_call
+        vt.prepare_call = [](const logos_runtime_control_binding_t* binding, const char* method, const uint8_t* params,
+                              size_t paramsLen, const logos_async_options_t*, const logos_async_callbacks_t* callbacks,
+                              logos_async_call_t* outCall) -> logos_result_t {
+            auto* self = static_cast<MockRuntimeControl*>(binding->state);
+            self->anyOpCalled.fetch_add(1);
+            auto p = std::make_shared<PendingAsync>();
+            p->owner = self;
+            p->method = method ? std::string(method) : std::string();
+            if (params && paramsLen > 0u) p->params.assign(params, params + paramsLen);
+            if (callbacks) p->cb = *callbacks;
+            outCall->vtable = asyncCallVtable();
+            outCall->state = new std::shared_ptr<PendingAsync>(std::move(p));
+            return logos_result_t{LOGOS_OK, nullptr, nullptr, 0u};
+        };
+        // observe_subscription_end
+        vt.observe_subscription_end
+            = [](const logos_runtime_control_binding_t* binding, logos_subscription_end_handler_t, void*)
+            -> logos_result_t {
+            if (binding && binding->state) static_cast<MockRuntimeControl*>(binding->state)->anyOpCalled.fetch_add(1);
+            return logos_result_t{LOGOS_OK, nullptr, nullptr, 0u};
+        };
+        return vt;
+    }
+
     static const logos_runtime_control_vtable_t* rcVtable()
     {
-        static const logos_runtime_control_vtable_t vt{
-            LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION,
-            sizeof(logos_runtime_control_vtable_t),
-            // call (used by RouteSet::close_route if any)
-            [](const logos_runtime_control_binding_t*, const char*, const uint8_t*, size_t, uint8_t** outBuf,
-                size_t* outLen) -> logos_result_t {
-                const Bytes empty = cbor::encode(cborMap({}));
-                auto* buf = static_cast<uint8_t*>(std::malloc(empty.size()));
-                std::memcpy(buf, empty.data(), empty.size());
-                *outBuf = buf;
-                *outLen = empty.size();
-                return logos_result_t{LOGOS_OK, nullptr, nullptr, 0u};
-            },
-            // release_response
-            [](const logos_runtime_control_binding_t*, uint8_t* buf, size_t) { std::free(buf); },
-            // subscribe
-            [](const logos_runtime_control_binding_t*, const char*, logos_event_handler_t, void*,
-                logos_subscription_id_t* outId) -> logos_result_t {
-                if (outId) *outId = 1u;
-                return logos_result_t{LOGOS_OK, nullptr, nullptr, 0u};
-            },
-            // unsubscribe
-            [](const logos_runtime_control_binding_t*, logos_subscription_id_t) -> logos_result_t {
-                return logos_result_t{LOGOS_OK, nullptr, nullptr, 0u};
-            },
-            // materialize_route
-            [](const logos_runtime_control_binding_t* binding, const char*, const uint8_t[32], const uint8_t*, size_t,
-                logos_route_handle_t* outRoute) -> logos_result_t {
-                outRoute->vtable = routeVtable();
-                outRoute->state = binding->state;
-                return logos_result_t{LOGOS_OK, nullptr, nullptr, 0u};
-            },
-            // connect_remote
-            [](const logos_runtime_control_binding_t*, const uint8_t*, size_t, const uint8_t[32],
-                logos_runtime_control_binding_t*) -> logos_result_t {
-                return logos_result_t{LOGOS_ERR_MODULE, "unused", nullptr, 0u};
-            },
-            // release
-            [](logos_runtime_control_binding_t*) {},
-            // prepare_call
-            [](const logos_runtime_control_binding_t* binding, const char* method, const uint8_t* params,
-                size_t paramsLen, const logos_async_options_t*, const logos_async_callbacks_t* callbacks,
-                logos_async_call_t* outCall) -> logos_result_t {
-                auto* self = static_cast<MockRuntimeControl*>(binding->state);
-                auto p = std::make_shared<PendingAsync>();
-                p->owner = self;
-                p->method = method ? std::string(method) : std::string();
-                if (params && paramsLen > 0u) p->params.assign(params, params + paramsLen);
-                if (callbacks) p->cb = *callbacks;
-                outCall->vtable = asyncCallVtable();
-                outCall->state = new std::shared_ptr<PendingAsync>(std::move(p));
-                return logos_result_t{LOGOS_OK, nullptr, nullptr, 0u};
-            },
-            // observe_subscription_end
-            [](const logos_runtime_control_binding_t*, logos_subscription_end_handler_t, void*) -> logos_result_t {
-                return logos_result_t{LOGOS_OK, nullptr, nullptr, 0u};
-            },
-        };
+        static const logos_runtime_control_vtable_t vt = makeRcVtable();
         return &vt;
     }
 
@@ -1859,6 +1881,152 @@ int main(int argc, char** argv)
             CHECK(ms.rootItem->property("rootHex").toString() == QString(64, QLatin1Char('c')));
             lcn::qt_host::qmlAdapterDestroyImpl(ctx, "common_ref_view");
         }
+        lcn::qt_host::resetQmlAdapterHostForTesting();
+
+        // (e) [SPEC 513c8faa] New Common Schema `logos.value_commitment` resolves via `"common"`.
+        {
+            const Bytes vcLcnbd = buildCommonRefLcnbd(goodCommonRoot, "logos.value_commitment");
+            const auto parsed = lcn::qt_host::view::ContractDescription::parseLcnbd(vcLcnbd);
+            CHECK(parsed.has_value());
+            if (parsed.has_value()) {
+                const auto respAt = lcn::qt_host::view::ContractDescription::deref((*parsed)->methods[0].responseSchema);
+                const auto* field = lcn::qt_host::view::mapField(respAt, "commitment");
+                CHECK(field != nullptr);
+                if (field) {
+                    const auto resolved = lcn::qt_host::view::ContractDescription::deref({respAt.doc, field->node});
+                    CHECK(resolved.doc == &::logos::sdk::gen::doc_logos::document);
+                    CHECK(lcn::qt_host::view::isKind(resolved, ::logos::sdk::schema::NodeKind::Map));
+                    CHECK(lcn::qt_host::view::mapField(resolved, "schema_subtree_root") != nullptr);
+                    CHECK(lcn::qt_host::view::mapField(resolved, "value_root") != nullptr);
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // Test 7 (Phase 5 / Spec `513c8faa`): C ABI v7, RC vtable v5 `schema_root`
+    //         verification in `_MODULE_init()`, and IC v2 union `logos_caller_view_t`.
+    // ========================================================================
+    {
+        static_assert(LOGOS_C_MAPPING_REVISION == 7u, "expected C ABI v7");
+        static_assert(LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION == 5u, "expected RC vtable v5");
+        static_assert(LOGOS_INVOCATION_CONTEXT_ABI_VERSION == 2u, "expected IC v2");
+        static_assert(LOGOS_CALLER_ADMISSION == 3u, "expected LOGOS_CALLER_ADMISSION == 3u");
+
+        const fs::path abiDir = root / "abi_v7_view";
+        writeBytes(abiDir / "view.cbor", encodeViewCbor("Main.qml", "AbiV7View"));
+        writeText(abiDir / "Main.qml", "import QtQuick\nItem { width: 10; height: 10 }\n");
+        const Bytes cfg = encodeConfig(abiDir.string());
+
+        MountState ms;
+        lcn::qt_host::resetQmlAdapterHostForTesting();
+        lcn::qt_host::setQmlAdapterHostAlive(true);
+        CHECK(lcn::qt_host::registerAdapterSurfaceHooks(onTestMount, onTestWithdraw, &ms) == 0);
+
+        // (a) Flipped byte in RC v5 `schema_root` MUST return LOGOS_ERR_VERSION_MISMATCH, null
+        //     context, and call ZERO operations on the rejected binding [SPEC INTERFACE §5.2].
+        {
+            MockRuntimeControl mockRc;
+            logos_runtime_control_vtable_t badVt = MockRuntimeControl::makeRcVtable();
+            badVt.schema_root[31] ^= 0x01u;
+            logos_runtime_control_binding_t badBind{&badVt, &mockRc};
+            const logos_module_init_input_t in = makeInitInput(cfg, &badBind);
+            logos_module_context_t* ctx = reinterpret_cast<logos_module_context_t*>(0x1);
+            const logos_result_t r = lcn::qt_host::qmlAdapterInitImpl(&in, &ctx, "abi_v7_view");
+            CHECK(r.code == LOGOS_ERR_VERSION_MISMATCH);
+            CHECK(ctx == nullptr);
+            CHECK(mockRc.anyOpCalled.load() == 0);
+        }
+
+        // (b) Legacy RC v3 `abi_version` MUST return LOGOS_ERR_VERSION_MISMATCH + null context.
+        {
+            MockRuntimeControl mockRc;
+            logos_runtime_control_vtable_t oldVt = MockRuntimeControl::makeRcVtable();
+            oldVt.abi_version = 3u;
+            logos_runtime_control_binding_t oldBind{&oldVt, &mockRc};
+            const logos_module_init_input_t in = makeInitInput(cfg, &oldBind);
+            logos_module_context_t* ctx = reinterpret_cast<logos_module_context_t*>(0x1);
+            const logos_result_t r = lcn::qt_host::qmlAdapterInitImpl(&in, &ctx, "abi_v7_view");
+            CHECK(r.code == LOGOS_ERR_VERSION_MISMATCH);
+            CHECK(ctx == nullptr);
+            CHECK(mockRc.anyOpCalled.load() == 0);
+        }
+
+        // (c) Undersized RC `struct_size` MUST return LOGOS_ERR_VERSION_MISMATCH + null context.
+        {
+            MockRuntimeControl mockRc;
+            logos_runtime_control_vtable_t smallVt = MockRuntimeControl::makeRcVtable();
+            smallVt.struct_size = offsetof(logos_runtime_control_vtable_t, schema_root);
+            logos_runtime_control_binding_t smallBind{&smallVt, &mockRc};
+            const logos_module_init_input_t in = makeInitInput(cfg, &smallBind);
+            logos_module_context_t* ctx = reinterpret_cast<logos_module_context_t*>(0x1);
+            const logos_result_t r = lcn::qt_host::qmlAdapterInitImpl(&in, &ctx, "abi_v7_view");
+            CHECK(r.code == LOGOS_ERR_VERSION_MISMATCH);
+            CHECK(ctx == nullptr);
+            CHECK(mockRc.anyOpCalled.load() == 0);
+        }
+
+        // (d) Null required RC operation MUST return LOGOS_ERR_MODULE + null context.
+        {
+            MockRuntimeControl mockRc;
+            logos_runtime_control_vtable_t nullOpVt = MockRuntimeControl::makeRcVtable();
+            nullOpVt.prepare_call = nullptr;
+            logos_runtime_control_binding_t nullOpBind{&nullOpVt, &mockRc};
+            const logos_module_init_input_t in = makeInitInput(cfg, &nullOpBind);
+            logos_module_context_t* ctx = reinterpret_cast<logos_module_context_t*>(0x1);
+            const logos_result_t r = lcn::qt_host::qmlAdapterInitImpl(&in, &ctx, "abi_v7_view");
+            CHECK(r.code == LOGOS_ERR_MODULE);
+            CHECK(ctx == nullptr);
+            CHECK(mockRc.anyOpCalled.load() == 0);
+        }
+
+        // (e) Valid RC v5 binding succeeds cleanly!
+        {
+            MockRuntimeControl mockRc;
+            auto goodBind = mockRc.binding();
+            const logos_module_init_input_t in = makeInitInput(cfg, &goodBind);
+            logos_module_context_t* ctx = nullptr;
+            const logos_result_t r = lcn::qt_host::qmlAdapterInitImpl(&in, &ctx, "abi_v7_view");
+            CHECK(r.code == LOGOS_OK);
+            CHECK(ctx != nullptr);
+            if (ctx) lcn::qt_host::qmlAdapterDestroyImpl(ctx, "abi_v7_view");
+        }
+
+        // (f) IC v2 tagged union `logos_caller_view_t` validation (`LOGOS_CALLER_ADMISSION`,
+        //     `allow_admission = true` vs `false`, malformed UTF-8, unknown kind).
+        {
+            const char* rtId = "rt-remote-open";
+            const char* modId = "consumer_1";
+
+            logos_caller_view_t modCaller{};
+            modCaller.kind = LOGOS_CALLER_MODULE;
+            modCaller.value.module.runtime_instance_id = {reinterpret_cast<const uint8_t*>(rtId), std::strlen(rtId)};
+            modCaller.value.module.module_instance_id = {reinterpret_cast<const uint8_t*>(modId), std::strlen(modId)};
+            CHECK(::logos::sdk::abi_check::check_caller_view(modCaller, false).has_value());
+
+            logos_caller_view_t sysCaller{};
+            sysCaller.kind = LOGOS_CALLER_SYSTEM_SERVICE;
+            sysCaller.value.system_service = {reinterpret_cast<const uint8_t*>(rtId), std::strlen(rtId)};
+            CHECK(::logos::sdk::abi_check::check_caller_view(sysCaller, false).has_value());
+
+            logos_caller_view_t admCaller{};
+            admCaller.kind = LOGOS_CALLER_ADMISSION;
+            admCaller.value.admission.target_runtime = {reinterpret_cast<const uint8_t*>(rtId), std::strlen(rtId)};
+            std::memset(admCaller.value.admission.admission_id, 0xA5, 32u);
+            CHECK(::logos::sdk::abi_check::check_caller_view(admCaller, true).has_value());
+            auto deniedAdm = ::logos::sdk::abi_check::check_caller_view(admCaller, false);
+            CHECK(!deniedAdm.has_value() && deniedAdm.error().code == ::logos::sdk::ErrorCode::Module);
+
+            // Invalid UTF-8 target_runtime on admission caller must fail even when allow_admission=true.
+            const uint8_t badUtf8[2] = {0xFFu, 0xFEu};
+            admCaller.value.admission.target_runtime = {badUtf8, sizeof(badUtf8)};
+            CHECK(!::logos::sdk::abi_check::check_caller_view(admCaller, true).has_value());
+
+            logos_caller_view_t unkCaller{};
+            unkCaller.kind = 99u;
+            CHECK(!::logos::sdk::abi_check::check_caller_view(unkCaller, true).has_value());
+        }
+
         lcn::qt_host::resetQmlAdapterHostForTesting();
     }
 
