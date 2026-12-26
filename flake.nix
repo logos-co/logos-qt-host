@@ -71,6 +71,7 @@
           ./tests
           ./tools
           ./guard
+          ./route-keeper
           ./host
           ./embed
           ./view-kit
@@ -89,6 +90,11 @@
           };
           g = import ./nix/guard.nix {
             inherit hostPkgs src version;
+          };
+          rk = import ./nix/route-keeper.nix {
+            inherit hostPkgs src version;
+            commonSrc = logos-sdk-common;
+            sdkCppSrc = logos-sdk-cpp;
           };
           vk = import ./nix/view-kit.nix {
             inherit hostPkgs src version;
@@ -151,6 +157,7 @@
             // {
               guard-tests = g.guardTests;
               guard-consumer = g.consumer;
+              route-keeper = rk.routeKeeperTests;
               view-kit = vk.viewKitTests;
               view-kit-no-qt = vk.viewKitNoQtCheck;
               view-kit-qml = vk.viewKitQmlTests;
@@ -159,6 +166,10 @@
               qt-host = qh.qtHostTests;
               qt-host-no-widgets = qh.noWidgetsCheck;
               qt-host-shared-core-e2e = qh.qtHostSharedCoreE2E;
+            }
+            // lib.optionalAttrs (rk.routeKeeperTsan != null) {
+              route-keeper-tsan = rk.routeKeeperTsan;
+              route-keeper-asan = rk.routeKeeperAsan;
             }
             // lib.optionalAttrs (g.guardSanitized != null) { guard-sanitizers = g.guardSanitized; }
             // lib.optionalAttrs (g.guardTidy != null) { guard-tidy = g.guardTidy; }
@@ -185,7 +196,7 @@
             };
         in
         {
-          inherit hostPkgs p g vk qh qhw checks;
+          inherit hostPkgs p g rk vk qh qhw checks;
         };
       bySystem = forAllSystems perSystem;
     in
@@ -222,6 +233,8 @@
           # The guard library (G1159), and the same with its tests run.
           lcn-qt-guard = s.g.guard;
           lcn-qt-guard-tests = s.g.guardTests;
+          # The route keeper: a header, for a view's session and for Basecamp's shell.
+          lcn-route-keeper = s.rk.routeKeeper;
           # Qt-free view kit (`logos-qml-check`, `lcn-view-kit`, shared headers & schema) [G1210-G1213].
           lcn-view-kit = s.vk.viewKit;
           lcn-view-kit-tests = s.vk.viewKitTests;
