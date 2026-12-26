@@ -658,27 +658,24 @@ logos_result_t qmlAdapterInitImpl(
         auto gen = ctx->viewContextRef->generationToken();
         const std::uint64_t at = gen->load(std::memory_order_acquire);
 
-        ctx->routeSession->setSessionEndedCallback(
-            [vcGuard, exec, gen, at](std::string_view code, std::string_view msg) {
-                std::string codeCopy(code);
-                std::string msgCopy(msg);
-                exec->post(::logos::sdk::Closure([vcGuard, gen, at, c = std::move(codeCopy), m = std::move(msgCopy)]() {
-                    if (!vcGuard || gen->load(std::memory_order_acquire) != at) return;
-                    vcGuard->backendStopped(QString::fromStdString(c), QString::fromStdString(m));
-                }));
-            });
-
-        ctx->routeSession->openAsync(backendContractRoot, std::move(backendSchemaCbor),
-            [vcGuard, exec, gen, at](bool ok, std::string code, std::string msg) {
-                exec->post(::logos::sdk::Closure([vcGuard, gen, at, ok, c = std::move(code), m = std::move(msg)]() {
-                    if (!vcGuard || gen->load(std::memory_order_acquire) != at) return;
-                    if (ok) {
-                        vcGuard->start();
-                    } else {
-                        vcGuard->backendStopped(QString::fromStdString(c), QString::fromStdString(m));
-                    }
-                }));
-            });
+        const auto onGui = [vcGuard, exec, gen, at](auto what) {
+            exec->post(::logos::sdk::Closure([vcGuard, gen, at, what = std::move(what)]() {
+                if (vcGuard && gen->load(std::memory_order_acquire) == at) what(*vcGuard);
+            }));
+        };
+        const auto tells = [onGui](void (view::ViewContext::*to)(const QString&, const QString&)) {
+            return [onGui, to](std::string code, std::string msg) {
+                onGui([to, c = std::move(code), m = std::move(msg)](
+                          view::ViewContext& vc) { (vc.*to)(QString::fromStdString(c), QString::fromStdString(m)); });
+            };
+        };
+        view::IRouteSession::Events events;
+        events.opened = [onGui](std::uint64_t opening) {
+            onGui([opening](view::ViewContext& vc) { vc.backendOpened(opening); });
+        };
+        events.lost = tells(&view::ViewContext::backendLost);
+        events.down = tells(&view::ViewContext::backendStopped);
+        ctx->routeSession->start(backendContractRoot, std::move(backendSchemaCbor), std::move(events));
     }
 
     *outContext = reinterpret_cast<logos_module_context_t*>(ctx.release());

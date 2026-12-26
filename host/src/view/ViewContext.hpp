@@ -46,9 +46,11 @@ public:
     HostServices* services() const { return services_; }
     const std::shared_ptr<const Surface>& surface() const { return surface_; }
 
-    void start();
     void setActive(bool active);
     void setDensity(const QString& density);
+    // What the session tells of the route [ROUTE-LEASE; RouteKeeper.hpp], on the GUI thread.
+    void backendOpened(std::uint64_t opening);
+    void backendLost(const QString& code, const QString& message);
     void backendStopped(const QString& code, const QString& message);
 
     // [G1109] Runs on the GUI thread BEFORE `RouteSet::close()`, `engine->setInterrupted(true)`,

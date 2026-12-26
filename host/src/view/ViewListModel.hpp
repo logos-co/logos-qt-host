@@ -87,6 +87,9 @@ private:
     bool snapshotPending_ = false;
     std::uint64_t snapshotSeq_ = 0;
     std::uint64_t subId_ = 0;
+    // Counts the starts and stops: a change that an older start still has queued for this thread is not one of this
+    // one.
+    std::uint64_t startSeq_ = 0;
     std::vector<Delta> early_;
     std::vector<Delta> queued_;
     QTimer batch_;

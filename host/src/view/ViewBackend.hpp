@@ -50,8 +50,12 @@ public:
     const std::shared_ptr<const Surface>& surface() const { return surface_; }
     const std::shared_ptr<IRouteSession>& session() const { return session_; }
 
-    void start();
-    void stop(const QString& code, const QString& message);
+    // The route is open: subscribes, reads the state and is ready then. Again each time it opens.
+    void start(std::uint64_t opening);
+    // It is gone: not ready, and nothing of the last start is left. Calls under way end by themselves, once.
+    void lost(const QString& code, const QString& message);
+    // It stays away: the view hears `stopped`.
+    void stopped(const QString& code, const QString& message);
     void shutdown();
 
     ViewCall* callMethod(const MethodMember& m, const QJSValue& params);
@@ -88,8 +92,10 @@ private:
     void buildMetaObject();
     void activate(int localSignal, const QJSValue* arg);
     void setReady(bool ready);
-    void applyState(const ::logos::sdk::cbor::Value& map);
-    void subscribeSignal(std::size_t index);
+    void applyState(const ::logos::sdk::cbor::Value& map, bool whole = false);
+    std::string subscribeSignal(std::size_t index);  // the code of its refusal, or empty
+    void unsubscribeAll();
+    void started();
     std::uint64_t callRaw(const MethodDesc& d, const FailureArm& failure, ::logos::sdk::cbor::Value&& request,
         bool sensitive, OutcomeFn done, bool shown = false);
     ViewCall* rejected(
@@ -129,6 +135,10 @@ private:
     std::uint64_t stateSub_ = 0;
     std::vector<::logos::sdk::cbor::Value> earlyState_;
     bool started_ = false;
+    std::uint64_t opening_ = 0;  // the session's, of this start
+    // Counts the starts and their ends: what an older one still has queued for this thread changes nothing.
+    std::uint64_t startSeq_ = 0;
+    std::vector<std::weak_ptr<TransferRun>> runs_;
 };
 
 }  // namespace lcn::qt_host::view

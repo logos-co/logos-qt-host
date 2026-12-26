@@ -1,6 +1,11 @@
 #include "RouteSession.hpp"
 
+#include <system_error>
+
 namespace lcn::qt_host::view {
+
+using route_keeper::Pauses;
+using route_keeper::RouteKeeper;
 
 struct RuntimeRouteSession::Shared {
     std::unique_ptr<::logos::sdk::LazyServiceThread> handoffExec;
@@ -9,14 +14,31 @@ struct RuntimeRouteSession::Shared {
 
     mutable std::mutex mu;
     bool closed = false;
-    bool open = false;
-    std::shared_ptr<::logos::sdk::PreparedCall> openCall;
-    std::optional<::logos::sdk::Route> route;
+    bool inFront = true;
+    std::shared_ptr<RouteKeeper> keeper;
+    RouteKeeper::Opening opening;             // the last one, empty once it is lost
+    std::optional<::logos::sdk::Route> route;  // the one that calls go to, from `use` until it is lost
     std::unordered_map<std::uint64_t, std::shared_ptr<::logos::sdk::PreparedCall>> inflight;
     std::unordered_map<std::uint64_t, ::logos::sdk::Subscription> subs;
-    SessionEndedCallback endedCb;
     std::atomic<std::uint64_t> nextId{1u};
+
+    std::shared_ptr<RouteKeeper> keeperNow()
+    {
+        const std::lock_guard<std::mutex> lock(mu);
+        return closed ? nullptr : keeper;
+    }
+    // Under `mu`. A route whose end the view was not told yet is closed too.
+    std::optional<::logos::sdk::Route> openRoute() const
+    {
+        return closed || !route || route->end_reason().has_value() ? std::nullopt : route;
+    }
 };
+
+route_keeper::RouteKeeper::Options& sessionKeeperOptions()
+{
+    static route_keeper::RouteKeeper::Options options;
+    return options;
+}
 
 RuntimeRouteSession::RuntimeRouteSession(const logos_runtime_control_binding_t* rc)
     : shared_(std::make_shared<Shared>())
@@ -31,17 +53,14 @@ RuntimeRouteSession::RuntimeRouteSession(const logos_runtime_control_binding_t* 
 
 RuntimeRouteSession::~RuntimeRouteSession() { close(); }
 
-void RuntimeRouteSession::openAsync(
-    const std::array<std::uint8_t, 32>& contractRoot, std::vector<std::uint8_t> schemaCbor, OpenCallback onOpened)
+void RuntimeRouteSession::start(
+    const std::array<std::uint8_t, 32>& contractRoot, std::vector<std::uint8_t> schemaCbor, Events events)
 {
     auto sh = shared_;
     if (!sh) return;
-    {
-        std::lock_guard<std::mutex> lock(sh->mu);
-        if (sh->closed || !sh->routeSet) {
-            if (onOpened) onOpened(false, "UNAVAILABLE", "runtime control binding is unavailable");
-            return;
-        }
+    if (!sh->routeSet) {
+        if (events.down) events.down("UNAVAILABLE", "runtime control binding is unavailable");
+        return;
     }
 
     ::logos::sdk::RouteRequest req;
@@ -49,122 +68,68 @@ void RuntimeRouteSession::openAsync(
     req.contract_root = contractRoot;
     req.schema_cbor = std::move(schemaCbor);
 
-    std::weak_ptr<Shared> weak = sh;
-    ::logos::sdk::EndCallback onRouteEnd([weak](::logos::sdk::ErrorCode reason) {
-        auto s = weak.lock();
-        if (!s) return;
-        SessionEndedCallback cb;
-        {
-            std::lock_guard<std::mutex> lock(s->mu);
-            if (s->closed) return;
-            s->open = false;
-            cb = s->endedCb;
-        }
-        if (cb) {
-            const std::string code = errorCodeName(reason);
-            cb(code.empty() ? std::string_view("UNAVAILABLE") : std::string_view(code), "backend route ended");
-        }
-    });
-
-    auto onOpenedBox = std::make_shared<OpenCallback>(std::move(onOpened));
-    auto onDone = [weak, onOpenedBox](::logos::sdk::Result<::logos::sdk::OpenedRoutes> res) mutable {
-        auto s = weak.lock();
-        if (!s) return;
-        auto clearOpen = [&]() {
-            std::shared_ptr<::logos::sdk::PreparedCall> old;
-            bool wasClosed = false;
-            {
-                std::lock_guard<std::mutex> lock(s->mu);
-                old = std::move(s->openCall);
-                wasClosed = s->closed;
-            }
-            old.reset();
-            return wasClosed;
-        };
-        if (!res) {
-            if (clearOpen()) return;
-            const std::string code = errorCodeName(res.error().code);
-            if (onOpenedBox && *onOpenedBox) {
-                (*onOpenedBox)(false, code.empty() ? std::string("UNAVAILABLE") : code,
-                    res.error().message.value_or(std::string()));
-            }
-            return;
-        }
-
-        ::logos::sdk::Route openedRoute;
-        std::string failCode = "UNAVAILABLE";
-        std::string failMsg = "no backend provider route was materialized";
-        for (auto& entry : res->routes) {
-            if (entry.route) {
-                openedRoute = std::move(*entry.route);
-                break;
-            }
-            failCode = errorCodeName(entry.route.error().code);
-            if (failCode.empty()) failCode = "UNAVAILABLE";
-            failMsg = entry.route.error().message.value_or(std::string());
-        }
-
-        if (!openedRoute) {
-            if (clearOpen()) return;
-            if (onOpenedBox && *onOpenedBox) (*onOpenedBox)(false, std::move(failCode), std::move(failMsg));
-            return;
-        }
-
-        bool accepted = false;
-        ::logos::sdk::Route rejectedRoute;
-        std::shared_ptr<::logos::sdk::PreparedCall> oldOpen;
-        {
-            std::lock_guard<std::mutex> lock(s->mu);
-            oldOpen = std::move(s->openCall);
-            if (!s->closed) {
-                s->route = std::move(openedRoute);
-                s->open = true;
-                accepted = true;
-            } else {
-                rejectedRoute = std::move(openedRoute);
-            }
-        }
-        oldOpen.reset();
-        if (!accepted) {
-            rejectedRoute.release();
-            return;
-        }
-        if (onOpenedBox && *onOpenedBox) (*onOpenedBox)(true, {}, {});
+    const auto tell = [](const std::function<void(std::string, std::string)>& to, const ::logos::sdk::Failure& why) {
+        const std::string code = errorCodeName(why.code);
+        if (to) to(code.empty() ? std::string("UNAVAILABLE") : code, why.message.value_or(std::string()));
     };
-
-    auto prep = sh->routeSet.prepare_open_route(req, std::nullopt, std::move(onDone), std::move(onRouteEnd));
-    if (!prep) {
-        const std::string code = errorCodeName(prep.error().code);
-        if (onOpenedBox && *onOpenedBox) {
-            (*onOpenedBox)(
-                false, code.empty() ? std::string("UNAVAILABLE") : code, prep.error().message.value_or(std::string()));
+    std::weak_ptr<Shared> weak = sh;
+    RouteKeeper::Events kept;
+    kept.opened = [weak, opened = std::move(events.opened)](const RouteKeeper::Opening& o) {
+        if (auto s = weak.lock()) {
+            const std::lock_guard<std::mutex> l(s->mu);
+            s->opening = o;
         }
-        return;
+        if (opened) opened(o.number);
+    };
+    kept.lost = [weak, tell, lost = std::move(events.lost)](const ::logos::sdk::Failure& why) {
+        if (auto s = weak.lock()) {
+            const std::lock_guard<std::mutex> l(s->mu);
+            s->opening = {};
+            s->route.reset();
+        }
+        tell(lost, why);
+    };
+    kept.down = [tell, down = events.down](const ::logos::sdk::Failure& why) { tell(down, why); };
+    try {
+        const std::lock_guard<std::mutex> lock(sh->mu);
+        if (sh->closed || sh->keeper) return;
+        sh->keeper
+            = std::make_shared<RouteKeeper>(sh->routeSet, std::move(req), std::move(kept), sessionKeeperOptions());
+        sh->keeper->in_front(sh->inFront);
+    } catch (const std::system_error&) {
+        if (events.down) events.down("UNAVAILABLE", "no thread to keep the backend's route");
     }
+}
 
-    auto openHandle = std::make_shared<::logos::sdk::PreparedCall>(std::move(*prep));
+bool RuntimeRouteSession::use(std::uint64_t opening)
+{
+    auto sh = shared_;
+    if (!sh) return false;
+    const std::lock_guard<std::mutex> lock(sh->mu);
+    if (sh->closed || !sh->opening.route || sh->opening.number != opening) return false;
+    sh->route = sh->opening.route;
+    return sh->openRoute().has_value();
+}
+
+void RuntimeRouteSession::serves(std::uint64_t opening)
+{
+    if (const auto k = shared_->keeperNow()) k->serves(opening);
+}
+
+void RuntimeRouteSession::failed(std::uint64_t opening, std::string_view code, std::string message)
+{
+    const ::logos::sdk::ErrorCode c = errorCodeOf(code);
+    if (errorCodeName(c) != code) message.insert(0, std::string(code) + (message.empty() ? "" : ": "));
+    if (const auto k = shared_->keeperNow()) k->failed(opening, ::logos::sdk::Failure(c, std::move(message)));
+}
+
+void RuntimeRouteSession::setInFront(bool inFront)
+{
     {
-        std::lock_guard<std::mutex> lock(sh->mu);
-        if (sh->closed) {
-            openHandle->release();
-            return;
-        }
-        sh->openCall = openHandle;
+        const std::lock_guard<std::mutex> lock(shared_->mu);
+        shared_->inFront = inFront;
     }
-
-    const auto subRes = openHandle->submit();
-    if (!subRes) {
-        {
-            std::lock_guard<std::mutex> lock(sh->mu);
-            if (sh->openCall == openHandle) sh->openCall.reset();
-        }
-        openHandle->release();
-        const std::string code = errorCodeName(subRes.error().code);
-        if (onOpenedBox && *onOpenedBox) {
-            (*onOpenedBox)(false, code.empty() ? std::string("UNAVAILABLE") : code,
-                subRes.error().message.value_or(std::string()));
-        }
-    }
+    if (const auto k = shared_->keeperNow()) k->in_front(inFront);
 }
 
 std::uint64_t RuntimeRouteSession::submitCall(std::string_view method, std::span<const std::uint8_t> paramsCbor,
@@ -174,20 +139,20 @@ std::uint64_t RuntimeRouteSession::submitCall(std::string_view method, std::span
     const std::uint64_t callId = sh ? sh->nextId.fetch_add(1u, std::memory_order_relaxed) : 0u;
     if (!sh) return callId;
 
-    ::logos::sdk::Route routeCopy;
+    std::optional<::logos::sdk::Route> route;
     {
         std::lock_guard<std::mutex> lock(sh->mu);
-        if (sh->closed || !sh->open || !sh->route.has_value()) {
-            if (onComplete) {
-                CallResult r;
-                r.errorCode = "NOT_READY";
-                r.message = "route is not open";
-                r.sensitive = sensitive;
-                onComplete(std::move(r));
-            }
-            return callId;
+        route = sh->openRoute();
+    }
+    if (!route) {
+        if (onComplete) {
+            CallResult r;
+            r.errorCode = "NOT_READY";
+            r.message = "route is not open";
+            r.sensitive = sensitive;
+            onComplete(std::move(r));
         }
-        routeCopy = *sh->route;
+        return callId;
     }
 
     std::weak_ptr<Shared> weak = sh;
@@ -220,7 +185,7 @@ std::uint64_t RuntimeRouteSession::submitCall(std::string_view method, std::span
 
     const std::optional<std::uint64_t> timeoutOpt
         = timeoutMs > 0u ? std::optional<std::uint64_t>(timeoutMs) : std::nullopt;
-    auto prep = routeCopy.prepare_raw(method, paramsCbor, timeoutOpt, std::move(cb), sensitive);
+    auto prep = route->prepare_raw(method, paramsCbor, timeoutOpt, std::move(cb), sensitive);
     if (!prep) {
         if (cbBox && *cbBox) {
             CallResult out;
@@ -290,21 +255,41 @@ void RuntimeRouteSession::cancelCall(std::uint64_t callId)
     }
 }
 
-std::uint64_t RuntimeRouteSession::subscribe(std::string_view eventId, EventCallback onEvent)
+std::uint64_t RuntimeRouteSession::subscribe(std::string_view eventId, EventCallback onEvent, std::string* refused)
 {
     auto sh = shared_;
     if (!sh) return 0u;
-    ::logos::sdk::Route routeCopy;
+    std::optional<::logos::sdk::Route> route;
+    std::uint64_t opening = 0;
+    std::shared_ptr<RouteKeeper> keeper;
     {
         std::lock_guard<std::mutex> lock(sh->mu);
-        if (sh->closed || !sh->open || !sh->route.has_value()) return 0u;
-        routeCopy = *sh->route;
+        route = sh->openRoute();
+        opening = sh->opening.number;
+        keeper = sh->keeper;
     }
+    if (!route) {
+        if (refused) *refused = "NOT_READY";
+        return 0u;
+    }
+    const auto fails = [name = std::string(eventId), opening](RouteKeeper& k, ::logos::sdk::ErrorCode code) {
+        k.failed(opening, ::logos::sdk::Failure(code, "the subscription to " + name + " ended"));
+    };
     auto cbBox = std::make_shared<EventCallback>(std::move(onEvent));
-    auto subRes = routeCopy.subscribe_raw(eventId, [cbBox](std::vector<std::uint8_t> bytes) {
-        if (cbBox && *cbBox) (*cbBox)(bytes);
-    });
-    if (!subRes) return 0u;
+    auto subRes = route->subscribe_raw(
+        eventId,
+        [cbBox](std::vector<std::uint8_t> bytes) {
+            if (cbBox && *cbBox) (*cbBox)(bytes);
+        },
+        [fails, weak = std::weak_ptr<RouteKeeper>(keeper)](::logos::sdk::ErrorCode code) {
+            if (const auto k = weak.lock()) fails(*k, code);
+        });
+    if (!subRes) {
+        const auto code = subRes.error().code;
+        if (refused) *refused = errorCodeName(code);
+        if (Pauses::open_refused(code) == Pauses::After::Later) fails(*keeper, code);
+        return 0u;
+    }
 
     const std::uint64_t id = sh->nextId.fetch_add(1u, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(sh->mu);
@@ -332,19 +317,11 @@ void RuntimeRouteSession::unsubscribe(std::uint64_t subId)
     if (removed) (void)removed->unsubscribe();
 }
 
-void RuntimeRouteSession::setSessionEndedCallback(SessionEndedCallback cb)
-{
-    auto sh = shared_;
-    if (!sh) return;
-    std::lock_guard<std::mutex> lock(sh->mu);
-    sh->endedCb = std::move(cb);
-}
-
 void RuntimeRouteSession::close()
 {
     auto sh = shared_;
     if (!sh) return;
-    std::shared_ptr<::logos::sdk::PreparedCall> pendingOpen;
+    std::shared_ptr<RouteKeeper> keeper;
     std::unordered_map<std::uint64_t, std::shared_ptr<::logos::sdk::PreparedCall>> pendingCalls;
     std::unordered_map<std::uint64_t, ::logos::sdk::Subscription> pendingSubs;
     std::optional<::logos::sdk::Route> activeRoute;
@@ -352,27 +329,31 @@ void RuntimeRouteSession::close()
         std::lock_guard<std::mutex> lock(sh->mu);
         if (sh->closed) return;
         sh->closed = true;
-        sh->open = false;
-        sh->endedCb = {};
-        pendingOpen = std::move(sh->openCall);
-        sh->openCall.reset();
+        keeper = sh->keeper;
+        sh->opening = {};
         pendingCalls.swap(sh->inflight);
         pendingSubs.swap(sh->subs);
         activeRoute = std::move(sh->route);
         sh->route.reset();
     }
+    // The answers to `close_route`, and to what a renewal or an open asked for, may never come: nothing here waits for
+    // them.
+    const ::logos::sdk::NonBlockingThreadGuard neverWaits;
     // Cancel pending calls first so providers & Runtime unwind promptly before RouteSet cuts the route.
-    if (pendingOpen) (void)pendingOpen->cancel();
     for (auto& [_, call] : pendingCalls) {
         if (call) (void)call->cancel();
     }
 
-    // Strict phase order: release calls -> subscriptions -> route via `RouteSet::close()` [G1109].
-    pendingOpen.reset();
+    // Strict phase order: release calls -> the keeper -> subscriptions -> route via `RouteSet::close()` [G1109].
     pendingCalls.clear();
+    if (keeper) keeper->close();
     pendingSubs.clear();
     activeRoute.reset();
     sh->routeSet.close();
+    // An open that was asked for goes on after that close, and the lease closes its route by name when the answer
+    // comes. It belongs to the release set, which a module's destroy sweeps; this route set has no module instance
+    // behind it.
+    sh->releaseSet->sweep_all();
     if (sh->handoffExec) sh->handoffExec->close();
 }
 
@@ -381,7 +362,7 @@ bool RuntimeRouteSession::isOpen() const
     auto sh = shared_;
     if (!sh) return false;
     std::lock_guard<std::mutex> lock(sh->mu);
-    return sh->open && !sh->closed;
+    return sh->openRoute().has_value();
 }
 
 }  // namespace lcn::qt_host::view

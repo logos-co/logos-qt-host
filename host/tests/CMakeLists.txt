@@ -142,6 +142,34 @@ target_compile_options(tst_logos_view PRIVATE ${LCN_CXX_WARNINGS})
 target_compile_definitions(tst_logos_view PRIVATE QT_NO_QML_DEBUGGER)
 add_test(NAME logos_view COMMAND tst_logos_view)
 
+# 6b. The same view over hours and restarts of its backend: the session's route keeper, with the keeper's own played
+#     Runtime (../../route-keeper/tests) and a clock that the test moves.
+add_executable(tst_view_route
+  tst_view_route.cpp
+  ../src/QmlAdapter.cpp)
+target_include_directories(tst_view_route PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../route-keeper/tests"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../adapter_shim"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+  "${LCN_SDK_CPP_DIR}"
+  "${LCN_TYPES_DIR}"
+  "${LCN_STUBCHECK_DIR}/include")
+target_link_libraries(tst_view_route PRIVATE
+  lcn_qt_host_cbor
+  lcn_logos_view
+  LcnQt::guard
+  Logos::DesignSystem
+  Qt6::QuickControls2
+  "${LCN_VIEWSTUB_LIB}"
+  "${LCN_BLAKE3_LIB}")
+if(NOT WIN32)
+  target_link_libraries(tst_view_route PRIVATE ${CMAKE_DL_LIBS})
+endif()
+target_compile_options(tst_view_route PRIVATE ${LCN_CXX_WARNINGS})
+target_compile_definitions(tst_view_route PRIVATE QT_NO_QML_DEBUGGER)
+add_test(NAME view_route COMMAND tst_view_route)
+
 # 7. Protected Form B embedder-role selection policy unit tests (zero Qt) [G1222, Q4-C4, NC-Q4-2].
 add_library(lcn_stubcheck_host_test STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/../../check/src/list.c"

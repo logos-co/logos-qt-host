@@ -60,7 +60,7 @@ ViewContext::ViewContext(QJSEngine* engine, std::shared_ptr<const Surface> surfa
     host_ = new ViewHost(this);
     host_->setParent(this);
     if (services_) {
-        host_->setActive(services_->initialActive());
+        setActive(services_->initialActive());
         host_->setDensity(services_->initialDensity());
         services_->attachViewContext(this);
     }
@@ -86,14 +86,10 @@ ViewContext* ViewContext::forEngine(QJSEngine* engine)
     return it == contexts().end() ? nullptr : it->second.data();
 }
 
-void ViewContext::start()
-{
-    if (backend_) backend_->start();
-}
-
 void ViewContext::setActive(bool active)
 {
     if (host_) host_->setActive(active);
+    if (session_) session_->setInFront(active);
 }
 
 void ViewContext::setDensity(const QString& density)
@@ -101,9 +97,19 @@ void ViewContext::setDensity(const QString& density)
     if (host_) host_->setDensity(density);
 }
 
+void ViewContext::backendOpened(std::uint64_t opening)
+{
+    if (backend_) backend_->start(opening);
+}
+
+void ViewContext::backendLost(const QString& code, const QString& message)
+{
+    if (backend_) backend_->lost(code, message);
+}
+
 void ViewContext::backendStopped(const QString& code, const QString& message)
 {
-    if (backend_) backend_->stop(code, message);
+    if (backend_) backend_->stopped(code, message);
 }
 
 void ViewContext::beginShutdown()

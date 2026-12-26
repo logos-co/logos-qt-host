@@ -276,14 +276,23 @@ void ViewBackend::setReady(bool ready)
     }
 }
 
-void ViewBackend::start()
+void ViewBackend::start(std::uint64_t opening)
 {
-    if (started_ || !session_ || !session_->isOpen() || !context_) return;
+    if (started_ || !session_ || !context_ || !session_->use(opening)) return;
     started_ = true;
-    for (std::size_t idx : wantedSignals_) subscribeSignal(idx);
+    opening_ = opening;
+    const std::uint64_t seq = ++startSeq_;
+    std::string refusedAll;
+    for (std::size_t idx : wantedSignals_) refusedAll = subscribeSignal(idx);
+    if (!signalSubs_.empty()) refusedAll.clear();
     const ViewStateConvention& vs = surface_->state;
     if (!vs.present) {
-        setReady(true);
+        // No state whose changes would be refused as well: a view that hears nothing it asked for is not open.
+        if (!refusedAll.empty()) {
+            session_->failed(opening, refusedAll, "none of the backend's events can be heard");
+            return;
+        }
+        started();
         return;
     }
     starting_ = true;
@@ -293,51 +302,84 @@ void ViewBackend::start()
     const std::uint64_t at = gen->load(std::memory_order_acquire);
     if (vs.changed) {
         const schema::At payload = vs.changed->payloadSchema;
-        stateSub_
-            = session_->subscribe(vs.changed->id, [self, exec, gen, at, payload](std::span<const std::uint8_t> b) {
-                  std::vector<std::uint8_t> copy(b.begin(), b.end());
-                  exec->post(::logos::sdk::Closure([self, gen, at, payload, data = std::move(copy)]() {
-                      if (!self || gen->load(std::memory_order_acquire) != at) return;
-                      auto v = cbor::decode(data);
-                      std::vector<cbor::Value> path;
-                      if (!v || !schema::validate(payload, *v, path, false)) {
-                          qWarning() << "Logos.View: a view-state change does not match its contract";
-                          return;
-                      }
-                      if (self->starting_)
-                          self->earlyState_.push_back(std::move(*v));
-                      else
-                          self->applyState(*v);
-                  }));
-              });
+        std::string refused;
+        stateSub_ = session_->subscribe(
+            vs.changed->id,
+            [self, exec, gen, at, seq, payload](std::span<const std::uint8_t> b) {
+                std::vector<std::uint8_t> copy(b.begin(), b.end());
+                exec->post(::logos::sdk::Closure([self, gen, at, seq, payload, data = std::move(copy)]() {
+                    if (!self || gen->load(std::memory_order_acquire) != at || self->startSeq_ != seq) return;
+                    auto v = cbor::decode(data);
+                    std::vector<cbor::Value> path;
+                    if (!v || !schema::validate(payload, *v, path, false)) {
+                        qWarning() << "Logos.View: a view-state change does not match its contract";
+                        return;
+                    }
+                    if (self->starting_)
+                        self->earlyState_.push_back(std::move(*v));
+                    else
+                        self->applyState(*v);
+                }));
+            },
+            &refused);
+        if (stateSub_ == 0u) {  // a state that never changes is no state
+            session_->failed(opening, refused, "the view state's changes cannot be heard");
+            return;
+        }
     }
     callRaw(*vs.getter, vs.getterFailure, cbor::Value::map({}),
-        vs.getter->sensitiveRequest || vs.getter->sensitiveResponse, [self](Outcome& o) {
-            if (!self) return;
-            self->starting_ = false;
+        vs.getter->sensitiveRequest || vs.getter->sensitiveResponse, [self, seq](Outcome& o) {
+            if (!self || self->startSeq_ != seq) return;
             if (!o.ok) {
                 qWarning().noquote() << QStringLiteral("Logos.View: get_view_state failed with %1").arg(o.code);
-                self->earlyState_.clear();
-                self->activate(self->stoppedSignal_, &o.error);
+                const QJSValue message = o.error.property(QStringLiteral("message"));
+                self->session_->failed(self->opening_, o.code.toStdString(),
+                    message.isString() ? message.toString().toStdString() : std::string());
                 return;
             }
-            self->applyState(o.answer);
+            self->starting_ = false;
+            self->applyState(o.answer, /*whole=*/true);
             auto early = std::move(self->earlyState_);
             self->earlyState_.clear();
             for (const auto& v : early) self->applyState(v);
-            self->setReady(true);
+            self->started();
         });
 }
 
-void ViewBackend::stop(const QString& code, const QString& message)
+void ViewBackend::started()
+{
+    session_->serves(opening_);
+    setReady(true);
+}
+
+void ViewBackend::lost(const QString& code, const QString& message)
 {
     setReady(false);
+    // Before the session has a new opening: no chunk, and no `cancel`, may reach a backend that did not begin the
+    // transfer. Between two of its calls nothing else would end it. One that is finalized needs the backend no more.
+    auto runs = std::move(runs_);
+    runs_.clear();
+    if (context_ && context_->engine()) {
+        for (const auto& weak : runs) {
+            const auto run = weak.lock();
+            if (!run || run->finished || run->finalized) continue;
+            transferFail(run, errors::make(*context_->engine(), runtimeKind(), code, message), code);
+        }
+    }
+    unsubscribeAll();
+    ++startSeq_;
+    started_ = false;
+    starting_ = false;
+}
+
+void ViewBackend::stopped(const QString& code, const QString& message)
+{
     if (!context_ || !context_->engine()) return;
     QJSValue error = errors::make(*context_->engine(), runtimeKind(), code, message);
     activate(stoppedSignal_, &error);
 }
 
-void ViewBackend::shutdown()
+void ViewBackend::unsubscribeAll()
 {
     if (session_) {
         if (stateSub_ != 0u) session_->unsubscribe(stateSub_);
@@ -348,18 +390,24 @@ void ViewBackend::shutdown()
     stateSub_ = 0u;
     signalSubs_.clear();
     earlyState_.clear();
+}
+
+void ViewBackend::shutdown()
+{
+    unsubscribeAll();
     for (ViewListModel* m : models_) m->stop();
 }
 
-void ViewBackend::applyState(const cbor::Value& map)
+// `whole`: the state that a start reads, so a field that it does not have is gone.
+void ViewBackend::applyState(const cbor::Value& map, bool whole)
 {
     if (!context_ || !context_->engine() || !map.is(cbor::Kind::Map)) return;
     QJSEngine& e = *context_->engine();
     const auto& fields = surface_->state.fields;
     for (std::size_t i = 0; i < fields.size(); ++i) {
         const cbor::Value* v = map.find(fields[i].wire);
-        if (!v) continue;
-        QJSValue next = Codec::decode(e, fields[i].type, *v);
+        if (!v && !whole) continue;
+        QJSValue next = v ? Codec::decode(e, fields[i].type, *v) : QJSValue();
         QJSValue& cur = state_[static_cast<qsizetype>(i)];
         const bool scalar = !next.isObject() && !cur.isObject();
         if (scalar && cur.strictlyEquals(next)) continue;
@@ -368,9 +416,9 @@ void ViewBackend::applyState(const cbor::Value& map)
     }
 }
 
-void ViewBackend::subscribeSignal(std::size_t index)
+std::string ViewBackend::subscribeSignal(std::size_t index)
 {
-    if (!session_ || !session_->isOpen() || !context_ || signalSubs_.count(index) != 0u) return;
+    if (!session_ || !session_->isOpen() || !context_ || signalSubs_.count(index) != 0u) return {};
     const SignalMember& s = surface_->signalMembers[index];
     int local = -1;
     for (const auto& [sig, member] : signalToMember_) {
@@ -380,28 +428,40 @@ void ViewBackend::subscribeSignal(std::size_t index)
     QtMainExecutor* exec = context_->executor();
     auto gen = context_->generationToken();
     const std::uint64_t at = gen->load(std::memory_order_acquire);
+    const std::uint64_t seq = startSeq_;
     const schema::At payload = s.desc->payloadSchema;
     const QString name = QString::fromStdString(s.qml);
+    std::string refused;
     const std::uint64_t subId
-        = session_->subscribe(s.desc->id, [self, exec, gen, at, payload, local, name](std::span<const std::uint8_t> b) {
-              std::vector<std::uint8_t> copy(b.begin(), b.end());
-              exec->post(::logos::sdk::Closure([self, gen, at, payload, local, name, data = std::move(copy)]() {
-                  if (!self || gen->load(std::memory_order_acquire) != at || !self->context_
-                      || !self->context_->engine()) {
-                      return;
-                  }
-                  auto v = cbor::decode(data);
-                  std::vector<cbor::Value> path;
-                  if (!v || !schema::validate(payload, *v, path, false)) {
-                      qWarning().noquote()
-                          << QStringLiteral("Logos.View: an event for %1 does not match its contract").arg(name);
-                      return;
-                  }
-                  QJSValue event = Codec::decode(*self->context_->engine(), payload, *v);
-                  self->activate(local, &event);
-              }));
-          });
-    if (subId != 0u) signalSubs_[index] = subId;
+        = session_->subscribe(
+            s.desc->id,
+            [self, exec, gen, at, seq, payload, local, name](std::span<const std::uint8_t> b) {
+                std::vector<std::uint8_t> copy(b.begin(), b.end());
+                exec->post(::logos::sdk::Closure([self, gen, at, seq, payload, local, name, data = std::move(copy)]() {
+                    if (!self || gen->load(std::memory_order_acquire) != at || self->startSeq_ != seq || !self->context_
+                        || !self->context_->engine()) {
+                        return;
+                    }
+                    auto v = cbor::decode(data);
+                    std::vector<cbor::Value> path;
+                    if (!v || !schema::validate(payload, *v, path, false)) {
+                        qWarning().noquote()
+                            << QStringLiteral("Logos.View: an event for %1 does not match its contract").arg(name);
+                        return;
+                    }
+                    QJSValue event = Codec::decode(*self->context_->engine(), payload, *v);
+                    self->activate(local, &event);
+                }));
+            },
+            &refused);
+    if (subId != 0u) {
+        signalSubs_[index] = subId;
+        return {};
+    }
+    // Refused for good, the view goes on without this signal; else the session opens the route again.
+    qWarning().noquote()
+        << QStringLiteral("Logos.View: %1 cannot be heard, %2").arg(name, QString::fromStdString(refused));
+    return refused;
 }
 
 // ── Calls ────────────────────────────────────────────────────────────────────
@@ -596,6 +656,8 @@ ViewCall* ViewBackend::callTransfer(const TransferMember& t, const QJSValue& fil
     run->call = call;
     QPointer<ViewBackend> self(this);
     std::weak_ptr<TransferRun> weak = run;
+    std::erase_if(runs_, [](const std::weak_ptr<TransferRun>& r) { return r.expired(); });
+    runs_.push_back(run);
     call->setOnCancel([self, weak] {
         auto r = weak.lock();
         if (!self || !r || r->finished) return;

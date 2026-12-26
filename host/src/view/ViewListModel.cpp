@@ -85,20 +85,29 @@ void ViewListModel::start()
     const auto& session = context_->backend()->session();
     if (!session || !session->isOpen()) return;
     started_ = true;
+    const std::uint64_t start = ++startSeq_;
     QPointer<ViewListModel> self(this);
     QtMainExecutor* exec = context_->executor();
     auto gen = context_->generationToken();
     const std::uint64_t at = gen->load(std::memory_order_acquire);
     if (member_.delta) {
-        subId_ = session->subscribe(member_.delta->id, [self, exec, gen, at](std::span<const std::uint8_t> bytes) {
-            std::vector<std::uint8_t> copy(bytes.begin(), bytes.end());
-            exec->post(::logos::sdk::Closure([self, gen, at, data = std::move(copy)]() {
-                if (!self || gen->load(std::memory_order_acquire) != at) return;
-                auto v = cbor::decode(data);
-                if (!v) return;
-                self->onDelta(*v);
-            }));
-        });
+        std::string refused;
+        subId_ = session->subscribe(
+            member_.delta->id,
+            [self, exec, gen, at, start](std::span<const std::uint8_t> bytes) {
+                std::vector<std::uint8_t> copy(bytes.begin(), bytes.end());
+                exec->post(::logos::sdk::Closure([self, gen, at, start, data = std::move(copy)]() {
+                    if (!self || gen->load(std::memory_order_acquire) != at || start != self->startSeq_) return;
+                    auto v = cbor::decode(data);
+                    if (!v) return;
+                    self->onDelta(*v);
+                }));
+            },
+            &refused);
+        if (subId_ == 0u) {
+            qWarning().noquote() << QStringLiteral("Logos.View: the changes of %1 cannot be heard, %2")
+                                        .arg(QString::fromStdString(member_.qml), QString::fromStdString(refused));
+        }
     }
     requestSnapshot();
 }
@@ -113,6 +122,7 @@ void ViewListModel::stop()
     }
     subId_ = 0u;
     started_ = false;
+    ++startSeq_;
     snapshotPending_ = false;
     ++snapshotSeq_;
     if (ready_) {

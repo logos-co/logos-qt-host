@@ -113,6 +113,9 @@ target_include_directories(lcn_qt_host_cbor PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/
 target_compile_options(lcn_qt_host_cbor PRIVATE ${LCN_CXX_WARNINGS})
 set_target_properties(lcn_qt_host_cbor PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# 2a. The route keeper (header-only, no Qt), which Basecamp's shell uses too. Its package installs it, not this one.
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../route-keeper" "${CMAKE_CURRENT_BINARY_DIR}/route-keeper" EXCLUDE_FROM_ALL)
+
 # 2b. `Logos.View 1.0` runtime (Backend + Host over S1 RouteSet; zero Qt Widgets!) [B2-C1].
 add_library(lcn_logos_view STATIC
   src/view/Codec.cpp
@@ -129,6 +132,7 @@ target_include_directories(lcn_logos_view PUBLIC
   "${LCN_TYPES_DIR}")
 target_link_libraries(lcn_logos_view PUBLIC
   lcn_qt_host_cbor
+  Lcn::route_keeper
   LcnQt::guard_headers
   Qt6::Core
   Qt6::CorePrivate
