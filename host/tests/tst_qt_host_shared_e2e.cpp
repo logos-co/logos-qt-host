@@ -86,7 +86,7 @@ RunResult runHostProcess(const std::string& exe, const std::vector<std::string>&
     }
 
     if (pid == 0) {
-        ::setenv("QT_FORCE_STDERR_LOGGING", "1", 1);
+        ::unsetenv("QT_FORCE_STDERR_LOGGING");  // the host sends Qt's messages here by itself
         ::close(errPipe[0]);
         ::dup2(errPipe[1], STDERR_FILENO);
         ::close(errPipe[1]);

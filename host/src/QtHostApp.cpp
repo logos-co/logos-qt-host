@@ -786,8 +786,13 @@ int runHostMain(int argc, char** argv)
         baseHooks.host_data = nullptr;  // Set per-member in `onMemberAddHook`
     }
 
-  // 6. Initialize LcnQt::guard process settings in the exact order mandated by guard/README.md
-  //    and PRESENTATION-PROFILE.md §3 & §7.6.
+    // Qt's messages, a view's refused window and its console among them, go to stderr, which the daemon keeps with the
+    // module's own lines. Without a console Qt gives them to the journal on Linux and to a debugger on Windows. It
+    // reads this once, at its first message. (On macOS they go to stderr as well as to the system's log in any case.)
+    if (!qEnvironmentVariableIsSet("QT_FORCE_STDERR_LOGGING")) qputenv("QT_FORCE_STDERR_LOGGING", "1");
+
+    // 6. Initialize LcnQt::guard process settings in the exact order mandated by guard/README.md
+    //    and PRESENTATION-PROFILE.md §3 & §7.6.
     {
         lcn::qt::EmbedderNames names;
         names.displayName = QString::fromStdString(embedderName);
@@ -845,8 +850,8 @@ int runHostMain(int argc, char** argv)
     setQmlAdapterShortcutMatcherReady(true);
     lcn::qt::sandbox::refuseViewWindows();
 
-  // Worker lifecycle atomics declared before `FormBSurfaceRegistry` so `on_quit_requested`
-  // gates `QEvent::Quit` interception on `!workerDone` [Q4-C3].
+    // Worker lifecycle atomics declared before `FormBSurfaceRegistry` so `on_quit_requested`
+    // gates `QEvent::Quit` interception on `!workerDone` [Q4-C3].
     std::atomic<int> workerRc{0};
     std::atomic<bool> workerDone{false};
     std::atomic<bool> workerStarted{false};
@@ -859,7 +864,7 @@ int runHostMain(int argc, char** argv)
     surfaceRegistry.publishGlobalTable();
 #endif
 
-  // Populate single-image trusted host table [Q2-C1, §4 Q3, Q4-C1].
+    // Populate single-image trusted host table [Q2-C1, §4 Q3, Q4-C1].
     g_trustedTable.size = sizeof(lcn_trusted_qt_host_v1_t);
     g_trustedTable.version = LCN_TRUSTED_QT_HOST_VERSION;
     g_trustedTable.host_ctx = &hostState;
@@ -901,8 +906,8 @@ int runHostMain(int argc, char** argv)
     (void)tableRegisterChannelHandler(&hostState, formAChannel, &formAHost);
 #endif
 
-  // 7. Start the `lcn_member_run` / `lcn_group_run` worker thread from `QTimer::singleShot(0, &app, ...)`
-  //    so an immediate exit cannot race ahead of `app.exec()` [Q2-C3, Q4-C3].
+    // 7. Start the `lcn_member_run` / `lcn_group_run` worker thread from `QTimer::singleShot(0, &app, ...)`
+    //    so an immediate exit cannot race ahead of `app.exec()` [Q2-C3, Q4-C3].
     auto startWorker = [&]() {
         if (workerStarted.exchange(true, std::memory_order_acq_rel)) return;
         worker = std::thread([&]() {
