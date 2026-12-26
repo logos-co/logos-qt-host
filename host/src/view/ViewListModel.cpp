@@ -9,6 +9,7 @@
 #include <QDebug>
 
 #include <algorithm>
+#include <utility>
 
 namespace lcn::qt_host::view {
 
@@ -203,15 +204,13 @@ void ViewListModel::onSnapshot(const cbor::Value& answer)
     if (revision_ != oldRev) emit revisionChanged();
     if (total_ != oldTotal) emit totalCountChanged();
 
+    const bool first = !std::exchange(ready_, true);
     auto early = std::move(early_);
     early_.clear();
     for (auto& d : early) {
         if (d.next > revision_) enqueue(std::move(d));
     }
-    if (!ready_) {
-        ready_ = true;
-        emit readyChanged();
-    }
+    if (first) emit readyChanged();
 }
 
 bool ViewListModel::decodeDelta(const cbor::Value& event, Delta& out) const
@@ -276,6 +275,12 @@ void ViewListModel::onDelta(const cbor::Value& event)
 
 void ViewListModel::enqueue(Delta d)
 {
+    // The rows and the revision are those of the start before, or none: no change of this one fits them. The snapshot
+    // did not come, so it is asked for again.
+    if (!ready_) {
+        requestSnapshot();
+        return;
+    }
     const std::uint64_t expected = queued_.empty() ? revision_ : queued_.back().next;
     if (d.next <= expected) return;
     if (d.prev != expected) {

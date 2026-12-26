@@ -98,6 +98,7 @@ struct Backend {
     std::map<std::string, int> calls;  // "<handle's number>:<method>"
     std::atomic<bool> without_note{false};
     std::atomic<int> state_code{LOGOS_OK};
+    std::atomic<int> list_code{LOGOS_OK};
 
     mock::Runtime::Answer operator()(mock::Runtime::Handle& on, const std::string& method, const mock::Bytes& params)
     {
@@ -119,6 +120,7 @@ struct Backend {
         }
         if (method == "slow_call") return {LOGOS_OK, {}, nullptr, true};
         if (method == "items_snapshot") {
+            if (list_code != LOGOS_OK) return {static_cast<logos_error_code_t>(list_code.load()), {}, "not now"};
             return yes(cborMap({{"revision", cbor::Value::uint(1u)},
                 {"rows", cborArr({cborMap({{"id", cbor::Value::text("a")}, {"label", cbor::Value::text("run " + n)}})})}}));
         }
@@ -333,6 +335,38 @@ void the_backend_restarts()
     CHECK_TEXT(v.text("replies"), "TRANSPORT_ERROR 2:again ");
 }
 
+// The backend starts again and cannot give its list yet. It counts its changes from the beginning, so the first one would
+// fit rows without a revision, and a later one may have a number that the old rows had passed.
+void a_list_that_does_not_come()
+{
+    for (const std::uint64_t changes : {0u, 1u, 7u}) {
+        View v;
+        if (!v.open()) return;
+        v.settle();
+        auto* items = qobject_cast<QAbstractItemModel*>(v.mounted.root->property("itemsModel").value<QObject*>());
+        if (items == nullptr) return;
+        (void)items->rowCount();
+        v.settle();
+        v.backend.list_code = LOGOS_ERR_MODULE;
+        v.runtime.end(1);
+        v.settle();
+        CHECK_TEXT(v.text("log"), "ready gone ready ");
+        CHECK(!items->property("ready").toBool());
+        v.backend.list_code = LOGOS_OK;
+        v.runtime.send(2, "items_delta_event",
+            cbor::encode(cborMap({{"prev_revision", cbor::Value::uint(changes)},
+                {"new_revision", cbor::Value::uint(changes + 1u)},
+                {"ops",
+                    cborArr({cborMap({{"op", cbor::Value::text("remove")}, {"index", cbor::Value::uint(0u)},
+                        {"count", cbor::Value::uint(1u)}})})}})));
+        v.settle();
+        CHECK(items->property("ready").toBool());
+        CHECK(items->rowCount() == 1);
+        CHECK_TEXT(items->index(0, 0).data(items->roleNames().key("label")).toString().toStdString(), "run 2");
+        CHECK(v.backend.count("2:items_snapshot") == 2);
+    }
+}
+
 // The handle lives, so the old subscriptions still hear when the new start is already on its way.
 void one_subscription_ends()
 {
@@ -500,6 +534,7 @@ int main(int argc, char** argv)
     } tests[] = {
         {"the validity ends", the_validity_ends},
         {"the backend restarts", the_backend_restarts},
+        {"a list that does not come", a_list_that_does_not_come},
         {"one subscription ends", one_subscription_ends},
         {"an event that is not granted", an_event_that_is_not_granted},
         {"no event and no state", no_event_and_no_state},
