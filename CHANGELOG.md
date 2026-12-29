@@ -20,3 +20,6 @@
   revised `G1109` synchronous withdraw with `hasActiveJsFrame(const QQmlEngine*)` and bounded shutdown drain,
   cross-platform `LcnQt::embed` (`FormBEmbedder` + macOS/Linux POSIX `FormAFileService`), and live `logos-core-nim`
   multi-member host-group E2E verification (`qt-host-shared-core-e2e`).
+- Linux Form A: menus, dialogs, combo boxes and tooltips of a view open where they belong and at their full size. The
+  view's window had an overlay of 0x0, so a popup that takes its width from it was drawn 0 pixels wide, others opened
+  in the wrong place, and a modal dialog dimmed and blocked nothing.

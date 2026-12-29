@@ -343,7 +343,7 @@ bool WaylandViewSurface::attach(ScopedFd waylandFd, QQuickItem* rootItem, Discon
     renderControl_ = std::make_unique<QQuickRenderControl>();
     quickWindow_ = std::make_unique<QQuickWindow>(renderControl_.get());
     lcn::qt::sandbox::allowWindow(quickWindow_.get());
-    quickWindow_->setGeometry(0, 0, configuredSize_.width(), configuredSize_.height());
+    resizeWindow();
     rootItem->setParentItem(quickWindow_->contentItem());
     rootItem->setSize(QSizeF(configuredSize_));
 
@@ -530,13 +530,20 @@ void WaylandViewSurface::handleXdgSurfaceConfigure(std::uint32_t serial)
         pendingSize_ = QSize(0, 0);
     }
     configured_ = true;
-    if (quickWindow_) {
-        quickWindow_->setGeometry(0, 0, configuredSize_.width(), configuredSize_.height());
-    }
+    if (quickWindow_) resizeWindow();
     if (rootItem_) {
         rootItem_->setSize(QSizeF(configuredSize_));
     }
     scheduleRender();
+}
+
+void WaylandViewSurface::resizeWindow()
+{
+    // The window never gets a native window, so no resize event sizes its content item: it would stay 0x0, and with it
+    // the overlay that Qt Quick Controls places menus, dialogs and other popups in. QQuickWidget does the same for its
+    // window. The window comes first: the overlay takes its position from both sizes when the content item changes.
+    quickWindow_->setGeometry(0, 0, configuredSize_.width(), configuredSize_.height());
+    quickWindow_->contentItem()->setSize(QSizeF(configuredSize_));
 }
 
 void WaylandViewSurface::handleXdgToplevelClose() { notifyDisconnected(); }

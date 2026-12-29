@@ -442,9 +442,11 @@ int main(int argc, char** argv)
     writeBytes(viewADir / "view.cbor", encodeViewCbor("Main.qml", "View A"));
     writeText(viewADir / "Main.qml",
         "import QtQuick\n"
+        "import QtQuick.Controls\n"
         "import Logos.View 1.0 as LogosView\n"
         "Item {\n"
         "  width: 200; height: 200\n"
+        "  readonly property Item overlay: Overlay.overlay\n"
         "  property bool bridgeActive: _lcnViewHost.active\n"
         "  property string bridgeDensity: _lcnViewHost.density\n"
         "  property bool hostActive: LogosView.Host.active\n"
@@ -591,6 +593,18 @@ int main(int argc, char** argv)
     CHECK(wA->rootObject()->property("bridgeDensity").toString() == QStringLiteral("compact"));
     CHECK(wA->rootObject()->property("hostActive").toBool());
     CHECK(wA->rootObject()->property("hostDensity").toString() == QStringLiteral("compact"));
+
+    // Popups are placed in the window's overlay. Here QQuickWidget gives it the view's size, at the start and after a
+    // resize; in form A WaylandViewSurface has to (tst_form_a_e2e, formAPopupsFillAndStayInTheSurface).
+    for (const QSize size : {QSize(500, 700), QSize(800, 900), QSize(400, 600)}) {
+        embWin.resize(size);
+        embWin.show();
+        QCoreApplication::processEvents();
+        const auto* overlay = wA->rootObject()->property("overlay").value<QQuickItem*>();
+        CHECK(overlay != nullptr && wA->width() > 300);
+        CHECK(overlay != nullptr && overlay->size() == QSizeF(wA->size()) && overlay->position() == QPointF());
+    }
+    embWin.hide();
 
     // [Q4-C5] Verify queued completion signal parity on FormBViewBridge: `requestPickFile` MUST
     // return `seq` BEFORE `pickFailed` fires (never synchronously inside `requestPickFile`)!

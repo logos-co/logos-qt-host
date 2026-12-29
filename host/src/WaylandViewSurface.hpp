@@ -101,6 +101,8 @@ private:
     };
 
     void onWaylandReadable();
+    // Gives the window and its content item `configuredSize_`.
+    void resizeWindow();
     void scheduleRender();
     void renderFrame();
     ShmSlot* acquireShmSlot(int width, int height);

@@ -6,6 +6,7 @@
 //   - §8 pick (SCM_RIGHTS O_RDONLY fd) & pipe save (SCM_RIGHTS pipe fd -> atomic 0600 commit)
 //   - Heartbeat hang detection (viewUnresponsive emitted ONCE while embedder stays responsive,
 //     then viewResponsive on recovery)
+//   - Popups (menu, dialog, combo box, tooltip) get the surface's size, at the start and after a resize
 //   - Embedder disconnect survival (view child process stays alive without surface)
 //   - View-initiated withdraw -> withdraw_ack cleanup
 
@@ -186,6 +187,8 @@ private slots:
     void handshakeAndPreHelloRefusal();
     void twoProcessRenderInputFilesHeartbeatAndWithdraw();
     void formARightClickOpensInViewContextMenu();
+    void formAPopupsFillAndStayInTheSurface_data();
+    void formAPopupsFillAndStayInTheSurface();
     void embedderDisconnectKeepsViewAlive();
 };
 
@@ -474,6 +477,238 @@ void TestFormAE2E::formARightClickOpensInViewContextMenu()
     QApplication::sendEvent(w, &release);
 
     QVERIFY2(proc.waitForStatusContains("qml=menu_opened:0", 5000), proc.statusAccum.c_str());
+    QVERIFY2(proc.statusAccum.find("refused_window=1") == std::string::npos, proc.statusAccum.c_str());
+}
+
+// A page with a menu on the right button, a modal dialog on the middle one, a combo box in its last corner and an item
+// with a tooltip in its first. The helper passes each new objectName on; the counter keeps two equal lines apart.
+constexpr char kPopupView[] = R"(import QtQuick
+import QtQuick.Controls
+Rectangle {
+    id: root
+    color: "#223344"
+    signal eventFired(string msg)
+    readonly property Item overlay: Overlay.overlay
+    property int said: 0
+    function say(what) { objectName = ++said + " " + what + ";" }
+    function sizes() {
+        return "overlay " + [overlay.x, overlay.y, overlay.width, overlay.height] + " window " + [Window.width, Window.height]
+    }
+    onOverlayChanged: if (overlay) say("joined " + sizes())
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+        onClicked: mouse => {
+            if (mouse.button === Qt.RightButton) menu.popup(mouse.x, mouse.y)
+            else if (mouse.button === Qt.MiddleButton) dialog.open()
+            else root.say("page " + root.sizes())
+        }
+    }
+    Menu {
+        id: menu
+        popupType: Popup.Item
+        // As a themed menu that becomes a sheet in a narrow window does, it asks the overlay for its width.
+        width: root.overlay ? Math.min(160, root.overlay.width) : 160
+        height: 60
+        margins: 0
+        enter: null
+        exit: null
+        background: Rectangle { color: "#cc2211" }
+        MenuItem { background: null }
+        onOpened: root.say("menu " + [x, y, width, height])
+        onClosed: root.say("menu closed")
+    }
+    Dialog {
+        id: dialog
+        popupType: Popup.Item
+        anchors.centerIn: Overlay.overlay
+        width: 200
+        height: 100
+        modal: true
+        enter: null
+        exit: null
+        background: Rectangle { color: "#11aa44" }
+        Overlay.modal: Rectangle { color: "#080808" }
+        onOpened: root.say("dialog")
+        onClosed: root.say("dialog closed")
+    }
+    ComboBox {
+        id: combo
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        width: 120
+        height: 30
+        model: 3
+        popup: Popup {
+            popupType: Popup.Item
+            y: combo.height
+            width: combo.width
+            height: 90
+            enter: null
+            exit: null
+            background: Rectangle { color: "#2244dd" }
+            onOpened: root.say("list")
+            onClosed: root.say("list closed")
+        }
+    }
+    Item {
+        id: tipped
+        width: 100
+        height: 30
+        HoverHandler { id: hover }
+        ToolTip {
+            popupType: Popup.Item
+            visible: hover.hovered
+            delay: 0
+            x: 0
+            y: tipped.height
+            width: 100
+            height: 20
+            margins: 0
+            enter: null
+            exit: null
+            background: Rectangle { color: "#eecc22" }
+        }
+    }
+}
+)";
+
+void TestFormAE2E::formAPopupsFillAndStayInTheSurface_data()
+{
+    QTest::addColumn<QString>("what");
+    for (const char* what : {"overlay", "menu", "menu in the corner", "combo box", "tooltip", "dialog", "open dialog"})
+        QTest::newRow(what) << QString::fromLatin1(what);
+}
+
+void TestFormAE2E::formAPopupsFillAndStayInTheSurface()
+{
+    // Qt Quick Controls places every popup in the window's overlay, which has the size of the window's content item.
+    // The view's window never gets a native window, so nothing but WaylandViewSurface gives that item its size.
+    QFETCH(const QString, what);
+    const QRgb page = qRgb(0x22, 0x33, 0x44);
+    const QRgb menuColor = qRgb(0xcc, 0x22, 0x11);
+    const QRgb dialogColor = qRgb(0x11, 0xaa, 0x44);
+    const QRgb dimColor = qRgb(0x08, 0x08, 0x08);
+    const QRgb listColor = qRgb(0x22, 0x44, 0xdd);
+    const QRgb tipColor = qRgb(0xee, 0xcc, 0x22);
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString qmlPath = tmp.filePath(QStringLiteral("PopupView.qml"));
+    {
+        QFile f(qmlPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(kPopupView);
+    }
+
+    FormACompositor comp;
+    QVERIFY(comp.start());
+    FormAFileService files;
+    FormAChannelHost host(&comp, &files);
+    QSignalSpy mountSpy(&comp, &FormACompositor::viewSurfaceMounted);
+
+    HelperProcess proc;
+    QVERIFY(proc.start(qmlPath));
+    const QString mod = QStringLiteral("popup_view");
+    const QString inst = QStringLiteral("inst_popup");
+    host.acceptChannelOnGui(mod, inst, std::move(proc.embChannelFd));
+    QTRY_COMPARE_WITH_TIMEOUT(mountSpy.count(), 1, 5000);
+    QWidget* w = comp.surfaceWidget(mod, inst);
+    QVERIFY(w != nullptr);
+    w->show();  // A hidden widget gets no resize event, so its view no new size.
+
+    const auto click = [&](QPoint at, Qt::MouseButton button) {
+        proc.drainStatus();
+        proc.statusAccum.clear();
+        QMouseEvent press(QEvent::MouseButtonPress, at, at, button, button, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, at, at, button, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(w, &press);
+        QApplication::sendEvent(w, &release);
+    };
+    const auto hoverAt = [&](QPoint at) {
+        QMouseEvent move(QEvent::MouseMove, at, at, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(w, &move);
+    };
+    const auto pixel = [&](QPoint at) {
+        const QImage frame = comp.lastFrame(mod, inst);
+        return frame.valid(at) ? frame.pixel(at) : qRgba(0, 0, 0, 0);
+    };
+    const auto numbers = [](std::initializer_list<int> values) {
+        std::string out;
+        for (const int v : values) out += (out.empty() ? "" : ",") + std::to_string(v);
+        return out;
+    };
+
+    if (what == QLatin1String("overlay")) {
+        // Before the first configure: a view that looks at the overlay as it joins the window finds it at full size.
+        QVERIFY2(proc.waitForStatusContains("joined overlay 0,0,800,600 window 800,600;"), proc.statusAccum.c_str());
+    }
+
+    // The size at the start, a larger and a smaller one: the overlay must follow both ways.
+    for (const QSize size : {QSize(800, 600), QSize(1180, 780), QSize(420, 320)}) {
+        const int wd = size.width();
+        const int ht = size.height();
+        w->resize(size);
+        QTRY_COMPARE_WITH_TIMEOUT(comp.lastFrame(mod, inst).size(), size, 5000);
+
+        if (what == QLatin1String("overlay")) {
+            click({wd / 2, ht / 2}, Qt::LeftButton);
+            const std::string sizes = "overlay " + numbers({0, 0, wd, ht}) + " window " + numbers({wd, ht}) + ";";
+            QVERIFY2(proc.waitForStatusContains("page " + sizes), proc.statusAccum.c_str());
+        } else if (what == QLatin1String("menu")) {
+            // It opens where the click was, as wide as it asks, and is painted there.
+            click({60, 60}, Qt::RightButton);
+            QVERIFY2(proc.waitForStatusContains("menu 60,60,160,60;"), proc.statusAccum.c_str());
+            QTRY_COMPARE_WITH_TIMEOUT(pixel({62, 62}), menuColor, 5000);
+            QCOMPARE(pixel({217, 117}), menuColor);
+            QCOMPARE(pixel({57, 57}), page);
+            QCOMPARE(pixel({223, 123}), page);
+            click({wd / 2, ht - 10}, Qt::LeftButton);
+            QVERIFY2(proc.waitForStatusContains("menu closed;"), proc.statusAccum.c_str());
+        } else if (what == QLatin1String("menu in the corner")) {
+            // It is pushed inside the surface.
+            click({wd - 10, ht - 40}, Qt::RightButton);
+            const std::string pushed = "menu " + numbers({wd - 160, ht - 60, 160, 60}) + ";";
+            QVERIFY2(proc.waitForStatusContains(pushed), proc.statusAccum.c_str());
+            QTRY_COMPARE_WITH_TIMEOUT(pixel({wd - 158, ht - 58}), menuColor, 5000);
+            QCOMPARE(pixel({wd - 2, ht - 2}), menuColor);
+            click({10, ht - 10}, Qt::LeftButton);
+            QVERIFY2(proc.waitForStatusContains("menu closed;"), proc.statusAccum.c_str());
+        } else if (what == QLatin1String("combo box")) {
+            // At the bottom edge it opens its list above itself.
+            click({wd - 60, ht - 15}, Qt::LeftButton);
+            QVERIFY2(proc.waitForStatusContains("list;"), proc.statusAccum.c_str());
+            QTRY_COMPARE_WITH_TIMEOUT(pixel({wd - 118, ht - 118}), listColor, 5000);
+            QCOMPARE(pixel({wd - 2, ht - 33}), listColor);
+            click({10, ht - 10}, Qt::LeftButton);
+            QVERIFY2(proc.waitForStatusContains("list closed;"), proc.statusAccum.c_str());
+        } else if (what == QLatin1String("tooltip")) {
+            hoverAt({20, 10});
+            QTRY_COMPARE_WITH_TIMEOUT(pixel({2, 32}), tipColor, 5000);
+            QCOMPARE(pixel({97, 47}), tipColor);
+            hoverAt({wd / 2, ht / 2});
+            QTRY_COMPARE_WITH_TIMEOUT(pixel({2, 32}), page, 5000);
+        } else {
+            // A modal dialog is centred, dims all of the surface, and takes a click beside it from the page.
+            click({wd / 2, ht / 2}, Qt::MiddleButton);
+            QVERIFY2(proc.waitForStatusContains("dialog;"), proc.statusAccum.c_str());
+            if (what == QLatin1String("open dialog")) {
+                // It follows a resize.
+                w->resize(900, 500);
+                QTRY_COMPARE_WITH_TIMEOUT(comp.lastFrame(mod, inst).size(), QSize(900, 500), 5000);
+            }
+            const int right = w->width();
+            const int bottom = w->height();
+            QTRY_COMPARE_WITH_TIMEOUT(pixel({right / 2 - 98, bottom / 2 - 48}), dialogColor, 5000);
+            QCOMPARE(pixel({right / 2 + 97, bottom / 2 + 47}), dialogColor);
+            QCOMPARE(pixel({1, 1}), dimColor);
+            QCOMPARE(pixel({right - 2, bottom - 2}), dimColor);
+            click({5, bottom - 5}, Qt::LeftButton);
+            QVERIFY2(proc.waitForStatusContains("dialog closed;"), proc.statusAccum.c_str());
+            QTRY_COMPARE_WITH_TIMEOUT(pixel({1, bottom - 2}), page, 5000);
+            QVERIFY2(proc.statusAccum.find("page ") == std::string::npos, proc.statusAccum.c_str());
+        }
+    }
     QVERIFY2(proc.statusAccum.find("refused_window=1") == std::string::npos, proc.statusAccum.c_str());
 }
 
