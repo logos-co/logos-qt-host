@@ -121,6 +121,29 @@ private:
     std::string socketPath_;
 };
 
+// Sends a turn of the wheel to a client in Wayland's unit, 10 for a notch of 120, and with its fraction.
+// `WaylandViewSurface::handlePointerAxis` makes eighths of a degree of it again. `QWaylandPointer` would cut it to a
+// whole number, and a Flickable goes further by fewer and larger turns.
+void sendWheel(wl_client* client, std::uint32_t time, std::uint32_t axis, int turn)
+{
+    struct Turn {
+        std::uint32_t time;
+        std::uint32_t axis;
+        wl_fixed_t value;
+    } wheel{time, axis, wl_fixed_from_double(-turn / 12.0)};
+    if (client == nullptr || turn == 0) return;
+    wl_client_for_each_resource(
+        client,
+        [](wl_resource* resource, void* data) {
+            const auto* w = static_cast<const Turn*>(data);
+            if (std::strcmp(wl_resource_get_class(resource), wl_pointer_interface.name) == 0) {
+                wl_pointer_send_axis(resource, w->time, w->axis, w->value);
+            }
+            return WL_ITERATOR_CONTINUE;
+        },
+        &wheel);
+}
+
 }  // namespace
 
 struct FormACompositor::Impl {
@@ -325,9 +348,12 @@ protected:
         if (!impl_ || !rec_ || !rec_->view || !impl_->compositor) return;
         QWaylandSeat* seat = impl_->compositor->defaultSeat();
         if (!seat) return;
-        const QPoint delta = event->angleDelta();
-        if (delta.y() != 0) seat->sendMouseWheelEvent(Qt::Vertical, delta.y());
-        if (delta.x() != 0) seat->sendMouseWheelEvent(Qt::Horizontal, delta.x());
+        // Wayland's wheel says no place: the view scrolls what is where the last move ended.
+        movePointer(event->position());
+        if (seat->mouseFocus() != rec_->view) return;
+        const std::uint32_t time = impl_->compositor->currentTimeMsecs();
+        sendWheel(rec_->rawClient, time, WL_POINTER_AXIS_VERTICAL_SCROLL, event->angleDelta().y());
+        sendWheel(rec_->rawClient, time, WL_POINTER_AXIS_HORIZONTAL_SCROLL, event->angleDelta().x());
         impl_->flushClients();
     }
 

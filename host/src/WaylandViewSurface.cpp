@@ -18,7 +18,6 @@
 #include <QQuickWindow>
 #include <QSocketNotifier>
 #include <QTimer>
-#include <QWheelEvent>
 #include <private/qhighdpiscaling_p.h>
 #include <qpa/qwindowsysteminterface.h>
 
@@ -45,6 +44,10 @@ inline constexpr int kDefaultHeight = 600;
 inline constexpr std::size_t kMaxKeymapBytes = std::size_t{4} * 1024u * 1024u;
 
 int clampDim(int v) { return std::max(kMinDim, std::min(kMaxDim, v)); }
+
+// The compositor's clock counts whole milliseconds, and starts again after 49 days. It is less than a second behind
+// only when the time here went ahead of it.
+std::uint32_t notBefore(std::uint32_t least, std::uint32_t time) { return least - time < 1000u ? least : time; }
 
 Qt::MouseButton linuxBtnToQt(std::uint32_t btn)
 {
@@ -195,9 +198,9 @@ void pointerButton(void* data, wl_pointer*, std::uint32_t, std::uint32_t time, s
     static_cast<WaylandViewSurface*>(data)->handlePointerButton(time, btn, state);
 }
 
-void pointerAxis(void* data, wl_pointer*, std::uint32_t, std::uint32_t axis, wl_fixed_t val)
+void pointerAxis(void* data, wl_pointer*, std::uint32_t time, std::uint32_t axis, wl_fixed_t val)
 {
-    static_cast<WaylandViewSurface*>(data)->handlePointerAxis(axis, wl_fixed_to_double(val));
+    static_cast<WaylandViewSurface*>(data)->handlePointerAxis(time, axis, wl_fixed_to_double(val));
 }
 
 void pointerFrame(void*, wl_pointer*) {}
@@ -595,7 +598,7 @@ void WaylandViewSurface::handlePointerLeave()
 
 void WaylandViewSurface::handlePointerMotion(std::uint32_t time, double x, double y)
 {
-    pointerTime_ = time;
+    pointerTime_ = notBefore(pointerTime_, time);
     pointerX_ = x;
     pointerY_ = y;
     reportMouse(QEvent::MouseMove, Qt::NoButton);
@@ -607,7 +610,7 @@ void WaylandViewSurface::handlePointerButton(std::uint32_t time, std::uint32_t b
     const Qt::MouseButton qtBtn = linuxBtnToQt(button);
     if (qtBtn == Qt::NoButton) return;
     const bool pressed = (state == WL_POINTER_BUTTON_STATE_PRESSED);
-    pointerTime_ = time;
+    pointerTime_ = notBefore(pointerTime_, time);
     if (pressed) {
         mouseButtons_ |= qtBtn;
     } else {
@@ -631,14 +634,21 @@ void WaylandViewSurface::reportMouse(QEvent::Type type, Qt::MouseButton button)
         mouseButtons_, button, type, keyMods_);
 }
 
-void WaylandViewSurface::handlePointerAxis(std::uint32_t axis, double value)
+void WaylandViewSurface::handlePointerAxis(std::uint32_t time, std::uint32_t axis, double value)
 {
     if (!quickWindow_) return;
     const QPointF pt(pointerX_, pointerY_);
-    const int delta = static_cast<int>(std::lround(-value * 8.0));
+    // In eighths of a degree, 120 a notch, of Wayland's 10: `sendWheel` in `FormACompositor.cpp` sends it so.
+    const int delta = static_cast<int>(std::lround(-value * 12.0));
     const QPoint angleDelta = (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) ? QPoint(0, delta) : QPoint(delta, 0);
-    QWheelEvent ev(pt, pt, QPoint(), angleDelta, mouseButtons_, keyMods_, Qt::NoScrollPhase, false);
-    QCoreApplication::sendEvent(quickWindow_.get(), &ev);
+    // With the time, as the mouse: a Flickable drops a turn that comes no later than its last event. The two halves of
+    // a turn both ways come at the same time, and so may several turns.
+    pointerTime_ = notBefore(pointerTime_ + 1, time);
+    const QWindow* window = quickWindow_.get();
+    QWindowSystemInterface::handleWheelEvent(quickWindow_.get(), pointerTime_,
+        QHighDpi::toNativeLocalPosition(pt, window), QHighDpi::toNativeGlobalPosition(pt, window), QPoint(), angleDelta,
+        keyMods_);
+    QWindowSystemInterface::flushWindowSystemEvents();  // Before the button that may come next.
 }
 
 void WaylandViewSurface::handleKeyboardKeymap(std::uint32_t format, int fd, std::uint32_t size)

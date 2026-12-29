@@ -79,7 +79,7 @@ public:
     void handlePointerLeave();
     void handlePointerMotion(std::uint32_t time, double x, double y);
     void handlePointerButton(std::uint32_t time, std::uint32_t button, std::uint32_t state);
-    void handlePointerAxis(std::uint32_t axis, double value);
+    void handlePointerAxis(std::uint32_t time, std::uint32_t axis, double value);
     void handleKeyboardKeymap(std::uint32_t format, int fd, std::uint32_t size);
     void handleKeyboardEnter();
     void handleKeyboardLeave();

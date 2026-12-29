@@ -29,3 +29,6 @@
   quick pull, and a shaky hand neither ends a long press nor starts a drag.
 - Linux Form A: hover ends when the pointer leaves a view. A tooltip stayed open and a row stayed lit until the pointer
   came back.
+- Linux Form A: the wheel scrolls a view as it scrolls a window. A list moved for the first notch only, until it was
+  clicked, and then not for the first notch after the click; a notch went two thirds of the way; and the small steps of
+  a touchpad did nothing.

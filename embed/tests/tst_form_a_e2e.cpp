@@ -7,7 +7,7 @@
 //   - Heartbeat hang detection (viewUnresponsive emitted ONCE while embedder stays responsive,
 //     then viewResponsive on recovery)
 //   - Popups (menu, dialog, combo box, tooltip) get the surface's size, at the start and after a resize
-//   - Clicks, drags, flicks and long presses do in a view what they do in an ordinary window
+//   - Clicks, drags, flicks, long presses and the wheel do in a view what they do in an ordinary window
 //   - Hover ends in a view when the pointer leaves it, a menu stays open and a drag goes on
 //   - Embedder disconnect survival (view child process stays alive without surface)
 //   - View-initiated withdraw -> withdraw_ack cleanup
@@ -25,6 +25,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QWheelEvent>
 #include <QWidget>
 #include <QtTest/QtTest>
 
@@ -320,11 +321,52 @@ Item {
 }
 )";
 
-// One step of a mouse. QEvent::None waits until the page says that it was a long press.
+// A page that says what a wheel did in it.
+constexpr char kWheelView[] = R"(import QtQuick
+Item {
+    id: root
+    width: 800
+    height: 600
+    signal eventFired(string msg)
+    property int said: 0
+    function say(what) { objectName = ++said + " " + what + ";" }
+    ListView {
+        width: 200; height: 600
+        model: 200
+        delegate: Item { width: 200; height: 20 }
+        onMovementEnded: root.say("list rests at " + Math.round(contentY))
+    }
+    Flickable {
+        x: 200; width: 200; height: 200
+        contentWidth: 4000; contentHeight: 4000
+        onMovementEnded: root.say("sheet rests at " + [Math.round(contentX), Math.round(contentY)])
+    }
+    Item {
+        x: 400; width: 200; height: 200
+        WheelHandler {
+            property int turned: 0
+            property int turns: 0
+            onWheel: event => {
+                turned += event.angleDelta.y;
+                ++turns;
+                if (turned % 120 === 0) root.say("turned by " + turned + " in " + turns);
+            }
+        }
+    }
+    MouseArea {
+        x: 760; y: 560; width: 40; height: 40
+        onClicked: root.say("end")
+    }
+}
+)";
+
+// One step of a mouse. QEvent::None waits until the page says something.
 struct MouseStep {
     QEvent::Type type = QEvent::None;
     QPoint at;
     Qt::MouseButton button = Qt::NoButton;
+    QPoint turn{};                     // Of the wheel; 120 is a notch.
+    const char* words = "long press";  // What to wait for.
 };
 using MouseSteps = QList<MouseStep>;
 
@@ -345,8 +387,18 @@ MouseSteps dragFrom(QPoint from, QPoint to, int moves)
     return steps;
 }
 
+// Turns the wheel, at a time after that of the last step.
+void turnWheel(QWindow* window, QPoint at, QPoint turn)
+{
+    QWheelEvent event(
+        at, window->mapToGlobal(at), QPoint(), turn, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QTest::lastMouseTimestamp += 20;
+    event.setTimestamp(static_cast<quint64>(QTest::lastMouseTimestamp));
+    QApplication::sendEvent(window, &event);
+}
+
 // Makes the steps in a window, as Qt's own tests do.
-void play(QWindow* window, const MouseSteps& steps, const std::function<void()>& waitForLongPress)
+void play(QWindow* window, const MouseSteps& steps, const std::function<void(const char*)>& waitFor)
 {
     for (const MouseStep& step : steps) {
         QThread::msleep(2);  // A view gets the time of a step from the compositor's clock.
@@ -356,8 +408,10 @@ void play(QWindow* window, const MouseSteps& steps, const std::function<void()>&
             QTest::mousePress(window, step.button, Qt::NoModifier, step.at, 2);
         } else if (step.type == QEvent::MouseButtonRelease) {
             QTest::mouseRelease(window, step.button, Qt::NoModifier, step.at, 2);
+        } else if (step.type == QEvent::Wheel) {
+            turnWheel(window, step.at, step.turn);
         } else {
-            waitForLongPress();
+            waitFor(step.words);
         }
     }
 }
@@ -376,8 +430,8 @@ QString saidInWindow(const char* qml, const MouseSteps& steps)
     QObject::connect(page, &QObject::objectNameChanged, &window, [&said](const QString& what) { said.append(what); });
     window.show();
     if (!QTest::qWaitForWindowExposed(&window)) return {};
-    play(&window, steps, [&said] {
-        (void)QTest::qWaitFor([&said] { return said.join(QLatin1Char(' ')).contains(QLatin1String("long press")); });
+    play(&window, steps, [&said](const char* words) {
+        (void)QTest::qWaitFor([&] { return said.join(QLatin1Char(' ')).contains(QLatin1String(words)); });
     });
     return said.join(QLatin1Char(' '));
 }
@@ -463,6 +517,10 @@ private slots:
     void formAHoverEndsAsThePointerLeaves();
     void formAHoverEndsWhenLetGoOutsideTheWindow_data();
     void formAHoverEndsWhenLetGoOutsideTheWindow();
+    void formAWheelIsAsInAnOrdinaryWindow_data();
+    void formAWheelIsAsInAnOrdinaryWindow();
+    void formAWheelScrollsTheViewThatThePointerCameInto();
+    void formAWheelTakesEachTurnOfABurst();
     void embedderDisconnectKeepsViewAlive();
 };
 
@@ -1063,7 +1121,7 @@ void TestFormAE2E::formAMouseIsAsInAnOrdinaryWindow()
         QVERIFY(page.open(kMouseView));
         QElapsedTimer sending;
         sending.start();
-        play(page.window(), steps, [&page] { (void)page.proc.waitForStatusContains("long press;"); });
+        play(page.window(), steps, [&page](const char* words) { (void)page.proc.waitForStatusContains(words); });
         if (quick && sending.elapsed() > 90) continue;
         QVERIFY2(page.proc.waitForStatusContains(" end;"), page.proc.statusAccum.c_str());
         QCOMPARE(page.said(), inWindow);
@@ -1150,6 +1208,69 @@ void TestFormAE2E::formAHoverEndsWhenLetGoOutsideTheWindow()
     QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, outside);
     QVERIFY2(page.says("box let go at 1080,480;"), heard.c_str());
     QVERIFY2(page.says("pointer out;"), heard.c_str());
+}
+
+void TestFormAE2E::formAWheelIsAsInAnOrdinaryWindow_data()
+{
+    QTest::addColumn<MouseSteps>("steps");
+    QTest::addColumn<QString>("outcome");
+
+    const auto notch = [](const char* words) {
+        return MouseSteps{
+            {QEvent::Wheel, {100, 200}, Qt::NoButton, {0, -120}}, {QEvent::None, {}, Qt::NoButton, {}, words}};
+    };
+    // As a touchpad makes them. No turn is rounded or put together with another: a list would go further by it.
+    MouseSteps smallSteps;
+    for (int i = 0; i < 100; ++i) smallSteps.append({QEvent::Wheel, {500, 100}, Qt::NoButton, {0, -8}});
+    MouseSteps backAndForth;
+    for (int i = 0; i < 80; ++i) {
+        backAndForth.append({QEvent::Wheel, {500, 100}, Qt::NoButton, {0, i % 2 == 0 ? -8 : 5}});
+    }
+
+    QTest::newRow("notch by notch") << notch("1 list rests") + notch("2 list rests") + notch("3 list rests")
+                                    << "3 list rests at ";
+    QTest::newRow("after a click") << clickAt({100, 200}) + notch("1 list rests") + notch("2 list rests")
+                                   << "2 list rests at ";
+    const MouseSteps bothWays{
+        {QEvent::Wheel, {300, 100}, Qt::NoButton, {-120, -120}}, {QEvent::None, {}, Qt::NoButton, {}, "sheet rests"}};
+    QTest::newRow("both ways") << bothWays << "1 sheet rests at ";
+    QTest::newRow("small steps") << smallSteps << "6 turned by -720 in 90;";
+    QTest::newRow("back and forth") << backAndForth << "1 turned by -120 in 80;";
+}
+
+void TestFormAE2E::formAWheelIsAsInAnOrdinaryWindow()
+{
+    QFETCH(MouseSteps, steps);
+    QFETCH(const QString, outcome);
+    steps += clickAt({780, 580});  // The page says "end".
+
+    const QString inWindow = saidInWindow(kWheelView, steps);
+    QVERIFY2(inWindow.contains(outcome), qPrintable(inWindow));
+
+    HostedPage page;
+    QVERIFY(page.open(kWheelView));
+    play(page.window(), steps, [&page](const char* words) { (void)page.proc.waitForStatusContains(words); });
+    QVERIFY2(page.proc.waitForStatusContains(" end;"), page.proc.statusAccum.c_str());
+    QCOMPARE(page.said(), inWindow);
+}
+
+void TestFormAE2E::formAWheelScrollsTheViewThatThePointerCameInto()
+{
+    HostedPage page;
+    QVERIFY(page.open(kWheelView));
+    page.enterWindow({100, 200});  // It does not move after that.
+    turnWheel(page.window(), {100, 200}, {0, -120});
+    QVERIFY2(page.says("1 list rests at "), page.proc.statusAccum.c_str());
+}
+
+void TestFormAE2E::formAWheelTakesEachTurnOfABurst()
+{
+    HostedPage page;
+    QVERIFY(page.open(kWheelView));
+    // Sideways and then down, within a millisecond or two.
+    turnWheel(page.window(), {300, 100}, {-120, 0});
+    turnWheel(page.window(), {300, 100}, {0, -120});
+    QVERIFY2(page.says("1 sheet rests at 72,72;"), page.proc.statusAccum.c_str());
 }
 
 void TestFormAE2E::embedderDisconnectKeepsViewAlive()
