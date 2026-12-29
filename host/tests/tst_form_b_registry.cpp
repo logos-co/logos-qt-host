@@ -447,6 +447,8 @@ int main(int argc, char** argv)
         "Item {\n"
         "  width: 200; height: 200\n"
         "  readonly property Item overlay: Overlay.overlay\n"
+        "  property bool hovered: hover.hovered\n"
+        "  HoverHandler { id: hover }\n"
         "  property bool bridgeActive: _lcnViewHost.active\n"
         "  property string bridgeDensity: _lcnViewHost.density\n"
         "  property bool hostActive: LogosView.Host.active\n"
@@ -604,6 +606,14 @@ int main(int argc, char** argv)
         CHECK(overlay != nullptr && wA->width() > 300);
         CHECK(overlay != nullptr && overlay->size() == QSizeF(wA->size()) && overlay->position() == QPointF());
     }
+    // Hover ends as the pointer leaves: QQuickWidget hands that on. In form A FormACompositor and WaylandViewSurface have
+    // to (tst_form_a_e2e, formAHoverEndsAsThePointerLeaves).
+    QTest::mouseMove(wA, QPoint(150, 150));
+    QCoreApplication::processEvents();
+    CHECK(wA->rootObject()->property("hovered").toBool());
+    QEvent leave(QEvent::Leave);
+    QCoreApplication::sendEvent(wA, &leave);
+    CHECK(!wA->rootObject()->property("hovered").toBool());
     embWin.hide();
 
     // [Q4-C5] Verify queued completion signal parity on FormBViewBridge: `requestPickFile` MUST

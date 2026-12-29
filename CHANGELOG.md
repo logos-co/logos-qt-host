@@ -27,3 +27,5 @@
   clicks arrive; and `Menu.popup()` opens at the pointer, not at 10,10. The view's mouse events went past the part of
   Qt that notes where and when a press was. For the same reason a list goes on after a flick, a drawer opens by a short
   quick pull, and a shaky hand neither ends a long press nor starts a drag.
+- Linux Form A: hover ends when the pointer leaves a view. A tooltip stayed open and a row stayed lit until the pointer
+  came back.

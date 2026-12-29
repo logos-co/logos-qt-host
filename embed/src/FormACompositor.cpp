@@ -1,6 +1,8 @@
 #include "lcn/qt/embed/FormACompositor.hpp"
 
+#include <QEnterEvent>
 #include <QFocusEvent>
+#include <QGuiApplication>
 #include <QHash>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -271,15 +273,22 @@ protected:
         }
     }
 
-    void mouseMoveEvent(QMouseEvent* event) override
+    void enterEvent(QEnterEvent* event) override
     {
-        if (!impl_ || !rec_ || !rec_->view || !impl_->compositor) return;
-        QWaylandSeat* seat = impl_->compositor->defaultSeat();
-        if (!seat) return;
-        const QPointF pos = event->position();
-        seat->sendMouseMoveEvent(rec_->view, pos, pos);
-        impl_->flushClients();
+        QWidget::enterEvent(event);
+        // Also when the pointer does not move after it: a wheel scrolls only the view that has the pointer.
+        movePointer(event->position());
     }
+
+    void leaveEvent(QEvent* event) override
+    {
+        QWidget::leaveEvent(event);
+        // The window may lose the pointer while a button is held. The view keeps it, for its drag goes on outside; Qt
+        // sends this again as the button is let go there.
+        if (QGuiApplication::mouseButtons() == Qt::NoButton) takePointer();
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override { movePointer(event->position()); }
 
     void mousePressEvent(QMouseEvent* event) override
     {
@@ -327,6 +336,25 @@ protected:
     void keyReleaseEvent(QKeyEvent* event) override { forwardKey(event, false); }
 
 private:
+    void movePointer(const QPointF& pos)
+    {
+        if (!impl_ || !rec_ || !rec_->view || !impl_->compositor) return;
+        QWaylandSeat* seat = impl_->compositor->defaultSeat();
+        if (!seat) return;
+        seat->sendMouseMoveEvent(rec_->view, pos, pos);
+        impl_->flushClients();
+    }
+
+    // Takes the pointer from the view, unless another view has it by now.
+    void takePointer()
+    {
+        if (!impl_ || !rec_ || !rec_->view || !impl_->compositor) return;
+        QWaylandSeat* seat = impl_->compositor->defaultSeat();
+        if (!seat || seat->mouseFocus() != rec_->view) return;
+        seat->setMouseFocus(nullptr);
+        impl_->flushClients();
+    }
+
     void forwardKey(QKeyEvent* event, bool pressed)
     {
         if (!impl_ || !rec_ || !rec_->surface || !impl_->compositor) {

@@ -577,10 +577,21 @@ void WaylandViewSurface::handlePointerEnter(double x, double y)
     pointerInside_ = true;
     pointerX_ = x;
     pointerY_ = y;
-    reportMouse(QEvent::MouseMove, Qt::NoButton);
+    if (!quickWindow_) return;
+    // Not as a move: Qt drops one that ends where the last one did, and the pointer may come back where it left.
+    const QWindow* window = quickWindow_.get();
+    const QPointF pt(x, y);
+    QWindowSystemInterface::handleEnterEvent<QWindowSystemInterface::SynchronousDelivery>(
+        quickWindow_.get(), QHighDpi::toNativeLocalPosition(pt, window), QHighDpi::toNativeGlobalPosition(pt, window));
 }
 
-void WaylandViewSurface::handlePointerLeave() { pointerInside_ = false; }
+void WaylandViewSurface::handlePointerLeave()
+{
+    pointerInside_ = false;
+    if (!quickWindow_) return;
+    // Without it a tooltip stays open, and a row stays lit, after the pointer has left the view.
+    QWindowSystemInterface::handleLeaveEvent<QWindowSystemInterface::SynchronousDelivery>(quickWindow_.get());
+}
 
 void WaylandViewSurface::handlePointerMotion(std::uint32_t time, double x, double y)
 {

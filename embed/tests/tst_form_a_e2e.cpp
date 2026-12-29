@@ -8,6 +8,7 @@
 //     then viewResponsive on recovery)
 //   - Popups (menu, dialog, combo box, tooltip) get the surface's size, at the start and after a resize
 //   - Clicks, drags, flicks and long presses do in a view what they do in an ordinary window
+//   - Hover ends in a view when the pointer leaves it, a menu stays open and a drag goes on
 //   - Embedder disconnect survival (view child process stays alive without surface)
 //   - View-initiated withdraw -> withdraw_ack cleanup
 
@@ -269,6 +270,56 @@ Item {
 }
 )";
 
+// A page with things that show that the pointer is over them.
+constexpr char kHoverView[] = R"(import QtQuick
+import QtQuick.Controls
+Item {
+    id: root
+    signal eventFired(string msg)
+    property int said: 0
+    function say(what) { objectName = ++said + " " + what + ";" }
+    HoverHandler { onHoveredChanged: root.say("pointer " + (hovered ? "in" : "out")) }
+    MouseArea {
+        width: 200; height: 40
+        hoverEnabled: true
+        onContainsMouseChanged: root.say("row " + (containsMouse ? "lit" : "dark"))
+    }
+    Item {
+        y: 100; width: 100; height: 30
+        HoverHandler { id: hover }
+        ToolTip {
+            popupType: Popup.Item
+            visible: hover.hovered
+            delay: 0
+            enter: null
+            exit: null
+            onOpened: root.say("tip")
+            onClosed: root.say("tip closed")
+        }
+    }
+    Rectangle {
+        id: box
+        x: 300; y: 300; width: 50; height: 50
+        DragHandler { onActiveChanged: root.say("box " + (active ? "dragged" : "let go at " + [box.x, box.y])) }
+    }
+    TapHandler {
+        acceptedButtons: Qt.RightButton
+        onTapped: menu.popup()
+    }
+    Menu {
+        id: menu
+        popupType: Popup.Item
+        width: 160
+        margins: 0
+        enter: null
+        exit: null
+        MenuItem { height: 40; onTriggered: root.say("chosen") }
+        onOpened: root.say("menu at " + [x, y])
+        onClosed: root.say("menu closed")
+    }
+}
+)";
+
 // One step of a mouse. QEvent::None waits until the page says that it was a long press.
 struct MouseStep {
     QEvent::Type type = QEvent::None;
@@ -362,6 +413,27 @@ struct HostedPage {
 
     QWindow* window() const { return frame.windowHandle(); }
 
+    // The pointer comes into the window, or leaves it: what a platform reports, without a move.
+    void enterWindow(QPoint at)
+    {
+        QEnterEvent event(at, at, frame.mapToGlobal(at));
+        QApplication::sendEvent(window(), &event);
+    }
+
+    void leaveWindow()
+    {
+        QEvent event(QEvent::Leave);
+        QApplication::sendEvent(window(), &event);
+    }
+
+    // Waits until the page says it, from here on.
+    bool says(const char* what)
+    {
+        const bool found = proc.waitForStatusContains(what);
+        if (found) proc.statusAccum.erase(0, proc.statusAccum.find(what));
+        return found;
+    }
+
     QString said() const
     {
         QStringList out;
@@ -387,6 +459,7 @@ private slots:
     void formAPopupsFillAndStayInTheSurface();
     void formAMouseIsAsInAnOrdinaryWindow_data();
     void formAMouseIsAsInAnOrdinaryWindow();
+    void formAHoverEndsAsThePointerLeaves();
     void embedderDisconnectKeepsViewAlive();
 };
 
@@ -993,6 +1066,58 @@ void TestFormAE2E::formAMouseIsAsInAnOrdinaryWindow()
         QCOMPARE(page.said(), inWindow);
         break;
     }
+}
+
+void TestFormAE2E::formAHoverEndsAsThePointerLeaves()
+{
+    HostedPage page;
+    QVERIFY(page.open(kHoverView));
+    const std::string& heard = page.proc.statusAccum;
+    QWindow* window = page.window();
+    const QPoint beside(900, 500);
+
+    QTest::mouseMove(window, {20, 10});
+    QVERIFY2(page.says("row lit;"), heard.c_str());
+    QTest::mouseMove(window, beside);
+    QVERIFY2(page.says("row dark;"), heard.c_str());
+    // Back to where it was.
+    QTest::mouseMove(window, {20, 10});
+    QVERIFY2(page.says("row lit;"), heard.c_str());
+    page.leaveWindow();
+    QVERIFY2(page.says("row dark;"), heard.c_str());
+    page.enterWindow({20, 10});
+    QVERIFY2(page.says("row lit;"), heard.c_str());
+
+    QTest::mouseMove(window, {20, 110});
+    QVERIFY2(page.says("tip;"), heard.c_str());
+    QTest::mouseMove(window, beside);
+    QVERIFY2(page.says("tip closed;"), heard.c_str());
+
+    // An open menu stays, and its entry can be chosen.
+    QTest::mouseClick(window, Qt::RightButton, Qt::NoModifier, {400, 100});
+    QVERIFY2(page.says("menu at 400,100;"), heard.c_str());
+    QTest::mouseMove(window, beside);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, {420, 120});
+    QVERIFY2(page.proc.waitForStatusContains("menu closed;"), heard.c_str());
+    QVERIFY2(heard.find("chosen;") < heard.find("menu closed;"), heard.c_str());
+
+    // The window loses the pointer while a button is held. The view keeps it, and its drag goes on.
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, {320, 320});
+    QTest::mouseMove(window, {400, 400});
+    QVERIFY2(page.says("box dragged;"), heard.c_str());
+    page.leaveWindow();
+    QTest::mouseMove(window, {420, 420});
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, {420, 420});
+    QVERIFY2(page.proc.waitForStatusContains("box let go at 400,400;"), heard.c_str());
+    QVERIFY2(heard.find("pointer out;") == std::string::npos, heard.c_str());
+
+    // It goes on beside the view too, and there the pointer has left when the button is let go.
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, {420, 420});
+    QTest::mouseMove(window, {500, 450});
+    QTest::mouseMove(window, beside);
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, beside);
+    QVERIFY2(page.proc.waitForStatusContains("box let go at 880,480;"), heard.c_str());
+    QVERIFY2(page.proc.waitForStatusContains("pointer out;"), heard.c_str());
 }
 
 void TestFormAE2E::embedderDisconnectKeepsViewAlive()
