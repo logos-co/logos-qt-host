@@ -32,3 +32,6 @@
 - Linux Form A: the wheel scrolls a view as it scrolls a window. A list moved for the first notch only, until it was
   clicked, and then not for the first notch after the click; a notch went two thirds of the way; and the small steps of
   a touchpad did nothing.
+- Linux Form A: a click on a view that has just ended no longer makes the embedder use freed memory, and neither does a
+  view that ends while the embedder hears that it is mounted. `FormACompositor::detachClient` may be called from a slot
+  of the compositor; the view's widget and its connection go by `deleteLater`.

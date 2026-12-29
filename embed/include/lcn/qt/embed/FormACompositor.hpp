@@ -52,7 +52,8 @@ public:
     lcn::qt_host::ScopedFd attachClient(
         const QString& moduleName, const QString& instanceId, QString* errOut = nullptr);
 
-  // Detaches a view client and destroys its surface widget cleanly.
+  // Detaches a view client. Its surface widget and its connection go later, by `deleteLater`, so it may be
+  // called from a slot of this class or in an event of the widget.
     void detachClient(const QString& moduleName, const QString& instanceId);
 
   // Returns the QWidget displaying the mounted view surface (non-null once first toplevel arrives).

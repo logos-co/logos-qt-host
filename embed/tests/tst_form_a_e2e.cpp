@@ -17,6 +17,8 @@
 #include "lcn/qt/embed/FormAFileService.hpp"
 
 #include <QApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -25,6 +27,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <QWheelEvent>
 #include <QWidget>
 #include <QtTest/QtTest>
@@ -37,6 +40,7 @@
 
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -158,6 +162,14 @@ struct HelperProcess {
         }
         drainStatus();
         return statusAccum.find(needle) != std::string::npos;
+    }
+
+    // Ends it at once, and before the embedder can hear of it.
+    void kill()
+    {
+        ::kill(pid, SIGKILL);
+        (void)::waitpid(pid, nullptr, 0);
+        pid = -1;
     }
 
     void stop()
@@ -436,6 +448,21 @@ QString saidInWindow(const char* qml, const MouseSteps& steps)
     return said.join(QLatin1Char(' '));
 }
 
+// Runs an event loop, as an application does: `deleteLater` counts them, and a test has none around it.
+bool runUntil(const std::function<bool()>& done)
+{
+    QEventLoop loop;
+    QElapsedTimer time;
+    time.start();
+    QTimer look;
+    QObject::connect(&look, &QTimer::timeout, &loop, [&] {
+        if (done() || time.elapsed() > 5000) loop.quit();
+    });
+    look.start(5);
+    loop.exec();
+    return done();
+}
+
 // A page in a view process of its own. Its widget is 800x600 in the corner of a larger window, or a window itself.
 struct HostedPage {
     QWidget frame;
@@ -446,15 +473,22 @@ struct HostedPage {
     FormAChannelHost host{&comp, &files};
     HelperProcess proc;
 
-    bool open(const char* qml, bool ownWindow = false)
+    const QString mod = QStringLiteral("page");
+    const QString inst = QStringLiteral("inst_page");
+
+    bool start(const char* qml)
     {
-        const QString mod = QStringLiteral("page");
-        const QString inst = QStringLiteral("inst_page");
         QFile f(dir.filePath(QStringLiteral("Page.qml")));
         if (!f.open(QIODevice::WriteOnly) || f.write(qml) < 0) return false;
         f.close();
         if (!comp.start() || !proc.start(f.fileName())) return false;
         host.acceptChannelOnGui(mod, inst, std::move(proc.embChannelFd));
+        return true;
+    }
+
+    bool open(const char* qml, bool ownWindow = false)
+    {
+        if (!start(qml)) return false;
         if (!QTest::qWaitFor([&] { return comp.surfaceWidget(mod, inst) != nullptr; })) return false;
         view = comp.surfaceWidget(mod, inst);
         if (!ownWindow) view->setParent(&frame);
@@ -521,6 +555,10 @@ private slots:
     void formAWheelIsAsInAnOrdinaryWindow();
     void formAWheelScrollsTheViewThatThePointerCameInto();
     void formAWheelTakesEachTurnOfABurst();
+    void formAInputForAViewThatHasJustEnded_data();
+    void formAInputForAViewThatHasJustEnded();
+    void formAViewEndedByAListener_data();
+    void formAViewEndedByAListener();
     void embedderDisconnectKeepsViewAlive();
 };
 
@@ -1271,6 +1309,135 @@ void TestFormAE2E::formAWheelTakesEachTurnOfABurst()
     turnWheel(page.window(), {300, 100}, {-120, 0});
     turnWheel(page.window(), {300, 100}, {0, -120});
     QVERIFY2(page.says("1 sheet rests at 72,72;"), page.proc.statusAccum.c_str());
+}
+
+void TestFormAE2E::formAInputForAViewThatHasJustEnded_data()
+{
+    QTest::addColumn<QEvent::Type>("type");
+    QTest::newRow("move") << QEvent::MouseMove;
+    QTest::newRow("press") << QEvent::MouseButtonPress;
+    QTest::newRow("release") << QEvent::MouseButtonRelease;
+    QTest::newRow("wheel") << QEvent::Wheel;
+    QTest::newRow("key") << QEvent::KeyPress;
+    QTest::newRow("leave") << QEvent::Leave;
+}
+
+void TestFormAE2E::formAInputForAViewThatHasJustEnded()
+{
+    QFETCH(const QEvent::Type, type);
+    HostedPage page;
+    QVERIFY(page.open(kWheelView));
+    QWindow* window = page.window();
+    // The pointer rests there: for a press at another place Qt sends a move first.
+    const QPoint at{100, 200};
+    QTest::mouseMove(window, at);
+    if (type == QEvent::KeyPress) QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at);
+    if (type == QEvent::MouseButtonRelease) QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at);
+
+    // The compositor finds out as it sends this, and its widget goes in the middle of its own event.
+    page.proc.kill();
+    if (type == QEvent::MouseMove) QTest::mouseMove(window, {110, 210});
+    if (type == QEvent::MouseButtonPress) QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at);
+    if (type == QEvent::MouseButtonRelease) QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at);
+    if (type == QEvent::Wheel) turnWheel(window, at, {-120, -120});
+    if (type == QEvent::KeyPress) QTest::keyClick(window, Qt::Key_A);
+    if (type == QEvent::Leave) page.leaveWindow();
+    QTRY_VERIFY(page.comp.surfaceWidget(page.mod, page.inst) == nullptr);
+}
+
+void TestFormAE2E::formAViewEndedByAListener_data()
+{
+    QTest::addColumn<QString>("when");
+    QTest::addColumn<bool>("waits");
+    QTest::newRow("as it is mounted") << QStringLiteral("mounted") << false;
+    QTest::newRow("as it is mounted, and waits") << QStringLiteral("mounted") << true;
+    QTest::newRow("as a frame arrives") << QStringLiteral("frame") << false;
+    QTest::newRow("as a frame arrives, and waits") << QStringLiteral("frame") << true;
+    QTest::newRow("as it gets the focus") << QStringLiteral("focus") << false;
+    QTest::newRow("as it gets the focus, and waits") << QStringLiteral("focus") << true;
+    QTest::newRow("as it ends") << QStringLiteral("unmounted") << false;
+}
+
+void TestFormAE2E::formAViewEndedByAListener()
+{
+    QFETCH(const QString, when);
+    QFETCH(const bool, waits);
+    bool stayed = true;
+    HostedPage page;
+    QStringList heard;
+    QPointer<QWidget> widget;
+    const auto hears = [&](const QString& what) {
+        heard.append(what);
+        if (what != when) return;
+        if (when == QLatin1String("mounted") && !waits) {
+            // As Basecamp does it: the view has gone, and the embedder hears of it by a write to its channel.
+            page.proc.kill();
+            page.host.setActiveView(page.mod, page.inst);
+        } else {
+            page.comp.detachClient(page.mod, page.inst);
+        }
+        if (waits) {
+            // As a dialog's exec() does it. The widget is in use until this returns.
+            QEventLoop loop;
+            QTimer::singleShot(50, &loop, &QEventLoop::quit);
+            loop.exec();
+            stayed = !widget.isNull();
+        }
+    };
+    auto listener = std::make_unique<QObject>();
+    connect(&page.comp, &FormACompositor::viewSurfaceMounted, listener.get(),
+        [&](const QString&, const QString&, QWidget* w) {
+            widget = w;
+            hears(QStringLiteral("mounted"));
+        });
+    connect(&page.comp, &FormACompositor::viewSurfaceUnmounted, listener.get(),
+        [&] { hears(QStringLiteral("unmounted")); });
+    // Whoever hears of it after that still finds the names and the widget.
+    connect(&page.comp, &FormACompositor::viewSurfaceMounted, listener.get(),
+        [&](const QString& mod, const QString& inst, QWidget* w) {
+            w->setParent(&page.frame);
+            heard.append(mod + QLatin1Char('/') + inst);
+        });
+    if (when == QLatin1String("frame")) {
+        connect(&page.comp, &FormACompositor::viewFrameUpdated, listener.get(), [&] { hears(when); });
+    }
+
+    std::function<void()> act = [] {};
+    if (when == QLatin1String("mounted") || when == QLatin1String("frame")) {
+        QVERIFY(page.start(kWheelView));
+    } else {
+        QVERIFY(page.open(kWheelView));
+        page.view->clearFocus();  // It got the focus with the window.
+    }
+    if (when == QLatin1String("focus")) {
+        connect(qApp, &QApplication::focusChanged, listener.get(), [&](QWidget*, QWidget* now) {
+            if (now != nullptr && now == widget) hears(when);
+        });
+        act = [&page] { QTest::mouseClick(page.window(), Qt::LeftButton, Qt::NoModifier, {100, 200}); };
+    }
+    if (when == QLatin1String("unmounted")) {
+        act = [&page] {
+            page.proc.kill();
+            QTest::mouseMove(page.window(), {110, 210});  // The compositor hears of it by its own write.
+        };
+    }
+    QTimer::singleShot(0, listener.get(), act);
+    QVERIFY(runUntil([&] { return heard.contains(QLatin1String("unmounted")) && widget.isNull(); }));
+    QVERIFY(stayed);
+    QVERIFY(page.comp.surfaceWidget(page.mod, page.inst) == nullptr);
+
+    QStringList expected{QStringLiteral("mounted"), QStringLiteral("page/inst_page")};
+    if (when == QLatin1String("frame") || when == QLatin1String("focus")) expected.append(when);
+    expected.append(QStringLiteral("unmounted"));
+    QCOMPARE(heard, expected);
+
+    // The compositor goes on: it takes the next view.
+    listener.reset();
+    page.proc.stop();
+    HelperProcess next;
+    QVERIFY(next.start(page.dir.filePath(QStringLiteral("Page.qml"))));
+    page.host.acceptChannelOnGui(page.mod, page.inst, std::move(next.embChannelFd));
+    QTRY_COMPARE(page.comp.lastFrame(page.mod, page.inst).size(), QSize(800, 600));
 }
 
 void TestFormAE2E::embedderDisconnectKeepsViewAlive()

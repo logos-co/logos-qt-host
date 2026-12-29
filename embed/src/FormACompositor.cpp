@@ -30,12 +30,14 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace lcn::qt::embed {
 
@@ -144,6 +146,19 @@ void sendWheel(wl_client* client, std::uint32_t time, std::uint32_t axis, int tu
         &wheel);
 }
 
+// Closes a client's connection as it goes itself, so that `deleteLater` can say when.
+class ClientEnd final : public QObject {
+public:
+    explicit ClientEnd(QWaylandClient* client) : client_(client) {}
+    ~ClientEnd() override
+    {
+        if (client_) client_->close();
+    }
+
+private:
+    QPointer<QWaylandClient> client_;
+};
+
 }  // namespace
 
 struct FormACompositor::Impl {
@@ -161,6 +176,8 @@ struct FormACompositor::Impl {
         QPointer<SurfaceView> view;
         QPointer<SurfaceWidget> widget;
         QImage lastFrame;
+        // Set while `viewSurfaceMounted` is on its way.
+        bool* endedWhileMounting = nullptr;
     };
 
     FormACompositor* owner = nullptr;
@@ -176,6 +193,9 @@ struct FormACompositor::Impl {
     std::map<ViewKey, std::unique_ptr<ClientRecord>> clientsByKey;
     QHash<const wl_client*, ClientRecord*> clientsByRaw;
     QHash<std::uint32_t, ViewKey> pendingPings;
+    // What is left of ended views: widgets, Wayland views, and a `ClientEnd` for each client.
+    std::vector<QPointer<QObject>> remains;
+    bool flushing = false;
 
     int rejectedToplevelCount = 0;
     int rejectedUnknownClientToplevelCount = 0;
@@ -193,9 +213,20 @@ struct FormACompositor::Impl {
     void handleSurfaceSnapshot(ClientRecord* rec, const QWaylandBufferRef& buffer);
     void cleanupRecordSurface(ClientRecord* rec, bool emitUnmounted);
     void enforceTrustedDialogFocus();
-    void flushClients()
+    void removeLater(QObject* what);
+    void removeRemains();
+    // Later in this pass of the event loop, once for all that waits. A write that fails destroys the client, and the
+    // client may be in the middle of a request, or its widget of an event.
+    void flushLater()
     {
-        if (compositor && compositor->display()) wl_display_flush_clients(compositor->display());
+        if (std::exchange(flushing, true)) return;
+        QMetaObject::invokeMethod(
+            owner,
+            [this]() {
+                flushing = false;
+                if (compositor && compositor->display()) wl_display_flush_clients(compositor->display());
+            },
+            Qt::QueuedConnection);
     }
 };
 
@@ -266,7 +297,7 @@ protected:
         const QSize sz = event->size();
         if (sz.width() > 0 && sz.height() > 0) {
             rec_->toplevel->sendConfigure(sz, QList<QWaylandXdgToplevel::State>{QWaylandXdgToplevel::ActivatedState});
-            if (impl_) impl_->flushClients();
+            if (impl_) impl_->flushLater();
         }
     }
 
@@ -278,11 +309,11 @@ protected:
         if (!seat) return;
         if (impl_->trustedDialogOpen) {
             seat->setKeyboardFocus(nullptr);
-            impl_->flushClients();
+            impl_->flushLater();
             return;
         }
         seat->setKeyboardFocus(rec_->surface);
-        impl_->flushClients();
+        impl_->flushLater();
     }
 
     void focusOutEvent(QFocusEvent* event) override
@@ -292,7 +323,7 @@ protected:
         QWaylandSeat* seat = impl_->compositor->defaultSeat();
         if (seat && seat->keyboardFocus() == rec_->surface) {
             seat->setKeyboardFocus(nullptr);
-            impl_->flushClients();
+            impl_->flushLater();
         }
     }
 
@@ -320,15 +351,17 @@ protected:
         if (!seat) return;
         const QPointF pos = event->position();
         seat->sendMouseMoveEvent(rec_->view, pos, pos);
-        impl_->flushClients();
+        impl_->flushLater();
         if (!impl_->trustedDialogOpen && rec_->surface) {
             setFocus(Qt::MouseFocusReason);
+            // Whoever hears of the focus may have ended the view.
+            if (!rec_ || !rec_->surface) return;
             seat->setKeyboardFocus(rec_->surface);
         } else if (impl_->trustedDialogOpen) {
             seat->setKeyboardFocus(nullptr);
         }
         seat->sendMousePressEvent(event->button());
-        impl_->flushClients();
+        impl_->flushLater();
     }
 
     void mouseReleaseEvent(QMouseEvent* event) override
@@ -338,9 +371,9 @@ protected:
         if (!seat) return;
         const QPointF pos = event->position();
         seat->sendMouseMoveEvent(rec_->view, pos, pos);
-        impl_->flushClients();
+        impl_->flushLater();
         seat->sendMouseReleaseEvent(event->button());
-        impl_->flushClients();
+        impl_->flushLater();
     }
 
     void wheelEvent(QWheelEvent* event) override
@@ -354,7 +387,7 @@ protected:
         const std::uint32_t time = impl_->compositor->currentTimeMsecs();
         sendWheel(rec_->rawClient, time, WL_POINTER_AXIS_VERTICAL_SCROLL, event->angleDelta().y());
         sendWheel(rec_->rawClient, time, WL_POINTER_AXIS_HORIZONTAL_SCROLL, event->angleDelta().x());
-        impl_->flushClients();
+        impl_->flushLater();
     }
 
     void keyPressEvent(QKeyEvent* event) override { forwardKey(event, true); }
@@ -368,7 +401,7 @@ private:
         QWaylandSeat* seat = impl_->compositor->defaultSeat();
         if (!seat) return;
         seat->sendMouseMoveEvent(rec_->view, pos, pos);
-        impl_->flushClients();
+        impl_->flushLater();
     }
 
     // Takes the pointer from the view, unless another view has it by now.
@@ -378,7 +411,7 @@ private:
         QWaylandSeat* seat = impl_->compositor->defaultSeat();
         if (!seat || seat->mouseFocus() != rec_->view) return;
         seat->setMouseFocus(nullptr);
-        impl_->flushClients();
+        impl_->flushLater();
     }
 
     void forwardKey(QKeyEvent* event, bool pressed)
@@ -394,7 +427,7 @@ private:
         }
         if (impl_->trustedDialogOpen) {
             seat->setKeyboardFocus(nullptr);
-            impl_->flushClients();
+            impl_->flushLater();
             event->ignore();
             return;
         }
@@ -409,7 +442,7 @@ private:
             seat->sendKeyEvent(event->key(), pressed);
             if (!pressed && needShift) seat->sendKeyEvent(Qt::Key_Shift, false);
         }
-        impl_->flushClients();
+        impl_->flushLater();
         event->accept();
     }
 
@@ -424,7 +457,7 @@ void FormACompositor::Impl::enforceTrustedDialogFocus()
     if (QWaylandSeat* seat = compositor->defaultSeat()) {
         if (seat->keyboardFocus() != nullptr) {
             seat->setKeyboardFocus(nullptr);
-            flushClients();
+            flushLater();
         }
     }
 }
@@ -481,8 +514,9 @@ void FormACompositor::Impl::handleSurfaceSnapshot(ClientRecord* rec, const QWayl
         rec->surface->frameStarted();
         rec->surface->sendFrameCallbacks();
     }
-    flushClients();
-    emit owner->viewFrameUpdated(rec->key.moduleName, rec->key.instanceId);
+    flushLater();
+    const ViewKey key = rec->key;  // The record goes if a slot ends the view.
+    emit owner->viewFrameUpdated(key.moduleName, key.instanceId);
 }
 
 void FormACompositor::Impl::cleanupRecordSurface(ClientRecord* rec, bool emitUnmounted)
@@ -493,25 +527,38 @@ void FormACompositor::Impl::cleanupRecordSurface(ClientRecord* rec, bool emitUnm
         && compositor->defaultSeat()->keyboardFocus() == rec->surface) {
         compositor->defaultSeat()->setKeyboardFocus(nullptr);
     }
-    if (rec->view) {
-        rec->view->clearRecord();
-        rec->view->setSurface(nullptr);
-        delete rec->view.data();
-        rec->view = nullptr;
-    }
-    if (rec->widget) {
-        rec->widget->clearRecord();
-        delete rec->widget.data();
-        rec->widget = nullptr;
-    }
+    if (rec->view) rec->view->clearRecord();
+    if (rec->widget) rec->widget->clearRecord();
+    removeLater(rec->widget.data());
+    removeLater(rec->view.data());
+    rec->view = nullptr;
+    rec->widget = nullptr;
     rec->hasToplevel = false;
     rec->surface = nullptr;
     rec->xdgSurface = nullptr;
     rec->toplevel = nullptr;
     rec->lastFrame = QImage();
-    if (emitUnmounted && hadSurface) {
-        emit owner->viewSurfaceUnmounted(rec->key.moduleName, rec->key.instanceId);
+    if (rec->endedWhileMounting != nullptr) {
+        *std::exchange(rec->endedWhileMounting, nullptr) = true;
+    } else if (emitUnmounted && hadSurface) {
+        const ViewKey key = rec->key;  // The record goes if a slot ends the view.
+        emit owner->viewSurfaceUnmounted(key.moduleName, key.instanceId);
     }
+}
+
+// Not before the event loop goes on in which this is called, also if a slot opens another one until then. What ends may
+// be in the middle of something: the widget of an event, the client of a request, its view of a frame.
+void FormACompositor::Impl::removeLater(QObject* what)
+{
+    if (!what) return;
+    remains.erase(std::remove(remains.begin(), remains.end(), nullptr), remains.end());
+    remains.emplace_back(what);
+    what->deleteLater();
+}
+
+void FormACompositor::Impl::removeRemains()
+{
+    for (const auto& left : std::exchange(remains, {})) delete left.data();
 }
 
 void FormACompositor::Impl::handleToplevelCreated(QWaylandXdgToplevel* toplevel, QWaylandXdgSurface* xdgSurface)
@@ -562,7 +609,16 @@ void FormACompositor::Impl::handleToplevelCreated(QWaylandXdgToplevel* toplevel,
         }
     });
 
-    emit owner->viewSurfaceMounted(rec->key.moduleName, rec->key.instanceId, widget);
+    const ViewKey key = rec->key;  // The record goes if a slot ends the view.
+    bool ended = false;
+    rec->endedWhileMounting = &ended;
+    emit owner->viewSurfaceMounted(key.moduleName, key.instanceId, widget);
+    // Every slot hears of the mount before any hears of the end.
+    if (ended) {
+        emit owner->viewSurfaceUnmounted(key.moduleName, key.instanceId);
+    } else {
+        rec->endedWhileMounting = nullptr;
+    }
 }
 
 void FormACompositor::Impl::handlePopupCreated(QWaylandXdgPopup* popup, QWaylandXdgSurface* /*xdgSurface*/)
@@ -579,9 +635,9 @@ void FormACompositor::Impl::handleClientDestroyed(wl_client* rawClient)
     clientsByRaw.erase(it);
     if (!rec) return;
 
-    const ViewKey key = rec->key;
+    // Out of the list first: a slot may end the view, or attach its next one.
+    const auto taken = clientsByKey.extract(rec->key);
     cleanupRecordSurface(rec, true);
-    clientsByKey.erase(key);
 }
 
 FormACompositor::FormACompositor(const lcn_trusted_qt_host_v1_t* hostTable, QObject* parent)
@@ -612,6 +668,7 @@ FormACompositor::~FormACompositor()
         const ViewKey key = d_->clientsByKey.begin()->first;
         detachClient(key.moduleName, key.instanceId);
     }
+    d_->removeRemains();
 
     d_->xdgShell.reset();
     d_->output.reset();
@@ -750,11 +807,7 @@ void FormACompositor::detachClient(const QString& moduleName, const QString& ins
     }
 
     d_->cleanupRecordSurface(rec.get(), true);
-    if (rec->qClient) {
-        rec->qClient->close();
-    } else if (rec->rawClient) {
-        wl_client_destroy(rec->rawClient);
-    }
+    if (rec->qClient) d_->removeLater(new ClientEnd(rec->qClient));
 }
 
 QWidget* FormACompositor::surfaceWidget(const QString& moduleName, const QString& instanceId) const
@@ -781,7 +834,7 @@ std::uint32_t FormACompositor::pingClient(const QString& moduleName, const QStri
     const std::uint32_t serial = d_->xdgShell->ping(it->second->qClient);
     if (serial != 0) {
         d_->pendingPings.insert(serial, ViewKey{moduleName, instanceId});
-        d_->flushClients();
+        d_->flushLater();
     }
     return serial;
 }
