@@ -23,6 +23,7 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QSocketNotifier>
+#include <QStyleHints>
 #include <QUrl>
 
 #include <unistd.h>
@@ -81,6 +82,8 @@ int main(int argc, char* argv[])
     lcn::qt::sandbox::refuseNativeMenus();
     QGuiApplication app(argc, argv);
     QQuickStyle::setStyle(QStringLiteral("Basic"));
+    // However slow the machine, two clicks at one place are a double click.
+    QGuiApplication::styleHints()->setMouseDoubleClickInterval(60'000);
     lcn::qt::view_kit::initResources();
     lcn::qt::sandbox::refuseViewWindows();
 

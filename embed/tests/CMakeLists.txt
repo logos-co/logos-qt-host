@@ -99,6 +99,7 @@ if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
   target_link_libraries(tst_form_a_e2e PRIVATE
     LcnQt::embed
     lcn_qt_embed_wire
+    Qt6::Quick
     Qt6::Test)
   target_compile_options(tst_form_a_e2e PRIVATE ${LCN_CXX_WARNINGS})
   target_compile_definitions(tst_form_a_e2e PRIVATE

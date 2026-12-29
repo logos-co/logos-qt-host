@@ -7,6 +7,7 @@
 //   - Heartbeat hang detection (viewUnresponsive emitted ONCE while embedder stays responsive,
 //     then viewResponsive on recovery)
 //   - Popups (menu, dialog, combo box, tooltip) get the surface's size, at the start and after a resize
+//   - Clicks, drags, flicks and long presses do in a view what they do in an ordinary window
 //   - Embedder disconnect survival (view child process stays alive without surface)
 //   - View-initiated withdraw -> withdraw_ack cleanup
 
@@ -18,6 +19,8 @@
 #include <QFile>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QQuickItem>
+#include <QQuickView>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QThread>
@@ -31,6 +34,7 @@
 #include <unistd.h>
 
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -179,17 +183,210 @@ struct HelperProcess {
     }
 };
 
+// A page that says what a mouse did in it.
+constexpr char kMouseView[] = R"(import QtQuick
+import QtQuick.Controls.Basic
+Item {
+    id: root
+    width: 800
+    height: 600
+    signal eventFired(string msg)
+    property int said: 0
+    function say(what) { objectName = ++said + " " + what + ";" }
+    Slider {
+        x: 20; y: 20; width: 220; height: 40
+        onPressedChanged: root.say("slider " + (pressed ? "pressed" : "let go") + " at " + value.toFixed(1))
+    }
+    ListView {
+        id: list
+        x: 20; y: 80; width: 200; height: 200
+        model: 100
+        delegate: Item { width: 200; height: 20 }
+        onDragStarted: root.say("list dragged")
+        onDragEnded: root.say("list let go at " + Math.round(contentY))
+        onFlickStarted: root.say("flick")
+        ScrollBar.vertical: ScrollBar {
+            width: 20
+            policy: ScrollBar.AlwaysOn
+            onPressedChanged: root.say("bar " + (pressed ? "pressed" : "let go") + ", list at " + Math.round(list.contentY))
+        }
+    }
+    TextArea {
+        x: 260; y: 20; width: 300; height: 40
+        text: "some words"
+        onReleased: root.say("selected '" + selectedText + "'")
+    }
+    // No long press here: on a slow machine a tap would be one.
+    Item {
+        x: 260; y: 80; width: 100; height: 100
+        TapHandler { longPressThreshold: 0; onTapped: root.say("tap"); onCanceled: root.say("no tap") }
+    }
+    Item {
+        x: 400; y: 80; width: 100; height: 100
+        TapHandler { longPressThreshold: 0.05; onLongPressed: root.say("long press"); onCanceled: root.say("no long press") }
+    }
+    MouseArea {
+        x: 260; y: 200; width: 100; height: 100
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onPressed: mouse => root.say("pressed " + mouse.button + " of " + mouse.buttons)
+        onReleased: mouse => root.say("let go " + mouse.button + " of " + mouse.buttons)
+        onClicked: mouse => root.say("clicked " + mouse.button)
+        onCanceled: root.say("canceled")
+    }
+    Item {
+        x: 400; y: 200; width: 100; height: 100
+        TapHandler { longPressThreshold: 0; acceptedButtons: Qt.LeftButton; onTapped: root.say("tap left") }
+        TapHandler { longPressThreshold: 0; acceptedButtons: Qt.RightButton; onTapped: root.say("tap right") }
+    }
+    MouseArea {
+        x: 700; y: 400; width: 100; height: 100
+        onPressed: root.say("pressed")
+        onReleased: root.say("let go " + (containsMouse ? "inside" : "outside"))
+        onClicked: root.say("clicked")
+        onCanceled: root.say("canceled")
+    }
+    Rectangle {
+        id: box
+        x: 400; y: 320; width: 50; height: 50
+        DragHandler { onActiveChanged: root.say("box " + (active ? "dragged" : "let go at " + [box.x, box.y])) }
+    }
+    Drawer {
+        width: 200
+        height: root.height
+        popupType: Popup.Item
+        modal: false
+        closePolicy: Popup.NoAutoClose
+        enter: null
+        exit: null
+        onAboutToShow: root.say("drawer comes")
+        onOpened: root.say("drawer open")
+        onClosed: root.say("drawer closed")
+    }
+    MouseArea {
+        x: 760; y: 560; width: 40; height: 40
+        onClicked: root.say("end")
+    }
+}
+)";
+
+// One step of a mouse. QEvent::None waits until the page says that it was a long press.
+struct MouseStep {
+    QEvent::Type type = QEvent::None;
+    QPoint at;
+    Qt::MouseButton button = Qt::NoButton;
+};
+using MouseSteps = QList<MouseStep>;
+
+MouseSteps clickAt(QPoint at)
+{
+    return {{QEvent::MouseMove, at, Qt::NoButton}, {QEvent::MouseButtonPress, at, Qt::LeftButton},
+        {QEvent::MouseButtonRelease, at, Qt::LeftButton}};
+}
+
+MouseSteps dragFrom(QPoint from, QPoint to, int moves)
+{
+    MouseSteps steps = clickAt(from);
+    steps.removeLast();
+    for (int i = 1; i <= moves; ++i) {
+        steps.append({QEvent::MouseMove, from + (to - from) * i / moves, Qt::NoButton});
+    }
+    steps.append({QEvent::MouseButtonRelease, to, Qt::LeftButton});
+    return steps;
+}
+
+// Makes the steps in a window, as Qt's own tests do.
+void play(QWindow* window, const MouseSteps& steps, const std::function<void()>& waitForLongPress)
+{
+    for (const MouseStep& step : steps) {
+        QThread::msleep(2);  // A view gets the time of a step from the compositor's clock.
+        if (step.type == QEvent::MouseMove) {
+            QTest::mouseMove(window, step.at, 2);
+        } else if (step.type == QEvent::MouseButtonPress) {
+            QTest::mousePress(window, step.button, Qt::NoModifier, step.at, 2);
+        } else if (step.type == QEvent::MouseButtonRelease) {
+            QTest::mouseRelease(window, step.button, Qt::NoModifier, step.at, 2);
+        } else {
+            waitForLongPress();
+        }
+    }
+}
+
+// What the page says when the steps are made in an ordinary window.
+QString saidInWindow(const char* qml, const MouseSteps& steps)
+{
+    QTemporaryDir dir;
+    QFile f(dir.filePath(QStringLiteral("Page.qml")));
+    if (!f.open(QIODevice::WriteOnly) || f.write(qml) < 0) return {};
+    f.close();
+    QQuickView window(QUrl::fromLocalFile(f.fileName()));
+    QObject* page = window.rootObject();
+    if (page == nullptr) return {};
+    QStringList said;
+    QObject::connect(page, &QObject::objectNameChanged, &window, [&said](const QString& what) { said.append(what); });
+    window.show();
+    if (!QTest::qWaitForWindowExposed(&window)) return {};
+    play(&window, steps, [&said] {
+        (void)QTest::qWaitFor([&said] { return said.join(QLatin1Char(' ')).contains(QLatin1String("long press")); });
+    });
+    return said.join(QLatin1Char(' '));
+}
+
+// A page in a view process of its own. Its widget is 800x600 in the corner of a larger window.
+struct HostedPage {
+    QWidget frame;
+    QTemporaryDir dir;
+    FormACompositor comp;
+    FormAFileService files;
+    FormAChannelHost host{&comp, &files};
+    HelperProcess proc;
+
+    bool open(const char* qml)
+    {
+        const QString mod = QStringLiteral("page");
+        const QString inst = QStringLiteral("inst_page");
+        QFile f(dir.filePath(QStringLiteral("Page.qml")));
+        if (!f.open(QIODevice::WriteOnly) || f.write(qml) < 0) return false;
+        f.close();
+        if (!comp.start() || !proc.start(f.fileName())) return false;
+        host.acceptChannelOnGui(mod, inst, std::move(proc.embChannelFd));
+        if (!QTest::qWaitFor([&] { return comp.surfaceWidget(mod, inst) != nullptr; })) return false;
+        QWidget* view = comp.surfaceWidget(mod, inst);
+        view->setParent(&frame);
+        view->setGeometry(0, 0, 800, 600);
+        view->show();
+        frame.resize(1000, 700);
+        frame.show();
+        return QTest::qWaitForWindowExposed(&frame)
+            && QTest::qWaitFor([&] { return comp.lastFrame(mod, inst).size() == QSize(800, 600); });
+    }
+
+    QWindow* window() const { return frame.windowHandle(); }
+
+    QString said() const
+    {
+        QStringList out;
+        for (const QString& line : QString::fromStdString(proc.statusAccum).split(QLatin1Char('\n'))) {
+            if (line.startsWith(QLatin1String("qml="))) out.append(line.mid(4));
+        }
+        return out.join(QLatin1Char(' '));
+    }
+};
+
 }  // namespace
 
 class TestFormAE2E final : public QObject {
     Q_OBJECT
 
 private slots:
+    // For the ordinary windows; the views run in processes of their own.
+    void initTestCase() { QQuickWindow::setGraphicsApi(QSGRendererInterface::Software); }
     void handshakeAndPreHelloRefusal();
     void twoProcessRenderInputFilesHeartbeatAndWithdraw();
     void formARightClickOpensInViewContextMenu();
     void formAPopupsFillAndStayInTheSurface_data();
     void formAPopupsFillAndStayInTheSurface();
+    void formAMouseIsAsInAnOrdinaryWindow_data();
+    void formAMouseIsAsInAnOrdinaryWindow();
     void embedderDisconnectKeepsViewAlive();
 };
 
@@ -732,6 +929,70 @@ void TestFormAE2E::formAPopupsFillAndStayInTheSurface()
         }
     }
     QVERIFY2(proc.statusAccum.find("refused_window=1") == std::string::npos, proc.statusAccum.c_str());
+}
+
+void TestFormAE2E::formAMouseIsAsInAnOrdinaryWindow_data()
+{
+    QTest::addColumn<MouseSteps>("steps");
+    QTest::addColumn<QString>("outcome");
+    // Whether the outcome depends on how fast the steps follow each other.
+    QTest::addColumn<bool>("quick");
+
+    MouseSteps farTap = clickAt({300, 120});
+    farTap.insert(2, {QEvent::MouseMove, {340, 120}, Qt::NoButton});
+    MouseSteps shakyTap = clickAt({300, 120});
+    shakyTap.insert(2, {QEvent::MouseMove, {303, 120}, Qt::NoButton});
+    MouseSteps longPress = clickAt({450, 120});
+    longPress.insert(2, {QEvent::MouseMove, {453, 120}, Qt::NoButton});
+    longPress.insert(3, MouseStep{});
+    const auto twoButtons = [](QPoint at) {
+        MouseSteps steps = clickAt(at);
+        steps.insert(2, {QEvent::MouseButtonPress, at, Qt::RightButton});
+        steps.append({QEvent::MouseButtonRelease, at, Qt::RightButton});
+        return steps;
+    };
+
+    QTest::newRow("slider") << dragFrom({40, 40}, {200, 40}, 8) << "slider let go at 0.9;" << false;
+    QTest::newRow("scroll bar") << dragFrom({210, 90}, {210, 170}, 8) << "bar let go" << false;
+    QTest::newRow("list") << dragFrom({100, 260}, {100, 160}, 5) << "flick;" << true;
+    QTest::newRow("text") << dragFrom({262, 30}, {550, 30}, 6) << "selected 'some words';" << false;
+    QTest::newRow("word") << clickAt({280, 30}) + clickAt({280, 30}) << "selected 'some';" << false;
+    QTest::newRow("tap") << clickAt({300, 120}) << "1 tap;" << false;
+    QTest::newRow("shaky tap") << shakyTap << "1 tap;" << false;
+    QTest::newRow("tap that becomes a drag") << farTap << "no tap;" << false;
+    QTest::newRow("long press") << longPress << "1 long press;" << false;
+    QTest::newRow("two buttons") << twoButtons({300, 250}) << "pressed 2 of 3;" << false;
+    QTest::newRow("two taps at once") << twoButtons({450, 250}) << "tap left; 2 tap right;" << false;
+    QTest::newRow("let go outside") << dragFrom({750, 450}, {850, 450}, 4) << "let go outside;" << false;
+    QTest::newRow("box") << dragFrom({410, 330}, {510, 430}, 5) << "box let go at 500,420;" << false;
+    QTest::newRow("box, too little to move it") << dragFrom({410, 330}, {413, 330}, 1) << "1 end;" << false;
+    QTest::newRow("drawer") << dragFrom({3, 300}, {183, 300}, 9) << "drawer open;" << false;
+    QTest::newRow("drawer, a short quick pull") << dragFrom({3, 300}, {83, 300}, 4) << "drawer open;" << true;
+}
+
+void TestFormAE2E::formAMouseIsAsInAnOrdinaryWindow()
+{
+    // The measure is Qt itself: a page in a view must say what it says in an ordinary window.
+    QFETCH(MouseSteps, steps);
+    QFETCH(const QString, outcome);
+    QFETCH(const bool, quick);
+    steps += clickAt({780, 580});  // The page says "end".
+
+    const QString inWindow = saidInWindow(kMouseView, steps);
+    QVERIFY2(inWindow.contains(outcome), qPrintable(inWindow));
+
+    // The time between the steps counts for a quick gesture. A machine that is too slow for it does it again.
+    for (;;) {
+        HostedPage page;
+        QVERIFY(page.open(kMouseView));
+        QElapsedTimer sending;
+        sending.start();
+        play(page.window(), steps, [&page] { (void)page.proc.waitForStatusContains("long press;"); });
+        if (quick && sending.elapsed() > 90) continue;
+        QVERIFY2(page.proc.waitForStatusContains(" end;"), page.proc.statusAccum.c_str());
+        QCOMPARE(page.said(), inWindow);
+        break;
+    }
 }
 
 void TestFormAE2E::embedderDisconnectKeepsViewAlive()
