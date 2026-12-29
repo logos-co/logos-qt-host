@@ -23,3 +23,6 @@
 - Linux Form A: menus, dialogs, combo boxes and tooltips of a view open where they belong and at their full size. The
   view's window had an overlay of 0x0, so a popup that takes its width from it was drawn 0 pixels wide, others opened
   in the wrong place, and a modal dialog dimmed and blocked nothing.
+- Linux Form A: a `TapHandler` in a view hears of taps, and with it the design system's right-click menu opens; double
+  clicks arrive; and `Menu.popup()` opens at the pointer, not at 10,10. The view's mouse events went past the part of
+  Qt that notes where a press was.

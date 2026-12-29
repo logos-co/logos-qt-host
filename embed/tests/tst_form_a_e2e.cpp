@@ -20,6 +20,7 @@
 #include <QMouseEvent>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QWidget>
 #include <QtTest/QtTest>
 
@@ -495,13 +496,22 @@ Rectangle {
         return "overlay " + [overlay.x, overlay.y, overlay.width, overlay.height] + " window " + [Window.width, Window.height]
     }
     onOverlayChanged: if (overlay) say("joined " + sizes())
+    // As a themed menu's: it opens by a tap, at the tap.
+    TapHandler {
+        acceptedButtons: Qt.RightButton
+        onTapped: point => menu.popup(point.position.x, point.position.y)
+    }
     MouseArea {
         anchors.fill: parent
-        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
         onClicked: mouse => {
-            if (mouse.button === Qt.RightButton) menu.popup(mouse.x, mouse.y)
-            else if (mouse.button === Qt.MiddleButton) dialog.open()
+            if (mouse.button === Qt.MiddleButton) dialog.open()
             else root.say("page " + root.sizes())
+        }
+        // Opens it at the cursor.
+        onDoubleClicked: {
+            root.say("double click")
+            menu.popup()
         }
     }
     Menu {
@@ -576,7 +586,8 @@ Rectangle {
 void TestFormAE2E::formAPopupsFillAndStayInTheSurface_data()
 {
     QTest::addColumn<QString>("what");
-    for (const char* what : {"overlay", "menu", "menu in the corner", "combo box", "tooltip", "dialog", "open dialog"})
+    for (const char* what : {"overlay", "menu", "menu in the corner", "menu at the cursor", "combo box", "tooltip",
+             "dialog", "open dialog"})
         QTest::newRow(what) << QString::fromLatin1(what);
 }
 
@@ -672,6 +683,17 @@ void TestFormAE2E::formAPopupsFillAndStayInTheSurface()
             QVERIFY2(proc.waitForStatusContains(pushed), proc.statusAccum.c_str());
             QTRY_COMPARE_WITH_TIMEOUT(pixel({wd - 158, ht - 58}), menuColor, 5000);
             QCOMPARE(pixel({wd - 2, ht - 2}), menuColor);
+            click({10, ht - 10}, Qt::LeftButton);
+            QVERIFY2(proc.waitForStatusContains("menu closed;"), proc.statusAccum.c_str());
+        } else if (what == QLatin1String("menu at the cursor")) {
+            // The view hears of a double click, and of the cursor's place.
+            click({wd - 170, 80}, Qt::LeftButton);
+            QThread::msleep(5);
+            click({wd - 170, 80}, Qt::LeftButton);
+            QVERIFY2(proc.waitForStatusContains("double click;"), proc.statusAccum.c_str());
+            QVERIFY2(
+                proc.waitForStatusContains("menu " + numbers({wd - 170, 80, 160, 60}) + ";"), proc.statusAccum.c_str());
+            QTRY_COMPARE_WITH_TIMEOUT(pixel({wd - 168, 82}), menuColor, 5000);
             click({10, ht - 10}, Qt::LeftButton);
             QVERIFY2(proc.waitForStatusContains("menu closed;"), proc.statusAccum.c_str());
         } else if (what == QLatin1String("combo box")) {

@@ -7,10 +7,10 @@
 #include <lcn/qt/ViewWindows.h>
 
 #include <QCoreApplication>
+#include <QCursor>
 #include <QFocusEvent>
 #include <QImage>
 #include <QKeyEvent>
-#include <QMouseEvent>
 #include <QPointF>
 #include <QQuickItem>
 #include <QQuickRenderControl>
@@ -19,6 +19,7 @@
 #include <QSocketNotifier>
 #include <QTimer>
 #include <QWheelEvent>
+#include <private/qhighdpiscaling_p.h>
 #include <qpa/qwindowsysteminterface.h>
 
 #include <wayland-client.h>
@@ -184,14 +185,14 @@ void pointerLeave(void* data, wl_pointer*, std::uint32_t, wl_surface*)
     static_cast<WaylandViewSurface*>(data)->handlePointerLeave();
 }
 
-void pointerMotion(void* data, wl_pointer*, std::uint32_t, wl_fixed_t sx, wl_fixed_t sy)
+void pointerMotion(void* data, wl_pointer*, std::uint32_t time, wl_fixed_t sx, wl_fixed_t sy)
 {
-    static_cast<WaylandViewSurface*>(data)->handlePointerMotion(wl_fixed_to_double(sx), wl_fixed_to_double(sy));
+    static_cast<WaylandViewSurface*>(data)->handlePointerMotion(time, wl_fixed_to_double(sx), wl_fixed_to_double(sy));
 }
 
-void pointerButton(void* data, wl_pointer*, std::uint32_t, std::uint32_t, std::uint32_t btn, std::uint32_t state)
+void pointerButton(void* data, wl_pointer*, std::uint32_t, std::uint32_t time, std::uint32_t btn, std::uint32_t state)
 {
-    static_cast<WaylandViewSurface*>(data)->handlePointerButton(btn, state);
+    static_cast<WaylandViewSurface*>(data)->handlePointerButton(time, btn, state);
 }
 
 void pointerAxis(void* data, wl_pointer*, std::uint32_t, std::uint32_t axis, wl_fixed_t val)
@@ -576,39 +577,47 @@ void WaylandViewSurface::handlePointerEnter(double x, double y)
     pointerInside_ = true;
     pointerX_ = x;
     pointerY_ = y;
-    if (!quickWindow_) return;
-    const QPointF pt(x, y);
-    QMouseEvent ev(QEvent::MouseMove, pt, pt, Qt::NoButton, mouseButtons_, keyMods_);
-    QCoreApplication::sendEvent(quickWindow_.get(), &ev);
+    reportMouse(QEvent::MouseMove, Qt::NoButton);
 }
 
 void WaylandViewSurface::handlePointerLeave() { pointerInside_ = false; }
 
-void WaylandViewSurface::handlePointerMotion(double x, double y)
+void WaylandViewSurface::handlePointerMotion(std::uint32_t time, double x, double y)
 {
+    pointerTime_ = time;
     pointerX_ = x;
     pointerY_ = y;
-    if (!quickWindow_) return;
-    const QPointF pt(x, y);
-    QMouseEvent ev(QEvent::MouseMove, pt, pt, Qt::NoButton, mouseButtons_, keyMods_);
-    QCoreApplication::sendEvent(quickWindow_.get(), &ev);
+    reportMouse(QEvent::MouseMove, Qt::NoButton);
 }
 
-void WaylandViewSurface::handlePointerButton(std::uint32_t button, std::uint32_t state)
+void WaylandViewSurface::handlePointerButton(std::uint32_t time, std::uint32_t button, std::uint32_t state)
 {
     if (!quickWindow_) return;
     const Qt::MouseButton qtBtn = linuxBtnToQt(button);
     if (qtBtn == Qt::NoButton) return;
     const bool pressed = (state == WL_POINTER_BUTTON_STATE_PRESSED);
+    pointerTime_ = time;
     if (pressed) {
         mouseButtons_ |= qtBtn;
     } else {
         mouseButtons_ &= ~qtBtn;
     }
+    // `Menu.popup()` opens a menu at the platform's cursor, which nothing else moves here.
+    QCursor::setPos(QPointF(pointerX_, pointerY_).toPoint());
+    reportMouse(pressed ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease, qtBtn);
+}
+
+void WaylandViewSurface::reportMouse(QEvent::Type type, Qt::MouseButton button)
+{
+    if (!quickWindow_) return;
+    // As a platform plugin reports it. For an event that is only sent to the window Qt does not note where and when a
+    // press was, so a TapHandler, and with it a right-click menu, takes a click for a drag. It makes no double click
+    // either.
+    const QWindow* window = quickWindow_.get();
     const QPointF pt(pointerX_, pointerY_);
-    QMouseEvent ev(
-        pressed ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease, pt, pt, qtBtn, mouseButtons_, keyMods_);
-    QCoreApplication::sendEvent(quickWindow_.get(), &ev);
+    QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(quickWindow_.get(),
+        pointerTime_, QHighDpi::toNativeLocalPosition(pt, window), QHighDpi::toNativeGlobalPosition(pt, window),
+        mouseButtons_, button, type, keyMods_);
 }
 
 void WaylandViewSurface::handlePointerAxis(std::uint32_t axis, double value)

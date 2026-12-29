@@ -12,6 +12,7 @@
 
 #include "ChannelWire.hpp"
 
+#include <QEvent>
 #include <QImage>
 #include <QObject>
 #include <QPointer>
@@ -76,8 +77,8 @@ public:
     void handleSeatCapabilities(std::uint32_t caps);
     void handlePointerEnter(double x, double y);
     void handlePointerLeave();
-    void handlePointerMotion(double x, double y);
-    void handlePointerButton(std::uint32_t button, std::uint32_t state);
+    void handlePointerMotion(std::uint32_t time, double x, double y);
+    void handlePointerButton(std::uint32_t time, std::uint32_t button, std::uint32_t state);
     void handlePointerAxis(std::uint32_t axis, double value);
     void handleKeyboardKeymap(std::uint32_t format, int fd, std::uint32_t size);
     void handleKeyboardEnter();
@@ -103,6 +104,8 @@ private:
     void onWaylandReadable();
     // Gives the window and its content item `configuredSize_`.
     void resizeWindow();
+    // Hands Qt a mouse event at the pointer's position and time.
+    void reportMouse(QEvent::Type type, Qt::MouseButton button);
     void scheduleRender();
     void renderFrame();
     ShmSlot* acquireShmSlot(int width, int height);
@@ -148,6 +151,7 @@ private:
     bool renderPending_ = false;
     bool waitingFrameCallback_ = false;
     bool pointerInside_ = false;
+    std::uint32_t pointerTime_ = 0;
     double pointerX_ = 0.0;
     double pointerY_ = 0.0;
     Qt::MouseButtons mouseButtons_ = Qt::NoButton;
