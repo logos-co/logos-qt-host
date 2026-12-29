@@ -283,8 +283,8 @@ protected:
     void leaveEvent(QEvent* event) override
     {
         QWidget::leaveEvent(event);
-        // The window may lose the pointer while a button is held. The view keeps it, for its drag goes on outside; Qt
-        // sends this again as the button is let go there.
+        // The window may lose the pointer while a button is held. The view keeps it, for its drag goes on outside. Qt
+        // sends this again as the button is let go there, unless the widget has a native window.
         if (QGuiApplication::mouseButtons() == Qt::NoButton) takePointer();
     }
 

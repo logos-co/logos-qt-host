@@ -382,16 +382,17 @@ QString saidInWindow(const char* qml, const MouseSteps& steps)
     return said.join(QLatin1Char(' '));
 }
 
-// A page in a view process of its own. Its widget is 800x600 in the corner of a larger window.
+// A page in a view process of its own. Its widget is 800x600 in the corner of a larger window, or a window itself.
 struct HostedPage {
     QWidget frame;
+    QWidget* view = nullptr;
     QTemporaryDir dir;
     FormACompositor comp;
     FormAFileService files;
     FormAChannelHost host{&comp, &files};
     HelperProcess proc;
 
-    bool open(const char* qml)
+    bool open(const char* qml, bool ownWindow = false)
     {
         const QString mod = QStringLiteral("page");
         const QString inst = QStringLiteral("inst_page");
@@ -401,22 +402,22 @@ struct HostedPage {
         if (!comp.start() || !proc.start(f.fileName())) return false;
         host.acceptChannelOnGui(mod, inst, std::move(proc.embChannelFd));
         if (!QTest::qWaitFor([&] { return comp.surfaceWidget(mod, inst) != nullptr; })) return false;
-        QWidget* view = comp.surfaceWidget(mod, inst);
-        view->setParent(&frame);
+        view = comp.surfaceWidget(mod, inst);
+        if (!ownWindow) view->setParent(&frame);
         view->setGeometry(0, 0, 800, 600);
         view->show();
         frame.resize(1000, 700);
-        frame.show();
-        return QTest::qWaitForWindowExposed(&frame)
+        if (!ownWindow) frame.show();
+        return QTest::qWaitForWindowExposed(window())
             && QTest::qWaitFor([&] { return comp.lastFrame(mod, inst).size() == QSize(800, 600); });
     }
 
-    QWindow* window() const { return frame.windowHandle(); }
+    QWindow* window() const { return view->window()->windowHandle(); }
 
     // The pointer comes into the window, or leaves it: what a platform reports, without a move.
     void enterWindow(QPoint at)
     {
-        QEnterEvent event(at, at, frame.mapToGlobal(at));
+        QEnterEvent event(at, at, window()->mapToGlobal(at));
         QApplication::sendEvent(window(), &event);
     }
 
@@ -460,6 +461,8 @@ private slots:
     void formAMouseIsAsInAnOrdinaryWindow_data();
     void formAMouseIsAsInAnOrdinaryWindow();
     void formAHoverEndsAsThePointerLeaves();
+    void formAHoverEndsWhenLetGoOutsideTheWindow_data();
+    void formAHoverEndsWhenLetGoOutsideTheWindow();
     void embedderDisconnectKeepsViewAlive();
 };
 
@@ -1118,6 +1121,35 @@ void TestFormAE2E::formAHoverEndsAsThePointerLeaves()
     QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, beside);
     QVERIFY2(page.proc.waitForStatusContains("box let go at 880,480;"), heard.c_str());
     QVERIFY2(page.proc.waitForStatusContains("pointer out;"), heard.c_str());
+}
+
+void TestFormAE2E::formAHoverEndsWhenLetGoOutsideTheWindow_data()
+{
+    QTest::addColumn<bool>("ownWindow");
+    QTest::newRow("part of a window") << false;
+    // A widget with a native window of its own does not hear a second time that the pointer has left.
+    QTest::newRow("a window of its own") << true;
+}
+
+void TestFormAE2E::formAHoverEndsWhenLetGoOutsideTheWindow()
+{
+    QFETCH(const bool, ownWindow);
+    HostedPage page;
+    QVERIFY(page.open(kHoverView, ownWindow));
+    const std::string& heard = page.proc.statusAccum;
+    QWindow* window = page.window();
+    const QPoint outside(1100, 500);
+
+    // The window loses the pointer as it goes out with the button held, and the pointer does not come back.
+    QTest::mouseMove(window, {320, 320});
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, {320, 320});
+    QTest::mouseMove(window, {400, 400});
+    QVERIFY2(page.says("box dragged;"), heard.c_str());
+    page.leaveWindow();
+    QTest::mouseMove(window, outside);
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, outside);
+    QVERIFY2(page.says("box let go at 1080,480;"), heard.c_str());
+    QVERIFY2(page.says("pointer out;"), heard.c_str());
 }
 
 void TestFormAE2E::embedderDisconnectKeepsViewAlive()
