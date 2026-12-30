@@ -478,8 +478,9 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     button no other key; Cancel, Esc, Tab and typing work, and Return in a secret field. It begins again with a press
     that came too early, when what was in front of the dialog has gone, and, for the buttons and Return only, when a
     button other than Cancel comes or moves (a click in a list can move them, and the next is the person's). With a
-    press of the mouse its moves and its release are refused too, since a list acts on them, and the focus goes back to
-    where it was, or to Cancel: Qt gives it to the pressed button first, and Space would be the yes later. The press is
+    press of the mouse its moves, its release and its menu are refused too, since a list and a menu's lines act on them,
+    and the focus goes back to where it was, or to Cancel: Qt gives it to the pressed button first, and Space would be
+    the yes later. The press is
     refused and no button is switched off, since that is the dialog's own rule. A press that names the button
     (`click()`, a screen reader's) counts at once. It is opt-in: a dialog that names no Cancel is as before.
   - Not covered: the mouse in a view; `Qt.inputMethod`'s `commit()`, `reset()`, `hide()` and `show()`, which act on the

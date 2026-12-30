@@ -14,6 +14,8 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QSignalSpy>
+#include <QStyleHints>
 #include <QTest>
 #include <QThread>
 #include <QVBoxLayout>
@@ -223,6 +225,43 @@ private slots:
         press();
         release();
         QVERIFY(!d.dialog.isVisible());
+    }
+
+    // Its lines would act at once. On Windows it comes with the release, which can be after the moment.
+    void aRefusedPressBringsNoMenu_data()
+    {
+        QTest::addColumn<Qt::ContextMenuTrigger>("trigger");
+        QTest::newRow("with the press") << Qt::ContextMenuTrigger::Press;
+        QTest::newRow("with the release") << Qt::ContextMenuTrigger::Release;
+    }
+    void aRefusedPressBringsNoMenu()
+    {
+        QFETCH(const Qt::ContextMenuTrigger, trigger);
+        QStyleHints* hints = QGuiApplication::styleHints();
+        const auto restore
+            = qScopeGuard([hints, before = hints->contextMenuTrigger()] { hints->setContextMenuTrigger(before); });
+        hints->setContextMenuTrigger(trigger);
+        SaveDialog d;
+        d.list->setContextMenuPolicy(Qt::CustomContextMenu);
+        const QSignalSpy menus(d.list, &QWidget::customContextMenuRequested);
+        const auto press
+            = [&] { QTest::mousePress(d.dialog.windowHandle(), Qt::RightButton, Qt::NoModifier, d.theFile()); };
+        const auto release
+            = [&] { QTest::mouseRelease(d.dialog.windowHandle(), Qt::RightButton, Qt::NoModifier, d.theFile()); };
+        {
+            const LongMoment longer;
+            QVERIFY(d.open());
+            press();
+            release();
+            QCOMPARE(menus.count(), 0);
+        }
+        press();
+        QTRY_VERIFY_WITH_TIMEOUT(d.takesYes(), 20'000);
+        release();
+        QCOMPARE(menus.count(), 0);
+        press();
+        release();
+        QCOMPARE(menus.count(), 1);
     }
 
     void itLastsAsLongAsADoubleClickMay()

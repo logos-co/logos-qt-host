@@ -6,6 +6,7 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QBasicTimer>
+#include <QContextMenuEvent>
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -470,6 +471,7 @@ protected:
         case QEvent::WindowUnblocked:
         case QEvent::Shortcut:
         case QEvent::KeyPress:
+        case QEvent::ContextMenu:
         case QEvent::MouseMove:
         case QEvent::MouseButtonRelease:
             break;
@@ -506,11 +508,15 @@ protected:
         case QEvent::KeyPress:
             if (!mayBeYes(static_cast<QKeyEvent*>(e), isButton)) return false;
             break;
+        // What belongs to a refused press: a list marks a file for the one, and can open it for the other. Where the
+        // menu comes with the release, that can be after the moment.
         case QEvent::MouseMove:
+            return m_pressRefused && static_cast<QMouseEvent*>(e)->buttons() != Qt::NoButton;
         case QEvent::MouseButtonRelease:
-            // They belong to the press: a list marks a file for the one, and can open it for the other.
-            return static_cast<QMouseEvent*>(e)->buttons() == Qt::NoButton ? std::exchange(m_pressRefused, false)
-                                                                           : m_pressRefused;
+            return m_pressRefused;
+        case QEvent::ContextMenu:
+            if (m_pressRefused && static_cast<QContextMenuEvent*>(e)->reason() == QContextMenuEvent::Mouse) return true;
+            break;
         default:
             m_pressRefused = false;
             break;
@@ -582,7 +588,7 @@ private:
     bool m_seen = false;
     bool m_onlyButtons = false;  // and Return, which presses one
     bool m_lastRound = false;
-    bool m_pressRefused = false;  // and the button is still down
+    bool m_pressRefused = false;  // the last one of the mouse
 };
 
 // The helper: on the dialog, it claims the keys, ends a half-typed shortcut when the dialog becomes
