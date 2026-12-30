@@ -5,6 +5,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QBasicTimer>
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -26,6 +27,7 @@
 #include <QSignalBlocker>
 
 #include <algorithm>
+#include <utility>
 
 // QShortcutMap is Qt's private API, tied to the one Qt this library builds against. On macOS its headers
 // bring in CoreFoundation, whose ConditionalMacros.h defines `pascal` as nothing: included last.
@@ -429,15 +431,147 @@ void closed(const QObject* dialog)
     settle();
 }
 
+// The first moment of a dialog that names its Cancel (TrustedDialog.h). In front of all the program's events while the
+// dialog is shown: its fields and lists take presses too, and some of them are made late.
+class FirstMoment final : public QObject {
+public:
+    explicit FirstMoment(QDialog* dialog) : QObject(dialog), m_dialog(dialog) {}
+
+    void dialogShown()
+    {
+        const QList<QAbstractButton*> buttons = m_dialog->findChildren<QAbstractButton*>();
+        const auto cancel = std::find_if(buttons.begin(), buttons.end(),
+            [](const QAbstractButton* button) { return button->property(kCancelProperty).toBool(); });
+        if (cancel == buttons.end()) return;
+        m_cancel = *cancel;
+        m_seen = false;
+        m_onlyButtons = false;
+        m_time.stop();
+        m_dialog->setProperty(kTakesYesProperty, false);
+        qApp->installEventFilter(this);
+    }
+
+    void dialogHidden()
+    {
+        m_time.stop();
+        qApp->removeEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* e) override
+    {
+        switch (e->type()) {
+        case QEvent::Paint:
+        case QEvent::Show:
+        case QEvent::Move:
+        case QEvent::WindowActivate:
+        case QEvent::WindowUnblocked:
+        case QEvent::Shortcut:
+        case QEvent::KeyPress:
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick:
+            break;
+        default:
+            return false;
+        }
+        auto* widget = qobject_cast<QWidget*>(watched);
+        if (!widget || !isOfTheDialog(widget->window())) return false;
+        const bool isButton = qobject_cast<QAbstractButton*>(widget) != nullptr;
+        switch (e->type()) {
+        case QEvent::Paint:
+            // Not before: a dialog can wait behind another one until it is on the screen.
+            if (!m_seen && widget->window() == m_dialog) {
+                m_seen = true;
+                begin();
+            }
+            return false;
+        case QEvent::Show:
+        case QEvent::Move:
+            // What is under the mouse is new again, but in a list or a field it is not.
+            if (isButton && widget != m_cancel) begin(m_onlyButtons || takesYes());
+            return false;
+        case QEvent::WindowActivate:
+        case QEvent::WindowUnblocked:
+            if (widget == m_dialog) begin();
+            return false;
+        case QEvent::Shortcut:
+            if (!isButton) return false;
+            break;
+        case QEvent::KeyPress:
+            if (!mayBeYes(static_cast<QKeyEvent*>(e), isButton)) return false;
+            break;
+        default:
+            break;
+        }
+        if (widget == m_cancel || takesYes()) return false;
+        if (m_onlyButtons && !isButton && e->type() != QEvent::KeyPress) return false;
+        begin(m_onlyButtons);  // somebody who clicks on and on gets through only after a pause
+        return true;
+    }
+
+    // After the time a last round: a press that waited while the program stood still comes after the timer on some
+    // platforms, and must still be too early.
+    void timerEvent(QTimerEvent*) override
+    {
+        if (std::exchange(m_lastRound, true)) {
+            m_time.stop();
+            m_dialog->setProperty(kTakesYesProperty, true);
+        } else {
+            m_time.start(kLastRoundMs, this);
+        }
+    }
+
+private:
+    static constexpr int kLastRoundMs = 50;
+
+    // The popup of a field's completer too: it hands Return on to its field, and no event filter sees that.
+    bool isOfTheDialog(const QWidget* window) const
+    {
+        const QWidget* field = window->windowType() == Qt::Popup ? window->focusProxy() : nullptr;
+        return window == m_dialog || (field && field->window() == m_dialog);
+    }
+
+    bool mayBeYes(const QKeyEvent* key, bool onAButton) const
+    {
+        if (onAButton) {
+            return key->key() != Qt::Key_Tab && key->key() != Qt::Key_Backtab && !key->matches(QKeySequence::Cancel);
+        }
+        // A field that does not use Return leaves it to the dialog: so it is the focus that counts, not the receiver.
+        const bool enter = key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
+        return enter && !isSecretField(m_dialog->focusWidget());
+    }
+
+    bool takesYes() const { return m_dialog->property(kTakesYesProperty).toBool(); }
+
+    void begin(bool onlyButtons = false)
+    {
+        if (!m_seen) return;
+        m_onlyButtons = onlyButtons;
+        m_dialog->setProperty(kTakesYesProperty, false);
+        m_lastRound = false;
+        m_time.start(firstMomentMs(), this);
+    }
+
+    QDialog* const m_dialog;
+    const QWidget* m_cancel = nullptr;  // compared only
+    QBasicTimer m_time;
+    bool m_seen = false;
+    bool m_onlyButtons = false;  // and Return, which presses one
+    bool m_lastRound = false;
+};
+
 // The helper: on the dialog, it claims the keys, ends a half-typed shortcut when the dialog becomes
 // active, and counts the dialog as open while it is shown.
 class Helper final : public QObject {
 public:
-    explicit Helper(QDialog* dialog) : QObject(dialog), m_dialog(dialog)
+    explicit Helper(QDialog* dialog) : QObject(dialog), m_dialog(dialog), m_firstMoment(new FirstMoment(dialog))
     {
         setObjectName(QLatin1String(kTrustedDialogHelper));
         dialog->installEventFilter(this);
-        if (dialog->isVisible()) opened(dialog);
+        if (dialog->isVisible()) {
+            opened(dialog);
+            m_firstMoment->dialogShown();
+        }
     }
     // Deleted with its dialog (hidden by then: ~QDialog hides it) or alone, a test's control.
     ~Helper() override { closed(m_dialog); }
@@ -452,12 +586,14 @@ protected:
         switch (e->type()) {
         case QEvent::Show:
             opened(dialog);
+            m_firstMoment->dialogShown();
             break;
         case QEvent::Hide:
             // Minimised (a spontaneous Hide), a secret field switched to show its text stays marked, so
             // it is still secret once restored [Fable's second code review §3].
             if (!e->spontaneous()) markSecretFields(dialog, false);
             closed(dialog);
+            if (m_firstMoment) m_firstMoment->dialogHidden();
             break;
         case QEvent::WindowActivate:
             endHalfTypedShortcut();
@@ -478,6 +614,7 @@ private:
     // Its parent, so never dangling here; compared by address only, and read as a QDialog through
     // qobject_cast.
     QObject* const m_dialog;
+    const QPointer<FirstMoment> m_firstMoment;
 };
 
 // IBus places the candidate window only when cursorRectangleChanged is emitted (qibusplatforminputcontext.cpp

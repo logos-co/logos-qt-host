@@ -44,3 +44,6 @@
   this fault; a crash of the app at such a moment is enough.
 - Linux, both forms: the dialogs to open and to save a file that an app asks for are always Qt's own
   (`FormAFileServiceOptions::systemDialogs`). A desktop's dialog came up if the environment named the desktop.
+- A trusted dialog that names its Cancel (`kCancelProperty`) takes no press as a yes in its first moment: the
+  double-click time, and at least half a second. An app chooses when such a dialog comes up, so the second click of a
+  double click or a held Return could be the yes. Cancel works at once. A dialog that names none is as before.

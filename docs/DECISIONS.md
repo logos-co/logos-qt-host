@@ -473,7 +473,14 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
     next of them in turn (`qshortcutmap.cpp`, `ambigCount`), so without rule 5 every other press runs the view's
     `Action` on the same key and the button only takes the focus; under rule 5 the view's turn is dropped
     (`aDialogsMnemonicRunsNoViewAction`, on Linux at 6.12.1).
-  - Not covered: the mouse; `Qt.inputMethod`'s `commit()`, `reset()`, `hide()` and `show()`, which act on the
+  - A dialog that names its Cancel (`kCancelProperty`) has a first moment, the system's double-click time and at least
+    half a second from its first picture on. In it the dialog takes no press of the mouse, no Return or Enter, and on a
+    button no other key; Cancel, Esc, Tab and typing work, and Return in a secret field. It begins again with a press
+    that came too early, when what was in front of the dialog has gone, and, for the buttons and Return only, when a
+    button other than Cancel comes or moves (a click in a list can move them, and the next is the person's). The press
+    is refused and no button is switched off, since that is the dialog's own rule. A press that names the button
+    (`click()`, a screen reader's) counts at once. It is opt-in: a dialog that names no Cancel is as before.
+  - Not covered: the mouse in a view; `Qt.inputMethod`'s `commit()`, `reset()`, `hide()` and `show()`, which act on the
     dialog's input method (a view learns nothing from them).
   - By hand on macOS (`ime_probe`, cocoa, Qt 6.12.1): dead keys compose in a secret field; Japanese composes and
     commits in a field switched to show its text, its candidate list at the field's left edge (the fixed caret)

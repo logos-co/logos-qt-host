@@ -26,6 +26,9 @@ add_subdirectory(sandbox)
 lcn_guard_test(tst_trusted_dialog)
 target_link_libraries(tst_trusted_dialog PRIVATE LcnQt::guard_widgets Qt6::QuickWidgets)
 add_test(NAME trusted_dialog COMMAND tst_trusted_dialog)
+lcn_guard_test(tst_first_moment)
+target_link_libraries(tst_first_moment PRIVATE LcnQt::guard_widgets)
+add_test(NAME first_moment COMMAND tst_first_moment)
 
 # The window guard and the trusted dialog's claim, from the port's view_windows_test (plan §9.8).
 find_package(Qt6 REQUIRED COMPONENTS QuickPrivate QuickTemplates2Private)
@@ -54,4 +57,4 @@ endif()
 
 # The guard's rows, installed with the tests package, so they run once more on the platform's own
 # windows (cocoa, a logged-in session) outside the build's sandbox (q1 item 5 plan, §3); the probe with them.
-install(TARGETS tst_view_windows tst_trusted_dialog ime_probe RUNTIME DESTINATION libexec/lcn-qt-guard-tests)
+install(TARGETS tst_view_windows tst_trusted_dialog tst_first_moment ime_probe RUNTIME DESTINATION libexec/lcn-qt-guard-tests)

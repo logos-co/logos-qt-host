@@ -57,6 +57,7 @@ For each view, before its engine loads anything:
 4. `allowWindow()` for the host's own window, and `refuseDrops()` on the surface.
 
 For each trusted dialog (a password prompt, a confirmation), `lcn::qt::trustDialog()` once. Custom non-`QLineEdit` undo-free secret `QWidget` inputs inside a trusted dialog may set `widget->setProperty(lcn::qt::kSecretFieldProperty, true)` (`"lcnSecretField"`) to receive the same `G1166` caret, focus, and input-method protection (`G1217`, `B1-C2`).
+If something other than the person can bring the dialog about, name the button that says no first: `cancel->setProperty(lcn::qt::kCancelProperty, true)`. The dialog then takes no press as a yes in its first moment (`G1166`).
 
 ## Known limits
 

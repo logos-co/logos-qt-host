@@ -42,6 +42,13 @@
 //   IBus places the candidate window only by it, and would keep the caret of the field the focus came
 //   from, or the field's old place. A QLineEdit stays secret while its dialog is open once it was, through
 //   a "show password" switch; a widget explicitly carrying `lcnSecretField = true` keeps it across reopens.
+// - has a first moment, if one of its buttons is named as the one that says no (`kCancelProperty`). An app can
+//   choose when a dialog comes up, so a press that was meant for the app must not be a yes. Until the dialog was on
+//   the screen for firstMomentMs() and a little more, it refuses a press of the mouse anywhere but on that button,
+//   Return and Enter but in a secret field, and on any other button every key but Tab and Esc. The moment begins
+//   again with a refused press, when the dialog is active again, and, for the buttons and Return only, when another
+//   button comes or moves. No button is switched off, since that is the dialog's own rule, and click() counts at
+//   once. The C table's trust_dialog does the same.
 //
 // What a view can still do: Qt.inputMethod's commit(), reset(), hide() and show() act on the dialog's
 // input method, so a view can disturb an input method in use in the dialog, though it learns nothing from
@@ -53,7 +60,11 @@
 // The helper uses Qt's private shortcut map (Qt6::GuiPrivate), tied to the one Qt the library builds
 // against.
 
+#include <QGuiApplication>
 #include <QObject>
+#include <QStyleHints>
+
+#include <algorithm>
 
 class QDialog;
 class QKeyEvent;
@@ -67,6 +78,17 @@ inline constexpr char kTrustedDialogHelper[] = "lcnTrustedDialog";
 // protected by G1166 input-method caret/signal isolation (also set automatically on QLineEdit
 // children with echoMode() != QLineEdit::Normal).
 inline constexpr char kSecretFieldProperty[] = "lcnSecretField";
+
+// Dynamic Qt property, true on the button of a trusted dialog that says no. A dialog that has one when it is shown has
+// a first moment (above). The default button says nothing about it: in a dialog to save it is "Save".
+inline constexpr char kCancelProperty[] = "lcnCancel";
+
+// Dynamic Qt property of a dialog with a first moment while it is shown: whether the moment is over. To be read.
+inline constexpr char kTakesYesProperty[] = "lcnTakesYes";
+
+// How long the first moment is: the time in which the system still takes a second click for a part of the first one,
+// and at least half a second.
+inline int firstMomentMs() { return std::max(500, QGuiApplication::styleHints()->mouseDoubleClickInterval()); }
 
 // Makes `dialog` a trusted dialog, before it is shown. Once per dialog: a second call returns the
 // helper already there. Needs the application object.
