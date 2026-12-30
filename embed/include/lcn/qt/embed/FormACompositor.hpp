@@ -33,6 +33,7 @@ struct wl_display;
 
 namespace lcn::qt::embed {
 
+// Lives in the GUI thread, with its compositor and its widgets; every call and every slot too.
 class FormACompositor final : public QObject {
     Q_OBJECT
 

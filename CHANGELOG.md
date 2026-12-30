@@ -36,8 +36,8 @@
   with it. The program used freed memory if a view ended while it was being mounted or showed a frame, or just before a
   click on it. All earlier versions with Form A have this fault, and it is set off from the sandboxed side: it was shown
   with view hosts made to end, or to stop reading, at such a moment. `FormACompositor::detachClient` may now be called
-  from a slot of the compositor; the view's widget and its connection go by `deleteLater`. A slot of the compositor must
-  not run an event loop.
+  from a slot of the compositor; the view's widget and its connection go by `deleteLater`. A slot of the compositor, or
+  what an event of the view's widget calls (a listener of the focus, an event filter), must not run an event loop.
 - Linux, both forms: an app that ends while the person is busy in its file dialog no longer takes the program that embeds
   it down. "Replace it?", "Delete it?", "File not found" and two of the dialog's menus are Qt's own event loops inside
   the dialog, and the dialog was deleted under them. All earlier versions with a file dialog that does not block have
