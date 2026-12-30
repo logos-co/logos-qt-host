@@ -38,7 +38,8 @@
   click or a turn of the wheel comes with Shift and Ctrl. And the program no longer ends at the first key where its keyboard files are missing. The keys come by an interface of
   ours, `lcn_view_keyboard_v1`, so this is profile 2: a view host of an earlier version is refused, and the other way
   round (`G1484`). `FormACompositor` has to be started before any other `QWaylandCompositor` of the program, and does not
-  start after one. An embedder needs a key of its own now that takes the keyboard out of a view (profile, §4).
+  start after one. An embedder needs a key of its own now that takes the keyboard out of a view (profile, §4). F6 is the
+  usual one, so an app gives it no meaning.
 - Linux Form A: a view that ends at a bad moment no longer takes the program that embeds it down, and all other views
   with it. The program used freed memory if a view ended while it was being mounted or showed a frame, or just before a
   click on it. All earlier versions with Form A have this fault, and it is set off from the sandboxed side: it was shown

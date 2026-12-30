@@ -823,7 +823,8 @@ bool FormACompositor::start(QString* errOut)
     if (!keepKeysAsTheDesktopSaysThem()) {
         if (errOut) {
             *errOut = QStringLiteral(
-                "something else in this program, such as another QWaylandCompositor, changes the keys that are typed");
+                "something else in this program, such as another QWaylandCompositor, changes the keys that are typed: "
+                "start FormACompositor before it");
         }
         return false;
     }

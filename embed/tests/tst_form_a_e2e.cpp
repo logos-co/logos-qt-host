@@ -31,6 +31,7 @@
 #include <QPushButton>
 #include <QQuickItem>
 #include <QQuickView>
+#include <QShortcut>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QThread>
@@ -664,6 +665,7 @@ private slots:
     void formAWheelTakesEachTurnOfABurst();
     void formAKeysAreAsInAnOrdinaryWindow_data();
     void formAKeysAreAsInAnOrdinaryWindow();
+    void formATheEmbeddersShortcutsComeFirst();
     void formADeadKeys_data();
     void formADeadKeys();
     void formAClicksComeWithTheHeldKeys();
@@ -1488,6 +1490,29 @@ void TestFormAE2E::formAKeysAreAsInAnOrdinaryWindow()
     act(page.window());
     QVERIFY2(page.proc.waitForStatusContains("end;"), page.proc.statusAccum.c_str());
     QCOMPARE(page.said(), asked);
+}
+
+// What takes a person without a mouse out of a view rests on this. The view has a shortcut of its own for Ctrl+F.
+void TestFormAE2E::formATheEmbeddersShortcutsComeFirst()
+{
+    HostedPage page;
+    QStringList taken;
+    for (const QString& keys : {QStringLiteral("F6"), QStringLiteral("Ctrl+F")}) {
+        auto* shortcut = new QShortcut(QKeySequence(keys), &page.frame);
+        connect(shortcut, &QShortcut::activated, this, [&taken, keys] { taken << keys; });
+    }
+    QVERIFY(page.open(kKeyView));
+    QTest::mouseClick(page.window(), Qt::LeftButton, Qt::NoModifier, {700, 300});
+    type(page.window(),
+        typed(Qt::Key_F6, 72, 0xffc3, "") + withCtrl(typed(Qt::Key_F, 41, 'f', "\x06", Qt::ControlModifier))
+            + typed(Qt::Key_A, 38, 'a', "a"));
+    play(page.window(), clickAt({780, 580}), {});
+    QVERIFY2(page.proc.waitForStatusContains("end;"), page.proc.statusAccum.c_str());
+    QCOMPARE(taken, (QStringList{QStringLiteral("F6"), QStringLiteral("Ctrl+F")}));
+    const QString heard = page.said();
+    QVERIFY2(heard.contains(QStringLiteral("text a;")), qPrintable(heard));
+    for (const QString& key : {QString::number(Qt::Key_F6), QString::number(Qt::Key_F), QStringLiteral("find")})
+        QVERIFY2(!heard.contains(QLatin1Char(' ') + key), qPrintable(heard));
 }
 
 // Qt composes only in a field that takes input methods, and an app's field is none to it: what is typed there reaches
