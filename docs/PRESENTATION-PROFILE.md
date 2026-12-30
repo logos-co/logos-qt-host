@@ -423,14 +423,15 @@ This section is that definition for the two ways a view gets a file: picking one
   design's rule, which today's Basecamp enforces]
 - The embedder shows its own file dialog. It names the asking app from its authenticated identity (the view instance
   the channel or the registry entry belongs to), and shows `title` as the app's own text [SPEC BCP l.386]. On macOS
-  the system's dialog is a sheet, which shows no title: there its button names the app's module ("Save for notes_ui"),
-  and the app's own text is not shown [IMPL; G1188].
+  the system's dialog is a sheet, which shows no title: there its button names the app's module ("Save for
+  “notes_ui”"), and the app's own text is not shown [IMPL; G1188].
 - Where Qt draws that dialog (on Linux always), no press counts as "Save" or "Open" in its first moment (§7.6), since
   the app chose the moment and the name. Whether a file is to be replaced is asked in a trusted dialog of its own, with
-  "No" as the default and a first moment too [IMPL; G1188].
+  "No" as the default and a first moment too; the yes is for that file only. The dialog to open a file changes none:
+  it has no "Delete", "Rename" or "New Folder" [IMPL; G1188].
 - The system's own dialog (macOS and Windows) takes a press as soon as it is there. It opens only when no button and no
-  key is down and the last press in the program was a first moment ago. That holds the second click of a double click
-  and a held Return. It does not hold a press that comes after a longer pause [IMPL; G1188].
+  key is down and the last press or release in the program was a first moment ago. That holds the second click of a
+  double click and a held Return. It does not hold a press that comes after a longer pause [IMPL; G1188].
 - One pick or save at a time per view; another while one is under way is refused `busy`.
 - The embedder opens and creates files away from the toolkit's thread, checks after opening that it holds a regular
   file, and closes its own copy of what it hands over once the view has it.

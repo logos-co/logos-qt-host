@@ -21,6 +21,8 @@
 #include <QPointer>
 #include <QProcess>
 #include <QPushButton>
+#include <QScopeGuard>
+#include <QShortcut>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -28,6 +30,9 @@
 #include <QTranslator>
 #include <QTreeView>
 #include <QtTest/QtTest>
+#include <private/qguiapplication_p.h>
+#include <qpa/qplatformdialoghelper.h>
+#include <qpa/qplatformtheme.h>
 #include <qpa/qwindowsysteminterface.h>
 
 #include <algorithm>
@@ -270,8 +275,10 @@ private slots:
     void theSystemsDialogWaitsForThePress_data();
     void theSystemsDialogWaitsForThePress();
     void theSystemsDialogWaitsForTheRelease();
+    void theSystemsDialogWaitsForAHeldKey_data();
     void theSystemsDialogWaitsForAHeldKey();
     void theSystemsDialogMayBeCancelledWhileItWaits();
+    void aDialogThatTheSystemDeclinesIsCancelled();
     void aViewMayEndWhileItsDialogIsOpen();
     void aViewMayEndWhileSomethingIsInFront_data();
     void aViewMayEndWhileSomethingIsInFront();
@@ -571,22 +578,46 @@ void TestFileDialogs::theSystemsDialogWaitsForTheRelease()
     program.request(true);
     QTest::qWait(3 * firstMomentMs());
     QVERIFY(!shown<QFileDialog>());
+    QElapsedTimer sinceTheRelease;
+    sinceTheRelease.start();
     QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, {20, 20});
     QTRY_VERIFY(shown<QFileDialog>());
+    QVERIFY2(sinceTheRelease.elapsed() >= firstMomentMs(), qPrintable(QString::number(sinceTheRelease.elapsed())));
 }
 
 // While the key repeats. One that does not repeat brings no more presses, and its release may never come.
+void TestFileDialogs::theSystemsDialogWaitsForAHeldKey_data()
+{
+    QTest::addColumn<QString>("shortcut");
+    QTest::addColumn<int>("called");
+    QTest::newRow("a key") << QString() << 0;
+    // No window gets the press of such a key.
+    QTest::newRow("a key that a shortcut takes") << "Return" << 1;
+    QTest::newRow("the first key of a shortcut") << "Return, A" << 0;
+    QTest::newRow("the second key of a shortcut") << "A, Return" << 1;
+}
+
 void TestFileDialogs::theSystemsDialogWaitsForAHeldKey()
 {
+    QFETCH(const QString, shortcut);
+    QFETCH(const int, called);
     Program program(true);
     QVERIFY(QTest::qWaitForWindowExposed(program.window.get()));
     QWindow* window = program.window->windowHandle();
+    int taken = 0;
+    const QShortcut theApps(
+        QKeySequence(shortcut), program.window.get(), [&] { ++taken; }, Qt::ApplicationShortcut);
+    if (shortcut.startsWith(QLatin1Char('A'))) {
+        QTest::keyClick(window, Qt::Key_A);
+        QTest::qWait(2 * firstMomentMs());
+    }
     QElapsedTimer sinceThePress;
     sinceThePress.start();
     QTest::keyPress(window, Qt::Key_Return);
+    QCOMPARE(taken, called);
     program.request(true);
     QTRY_VERIFY(shown<QFileDialog>());
-    QVERIFY(sinceThePress.elapsed() >= 2000);
+    QVERIFY2(sinceThePress.elapsed() >= 2000, qPrintable(QString::number(sinceThePress.elapsed())));
     QTest::keyRelease(window, Qt::Key_Return);
 }
 
@@ -606,6 +637,39 @@ void TestFileDialogs::theSystemsDialogMayBeCancelledWhileItWaits()
     program.window.reset();
     QTRY_VERIFY(program.answered(ChannelMsgKind::SaveErr));
     QTest::qWait(3 * firstMomentMs());
+    QVERIFY(!shown<QFileDialog>());
+}
+
+// Then Qt would draw one at the last moment, that names no Cancel and has Qt's own "Replace it?".
+void TestFileDialogs::aDialogThatTheSystemDeclinesIsCancelled()
+{
+    struct Declines final : QPlatformFileDialogHelper {
+        bool defaultNameFilterDisables() const override { return false; }
+        void setDirectory(const QUrl&) override {}
+        QUrl directory() const override { return {}; }
+        void selectFile(const QUrl&) override {}
+        QList<QUrl> selectedFiles() const override { return {}; }
+        void setFilter() override {}
+        void selectNameFilter(const QString&) override {}
+        QString selectedNameFilter() const override { return {}; }
+        void exec() override {}
+        bool show(Qt::WindowFlags, Qt::WindowModality, QWindow*) override { return false; }
+        void hide() override {}
+    };
+    struct Theme final : QPlatformTheme {
+        bool usePlatformNativeDialog(DialogType type) const override { return type == FileDialog; }
+        QPlatformDialogHelper* createPlatformDialogHelper(DialogType) const override { return new Declines; }
+    } theme;
+    const auto restore = qScopeGuard([before = std::exchange(QGuiApplicationPrivate::platform_theme, &theme)] {
+        QGuiApplicationPrivate::platform_theme = before;
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    });
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, false);
+    Program program(true);
+    program.request(true);
+    const auto* dialog = program.window->findChild<QFileDialog*>();
+    QVERIFY(dialog && dialog->findChild<QDialogButtonBox*>() == nullptr);
+    QTRY_VERIFY(program.answered(ChannelMsgKind::SaveErr));
     QVERIFY(!shown<QFileDialog>());
 }
 

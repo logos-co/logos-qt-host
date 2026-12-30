@@ -19,6 +19,7 @@
 #include <QMetaObject>
 #include <QPointer>
 #include <QPushButton>
+#include <QShortcutEvent>
 #include <QThread>
 #include <QTimer>
 #include <QWidget>
@@ -566,8 +567,8 @@ private:
 };
 
 // The system's own dialog takes "Save" and Return as soon as it is there, and cannot be held to a first moment. So it
-// is opened only when what the person pressed for the app is over: no button and no key is down, and the last press was
-// as long ago as a first moment lasts. This follows the presses from the start, since the app asks after one.
+// is opened only when what the person pressed for the app is over: no button and no key is down, and the last press or
+// release was as long ago as a first moment lasts. This follows them from the start, since the app asks after one.
 class Presses final : public QObject {
 public:
     Presses()
@@ -593,20 +594,32 @@ public:
 
     bool eventFilter(QObject* receiver, QEvent* event) override
     {
+        if (event->type() == QEvent::Shortcut) {
+            // Of the later keys of a shortcut with several, nothing else is seen.
+            const QKeySequence& keys = static_cast<QShortcutEvent*>(event)->key();
+            if (keyDown_ == 0 && !keys.isEmpty()) keyDown_ = keys[keys.count() - 1].key();
+            last_.start();
+        }
         if (!receiver->isWindowType()) return false;  // a window gets each press first, and once
         switch (event->type()) {
+        case QEvent::ShortcutOverride:  // comes before the press, and alone if a shortcut takes the key
         case QEvent::KeyPress:
             if (isModifier(event)) break;
             keyDown_ = static_cast<QKeyEvent*>(event)->key();
             last_.start();
             break;
         case QEvent::KeyRelease:
-            if (static_cast<QKeyEvent*>(event)->key() == keyDown_) keyDown_ = 0;
+            if (static_cast<QKeyEvent*>(event)->key() != keyDown_) break;
+            keyDown_ = 0;
+            last_.start();
             break;
         case QEvent::MouseButtonPress:
         case QEvent::MouseButtonDblClick:
+        case QEvent::MouseButtonRelease:  // an app asks at this one, however long the button was down
         case QEvent::TouchBegin:
+        case QEvent::TouchEnd:
         case QEvent::TabletPress:
+        case QEvent::TabletRelease:
             last_.start();
             break;
         default:
@@ -735,7 +748,11 @@ private:
         // [PRESENTATION-PROFILE.md §6 l.203-204] Never `exec()` — open without a nested event loop.
         if (presses_) {
             presses_->whenOver([this] {
-                if (activeDialog_) activeDialog_->open();
+                if (!activeDialog_) return;
+                const bool theSystems = activeDialog_->buttons() == nullptr;
+                activeDialog_->open();
+                // Where the system declines, Qt has drawn one now, without a first moment.
+                if (theSystems && activeDialog_ && activeDialog_->buttons() != nullptr) activeDialog_->reject();
             });
         } else {
             dialog->open();
