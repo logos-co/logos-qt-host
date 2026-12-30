@@ -118,10 +118,10 @@ struct Program {
     std::vector<ChannelMsgKind> answers;
     ScopedFd fd;
 
-    explicit Program(bool systemDialogs = false)
+    explicit Program(bool systemDialogs = false, bool visible = true)
     {
         window->resize(900, 700);
-        window->show();
+        window->setVisible(visible);
         table.size = sizeof(table);
         table.version = LCN_TRUSTED_QT_HOST_VERSION;
         table.trust_dialog
@@ -269,6 +269,7 @@ private slots:
     void theProgramMayEndWhileSomethingIsInFront();
     void onLinuxNoDesktopDrawsTheDialog_data();
     void onLinuxNoDesktopDrawsTheDialog();
+    void onMacTheButtonSaysForWhom();
 };
 
 // "Save" is the default button and the name is there, so the second click of a double click in the app, or a Return
@@ -686,9 +687,41 @@ void TestFileDialogs::onLinuxNoDesktopDrawsTheDialog()
 #endif
 }
 
+constexpr char kForWhom[] = "--for-whom";
+
+// The system's dialog is a sheet there, and shows no title. In a process of its own, on the Mac's real windows; it ends
+// before the dialog opens, so nothing comes on the screen.
+void TestFileDialogs::onMacTheButtonSaysForWhom()
+{
+#if !defined(__APPLE__)
+    QSKIP("the dialog's title says it here");
+#else
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("cocoa"));
+    environment.insert(QStringLiteral("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM"), QStringLiteral("1"));
+    QProcess process;
+    process.setProcessEnvironment(environment);
+    process.start(QCoreApplication::applicationFilePath(), {QString::fromLatin1(kForWhom)});
+    QVERIFY(process.waitForFinished(60'000));
+    const QByteArray errors = process.readAllStandardError();
+    QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0, errors.constData());
+    QCOMPARE(process.readAllStandardOutput(), "the desktop: Save for notes_ui, the desktop: Open for notes_ui, ");
+#endif
+}
+
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
+    if (argc == 2 && std::string_view(argv[1]) == kForWhom) {
+        for (const bool save : {true, false}) {
+            Program program(true, false);
+            program.request(save);
+            const auto* dialog = program.window->findChild<QFileDialog*>();
+            if (dialog == nullptr) return 1;
+            std::printf("%s: %s, ", whoDraws(dialog), qPrintable(dialog->labelText(QFileDialog::Accept)));
+        }
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == kWhoDraws) {
         const QFileDialog anyOther;
         Program program;

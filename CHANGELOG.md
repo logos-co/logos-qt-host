@@ -52,3 +52,5 @@
   suggests the name and "Save" was on from the start, so an app could get a file by a click that was meant for it.
 - macOS, Windows: the system's dialog to open or to save a file for an app opens only when no button and no key is down
   and the last press was a double-click time ago, at least half a second. The app waits that long for its dialog.
+- macOS: the system's dialog to open or to save a file says for which module it is, on its button ("Save for notes_ui").
+  Its title said so, but the dialog is a sheet and shows none.

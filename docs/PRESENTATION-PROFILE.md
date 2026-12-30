@@ -422,7 +422,9 @@ This section is that definition for the two ways a view gets a file: picking one
   open a file dialog over another app, and the person never gives a file to an app they are not looking at. [IMPL; the
   design's rule, which today's Basecamp enforces]
 - The embedder shows its own file dialog. It names the asking app from its authenticated identity (the view instance
-  the channel or the registry entry belongs to), and shows `title` as the app's own text [SPEC BCP l.386].
+  the channel or the registry entry belongs to), and shows `title` as the app's own text [SPEC BCP l.386]. On macOS
+  the system's dialog is a sheet, which shows no title: there its button names the app's module ("Save for notes_ui"),
+  and the app's own text is not shown [IMPL; G1188].
 - Where Qt draws that dialog (on Linux always), no press counts as "Save" or "Open" in its first moment (§7.6), since
   the app chose the moment and the name. Whether a file is to be replaced is asked in a trusted dialog of its own, with
   "No" as the default and a first moment too [IMPL; G1188].

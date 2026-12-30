@@ -699,6 +699,13 @@ private:
             // "Save" is the default button, with a name that the app suggested: no press counts in the first moment.
             buttons->button(QDialogButtonBox::Cancel)->setProperty(kCancelProperty, true);
         }
+#if defined(__APPLE__)
+        if (dialog->buttons() == nullptr) {
+            // The system's dialog is a sheet there, and a sheet shows no title: so its button says for whom it is.
+            const QString label = isSave ? QStringLiteral("Save for %1") : QStringLiteral("Open for %1");
+            dialog->setLabelText(QFileDialog::Accept, label.arg(moduleName));
+        }
+#endif
         trust(hostTable_, dialog);
 
         activeDialog_ = dialog;
