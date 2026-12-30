@@ -450,8 +450,9 @@ private:
             return status(LOGOS_OK);
         };
         vt.connect_remote = [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t,
-                                const std::uint8_t[32], logos_runtime_control_binding_t*,
-                                std::uint64_t*) { return status(LOGOS_ERR_NOT_READY); };
+                                const std::uint8_t[32], logos_runtime_control_binding_t*) {
+            return status(LOGOS_ERR_NOT_READY);
+        };
         vt.release = [](logos_runtime_control_binding_t*) {};
         vt.prepare_call = [](const logos_runtime_control_binding_t* b, const char* method, const std::uint8_t* params,
                               std::size_t len, const logos_async_options_t*, const logos_async_callbacks_t* cb,

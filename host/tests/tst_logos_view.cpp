@@ -528,9 +528,9 @@ struct MockRuntimeControl {
             outRoute->state = binding->state;
             return logos_result_t{LOGOS_OK, nullptr, nullptr, 0u};
         };
-        // connect_remote (6-arg C ABI v7 / RC v5)
+        // connect_remote
         vt.connect_remote = [](const logos_runtime_control_binding_t* binding, const uint8_t*, size_t, const uint8_t[32],
-                                logos_runtime_control_binding_t*, uint64_t*) -> logos_result_t {
+                                logos_runtime_control_binding_t*) -> logos_result_t {
             if (binding && binding->state) static_cast<MockRuntimeControl*>(binding->state)->anyOpCalled.fetch_add(1);
             return logos_result_t{LOGOS_ERR_MODULE, "unused", nullptr, 0u};
         };
@@ -1575,12 +1575,12 @@ int main(int argc, char** argv)
     }
 
     // ========================================================================
-    // Test 7 (Phase 5 / Spec `513c8faa`): C ABI v7, RC vtable v5 `schema_root`
+    // Test 7 (Spec `91b1e4cd`): C ABI v8, RC vtable v6 `schema_root`
     //         verification in `_MODULE_init()`, and IC v2 union `logos_caller_view_t`.
     // ========================================================================
     {
-        static_assert(LOGOS_C_MAPPING_REVISION == 7u, "expected C ABI v7");
-        static_assert(LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION == 5u, "expected RC vtable v5");
+        static_assert(LOGOS_C_MAPPING_REVISION == 8u, "expected C ABI v8");
+        static_assert(LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION == 6u, "expected RC vtable v6");
         static_assert(LOGOS_INVOCATION_CONTEXT_ABI_VERSION == 2u, "expected IC v2");
         static_assert(LOGOS_CALLER_ADMISSION == 3u, "expected LOGOS_CALLER_ADMISSION == 3u");
 
@@ -1594,7 +1594,7 @@ int main(int argc, char** argv)
         lcn::qt_host::setQmlAdapterHostAlive(true);
         CHECK(lcn::qt_host::registerAdapterSurfaceHooks(onTestMount, onTestWithdraw, &ms) == 0);
 
-        // (a) Flipped byte in RC v5 `schema_root` MUST return LOGOS_ERR_VERSION_MISMATCH, null
+        // (a) Flipped byte in RC v6 `schema_root` MUST return LOGOS_ERR_VERSION_MISMATCH, null
         //     context, and call ZERO operations on the rejected binding [SPEC INTERFACE §5.2].
         {
             MockRuntimeControl mockRc;
@@ -1651,7 +1651,7 @@ int main(int argc, char** argv)
             CHECK(mockRc.anyOpCalled.load() == 0);
         }
 
-        // (e) Valid RC v5 binding succeeds cleanly!
+        // (e) Valid RC v6 binding succeeds cleanly!
         {
             MockRuntimeControl mockRc;
             auto goodBind = mockRc.binding();
