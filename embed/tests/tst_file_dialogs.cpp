@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -118,7 +119,8 @@ struct Program {
     std::vector<ChannelMsgKind> answers;
     ScopedFd fd;
 
-    explicit Program(bool systemDialogs = false, bool visible = true)
+    // Without a word about `systemDialogs`, the library's own default decides who draws the dialogs.
+    explicit Program(std::optional<bool> systemDialogs = false, bool visible = true)
     {
         window->resize(900, 700);
         window->setVisible(visible);
@@ -129,7 +131,7 @@ struct Program {
         FormAFileServiceOptions options;
         options.hostTable = &table;
         options.parentWindow = window.get();
-        options.systemDialogs = systemDialogs;
+        if (systemDialogs) options.systemDialogs = *systemDialogs;
         files = std::make_unique<FormAFileService>(options);
         files->setActiveView(kView);
         QFile old(folder.filePath(QStringLiteral("old.txt")));
@@ -714,7 +716,7 @@ int main(int argc, char** argv)
     QApplication app(argc, argv);
     if (argc == 2 && std::string_view(argv[1]) == kForWhom) {
         for (const bool save : {true, false}) {
-            Program program(true, false);
+            Program program(std::nullopt, false);
             program.request(save);
             const auto* dialog = program.window->findChild<QFileDialog*>();
             if (dialog == nullptr) return 1;
@@ -724,7 +726,7 @@ int main(int argc, char** argv)
     }
     if (argc == 2 && std::string_view(argv[1]) == kWhoDraws) {
         const QFileDialog anyOther;
-        Program program;
+        Program program(std::nullopt);
         program.request(true);
         const auto* dialog = shown<QFileDialog>();
         if (dialog == nullptr) return 1;
