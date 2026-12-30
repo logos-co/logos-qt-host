@@ -20,7 +20,18 @@ target_compile_options(tst_form_b_embedder PRIVATE ${LCN_CXX_WARNINGS})
 set_target_properties(tst_form_b_embedder PROPERTIES ENABLE_EXPORTS ON)
 add_test(NAME form_b_embedder COMMAND tst_form_b_embedder)
 
-install(TARGETS tst_form_a_files tst_form_b_embedder
+# 3. The dialogs the file service shows, pressed as a person presses them, with the host's own `trustDialog`: this
+#    program is the process, so it links the one image of the guard, which the library itself never does [G1166, G1188].
+add_executable(tst_file_dialogs tst_file_dialogs.cpp)
+target_link_libraries(tst_file_dialogs PRIVATE
+  LcnQt::embed
+  LcnQt::guard_widgets
+  lcn_qt_embed_wire
+  Qt6::Test)
+target_compile_options(tst_file_dialogs PRIVATE ${LCN_CXX_WARNINGS})
+add_test(NAME file_dialogs COMMAND tst_file_dialogs)
+
+install(TARGETS tst_form_a_files tst_form_b_embedder tst_file_dialogs
   RUNTIME DESTINATION libexec/lcn-qt-embed-tests)
 
 if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
@@ -56,7 +67,7 @@ if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
   add_library(lcn_embed_test_xdg STATIC "${EMBED_XDG_C}" "${EMBED_XDG_H}")
   target_link_libraries(lcn_embed_test_xdg PUBLIC PkgConfig::WAYLAND_CLIENT)
 
-  # 3. Socketless compositor, 6-global filter, first-toplevel-only, hostile wl_shm ftruncate SIGBUS
+  # 4. Socketless compositor, 6-global filter, first-toplevel-only, hostile wl_shm ftruncate SIGBUS
   #    immunity, and trusted-dialog keyboard focus revocation (Q3-C1, Q3-C4, NC2/NC3/NC4/NC7).
   add_executable(tst_form_a_compositor tst_form_a_compositor.cpp)
   target_include_directories(tst_form_a_compositor PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -70,7 +81,7 @@ if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
   target_compile_options(tst_form_a_compositor PRIVATE ${LCN_CXX_WARNINGS})
   add_test(NAME form_a_compositor COMMAND tst_form_a_compositor)
 
-  # 4. Real separate-process Form A view helper (runs WaylandViewSurface + FormAViewHost + QML,
+  # 5. Real separate-process Form A view helper (runs WaylandViewSurface + FormAViewHost + QML,
   #    zero Qt Widgets) spawned by tst_form_a_e2e across a real AF_UNIX socketpair.
   add_executable(tst_form_a_view_helper
     tst_form_a_view_helper.cpp
@@ -92,7 +103,7 @@ if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
     Qt6::QuickControls2)
   target_compile_options(tst_form_a_view_helper PRIVATE ${LCN_CXX_WARNINGS})
 
-  # 5. Two-process Form A E2E: handshake, pre-hello refusal (NC5), wl_shm render, pointer click,
+  # 6. Two-process Form A E2E: handshake, pre-hello refusal (NC5), wl_shm render, pointer click,
   #    TextInput typing over xkb (Q3-C6), active/density, pick/save over SCM_RIGHTS, heartbeat hang
   #    detection, withdraw, and embedder disconnect survival.
   add_executable(tst_form_a_e2e tst_form_a_e2e.cpp)

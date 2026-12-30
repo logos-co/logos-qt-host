@@ -2,11 +2,16 @@
 
 #include "CborMin.hpp"
 
+#include <QAction>
+#include <QApplication>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QMenu>
 #include <QMetaObject>
 #include <QPointer>
+#include <QThread>
+#include <QTimer>
 #include <QWidget>
 
 #include <errno.h>
@@ -449,6 +454,60 @@ QString buildQtNameFilter(const std::vector<FileFilter>& filters)
     return parts.join(QStringLiteral(";;"));
 }
 
+// Qt's file dialog, with an end that is safe while Qt is still inside it. "Replace it?", "Delete it?", "File not
+// found" and some of its menus are on the stack, each in an event loop of its own that Qt runs from within the dialog.
+// They are children of the dialog, and Qt goes on with the dialog when they are closed. An app chooses when it ends, so
+// it may end just then.
+class FileDialog final : public QFileDialog {
+public:
+    explicit FileDialog(QWidget* window) : QFileDialog(window)
+    {
+        if (window == nullptr) return;
+        // The window would delete its children, and the dialog with them.
+        connect(window, &QObject::destroyed, this, [this] {
+            setParent(nullptr, windowFlags());
+            end();
+        });
+    }
+
+    // For the person all of it is gone at once. What Qt asked or warned about ends as if closed: with its "No" or "OK".
+    void end()
+    {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+            // The menu of the side bar has no parent, but its entries have.
+            const QList<QAction*> entries = menu->actions();
+            const QList<QAction*> own = findChildren<QAction*>();
+            if (std::any_of(entries.begin(), entries.end(), [&](QAction* entry) { return own.contains(entry); })) {
+                menu->close();
+            }
+        }
+        const QWidgetList parts = findChildren<QWidget*>();
+        for (QWidget* part : parts) {
+            if (part->isWindow() && part->isVisible()) part->close();
+        }
+        reject();
+        if (QThread::currentThread()->loopLevel() < outermost_) {
+            delete this;  // the program's own loop is over, so there is no later
+        } else {
+            deleteWhenUnused();
+        }
+    }
+
+    // Deletes the dialog once no event loop runs but the program's own.
+    void deleteWhenUnused()
+    {
+        if (QThread::currentThread()->loopLevel() <= outermost_) {
+            deleteLater();
+        } else {
+            connect(qApp, &QCoreApplication::aboutToQuit, this, &QObject::deleteLater, Qt::UniqueConnection);
+            QTimer::singleShot(20, this, [this] { deleteWhenUnused(); });
+        }
+    }
+
+private:
+    const int outermost_ = std::min(1, QThread::currentThread()->loopLevel());  // 0 in a program that runs none
+};
+
 // Default production dialog provider using heap-allocated `QFileDialog::open()` (zero nested
 // event loops) wrapped in `hostTable->trust_dialog` [PRESENTATION-PROFILE.md §6, §7.6, §8.1; Q3-R1].
 class QtFormAFileDialogProvider final : public IFormAFileDialogProvider {
@@ -475,12 +534,11 @@ public:
 
     void cancelActiveDialog() override
     {
-        ++activeToken_;
+        QObject::disconnect(activeFinished_);
         activeDone_ = nullptr;
-        if (QFileDialog* dlg = activeDialog_.data()) {
+        if (FileDialog* dialog = activeDialog_.data()) {
             activeDialog_.clear();
-            dlg->reject();
-            dlg->deleteLater();
+            dialog->end();
         }
     }
 
@@ -490,7 +548,7 @@ private:
     {
         cancelActiveDialog();
 
-        auto* dialog = new QFileDialog(parentWindow_.data());
+        auto* dialog = new FileDialog(parentWindow_.data());
         dialog->setAttribute(Qt::WA_DeleteOnClose, false);
         if (parentWindow_ != nullptr) {
             dialog->setWindowModality(Qt::WindowModal);
@@ -510,15 +568,12 @@ private:
             hostTable_->trust_dialog(hostTable_->host_ctx, dialog);
         }
 
-        const std::uint64_t tok = ++activeToken_;
         activeDialog_ = dialog;
         activeDone_ = std::move(onDone);
 
-        QObject::connect(dialog, &QFileDialog::finished, dialog, [this, dialog, tok](int result) {
-            if (tok != activeToken_) {
-                // Already cancelled via `cancelActiveDialog()`, which owns `deleteLater()`.
-                return;
-            }
+        // `cancelActiveDialog()` disconnects it, and then ends the dialog itself.
+        activeFinished_ = QObject::connect(dialog, &QFileDialog::finished, dialog, [this, dialog](int result) {
+            QObject::disconnect(activeFinished_);  // Qt may still be inside the dialog, and finish it once more
             FileDialogDoneFn cb = std::move(activeDone_);
             activeDone_ = nullptr;
             activeDialog_.clear();
@@ -529,7 +584,7 @@ private:
             } else {
                 res.selectedPath = dialog->selectedFiles().first();
             }
-            dialog->deleteLater();
+            dialog->deleteWhenUnused();
             if (cb) cb(res);
         });
 
@@ -539,9 +594,9 @@ private:
 
     const lcn_trusted_qt_host_v1_t* hostTable_ = nullptr;
     QPointer<QWidget> parentWindow_;
-    QPointer<QFileDialog> activeDialog_;
+    QPointer<FileDialog> activeDialog_;
+    QMetaObject::Connection activeFinished_;
     FileDialogDoneFn activeDone_;
-    std::uint64_t activeToken_ = 0;
 };
 
 struct SaveRecord {

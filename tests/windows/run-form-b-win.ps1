@@ -53,6 +53,7 @@ $tests = @(
   @('form_b_registry', 'tst_form_b_registry.exe'),
   @('form_b_trusted_dialog (NC-P6-8)', 'tst_form_b_trusted_dialog.exe'),
   @('form_a_files (P6-C4)', 'tst_form_a_files.exe'),
+  @('file_dialogs', 'tst_file_dialogs.exe'),
   @('form_b_embedder', 'tst_form_b_embedder.exe')
 )
 

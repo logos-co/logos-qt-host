@@ -17,11 +17,15 @@
 #include "lcn/qt/embed/FormAFileService.hpp"
 
 #include <QApplication>
+#include <QDialogButtonBox>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileDialog>
 #include <QKeyEvent>
+#include <QMessageBox>
 #include <QMouseEvent>
+#include <QPushButton>
 #include <QQuickItem>
 #include <QQuickView>
 #include <QSignalSpy>
@@ -568,6 +572,7 @@ private slots:
     void formAWheelTakesEachTurnOfABurst();
     void formAInputForAViewThatHasJustEnded_data();
     void formAInputForAViewThatHasJustEnded();
+    void formAViewMayCrashWhileItsDialogAsks();
     void formAViewEndedByAListener_data();
     void formAViewEndedByAListener();
     void formAViewThatReadsNothingMore();
@@ -1355,6 +1360,35 @@ void TestFormAE2E::formAInputForAViewThatHasJustEnded()
     if (type == QEvent::KeyPress) QTest::keyClick(window, Qt::Key_A);
     if (type == QEvent::Leave) page.leaveWindow();
     QTRY_VERIFY(page.comp.surfaceWidget(page.mod, page.inst) == nullptr);
+}
+
+// The person said "Save" on a file that exists, and Qt runs an event loop of its own for the question. No bad will is
+// needed: an app that crashes just then ends its dialog too.
+void TestFormAE2E::formAViewMayCrashWhileItsDialogAsks()
+{
+    HostedPage page;
+    QVERIFY(page.open(kWheelView));
+    QFile old(page.dir.filePath(QStringLiteral("e2e-out.txt")));
+    QVERIFY(old.open(QIODevice::WriteOnly));
+    page.host.setActiveView(page.mod, page.inst);
+    page.proc.sendCmd("save");
+    QPointer<QFileDialog> dialog;
+    QTRY_VERIFY((dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())));
+    dialog->setDirectory(page.dir.path());
+
+    bool asked = false;
+    QTimer look;
+    connect(&look, &QTimer::timeout, this, [&] {
+        if (asked || qobject_cast<QMessageBox*>(QApplication::activeModalWidget()) == nullptr) return;
+        asked = true;
+        page.proc.kill();
+    });
+    look.start(10);
+    QTest::mouseClick(dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save), Qt::LeftButton);
+    QTRY_VERIFY(asked);
+    QTRY_VERIFY(!dialog);
+    QVERIFY(QApplication::activeModalWidget() == nullptr);
+    QVERIFY(page.takesTheNext());
 }
 
 void TestFormAE2E::formAViewEndedByAListener_data()
