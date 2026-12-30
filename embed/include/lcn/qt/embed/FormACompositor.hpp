@@ -48,7 +48,7 @@ public:
     FormACompositor& operator=(const FormACompositor&) = delete;
 
     // Starts the socketless QWaylandCompositor, QWaylandXdgShell, and 7-global filter. From here on this program's own
-    // keys are safe from Qt's compositor too, so nobody makes another one before it.
+    // keys are safe from Qt's compositor too. It does not start if the program made another one before.
     bool start(QString* errOut = nullptr);
     bool isRunning() const noexcept;
 

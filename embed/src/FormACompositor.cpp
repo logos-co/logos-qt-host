@@ -168,11 +168,12 @@ void bindViewKeyboard(wl_client* client, void* /*data*/, std::uint32_t version, 
 
 // Qt's compositor takes every key of the whole program and works it out again by a layout of its own, which is `us`: a
 // person with any other keyboard typed wrong letters into the embedder too, and without keyboard files it ended the
-// program [G1484]. It does so in a handler that Qt takes only when there is none yet.
-void keepKeysAsTheDesktopSaysThem()
+// program [G1484]. It does so in a handler that Qt takes only when there is none yet. False when one was there first.
+bool keepKeysAsTheDesktopSaysThem()
 {
     static QWindowSystemEventHandler plain;
     QWindowSystemInterfacePrivate::installWindowSystemEventHandler(&plain);
+    return QWindowSystemInterfacePrivate::eventHandler == &plain;
 }
 
 // What dead keys and the Compose key make of the keys after them, by the table of the person's language. Qt does the
@@ -819,10 +820,17 @@ bool FormACompositor::start(QString* errOut)
 {
     if (d_->running) return true;
 
+    if (!keepKeysAsTheDesktopSaysThem()) {
+        if (errOut) {
+            *errOut = QStringLiteral(
+                "something else in this program, such as another QWaylandCompositor, changes the keys that are typed");
+        }
+        return false;
+    }
+
     EphemeralWaylandSocketGuard sockGuard;
     if (!sockGuard.enter(errOut)) return false;
 
-    keepKeysAsTheDesktopSaysThem();
     d_->compositor = std::make_unique<ViewCompositor>();
     d_->compositor->setUseHardwareIntegrationExtension(false);
     // [Q3-R3] Absolute socket path bypasses `getenv("XDG_RUNTIME_DIR")` in libwayland-server

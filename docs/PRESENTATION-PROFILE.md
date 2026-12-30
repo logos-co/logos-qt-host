@@ -164,6 +164,10 @@ qt_view.config = {
   - A host that asks `wl_seat` for a keyboard all the same gets none, and no layout.
   - **The interface has events only,** in every version of it. What an embedder's Wayland server takes from a view is
     what is left to attack (§9), and this adds nothing to it.
+  - **The embedder has a key of its own that takes the keyboard out of a view.** Tab stays in the view, and a view cannot
+    hand a key back, so without it a person who uses no mouse is shut in. F6 is the usual one.
+  - **The embedder takes no key that typing needs,** such as Ctrl+C, Ctrl+Z or Delete. Its shortcuts come before the view
+    hears of the key, and a field in a view cannot claim one for itself.
 - **The messages after `welcome`:**
   - embedder to view: `active` (whether this view is the one in front, by the embedder's own knowledge; a view shows
     it, and asks for files only while it holds, §8.1); `density` (the person's display density, for the view's
@@ -527,7 +531,11 @@ bound and nothing after the end are the embedder's to enforce, not the view's to
   server is what is left to attack.
 - **Form A takes no input method** (Japanese, Chinese and others) in a view. An input method sees what is typed, and a
   view cannot say yet which of its fields holds a password. A later version of `lcn_view_keyboard_v1` can add the text
-  of one, once a view can.
+  of one, once a view can say that by a message of the channel (§4), not by this interface.
+- **In form A a shortcut that the layout reaches through Shift or another level does not start:** "Ctrl++" on a US
+  keyboard, or Alt and a letter on a Russian one. A view hears which key it was and what was held, and none of the key's
+  other readings. Ctrl and + of the number pad works, and so does Ctrl and a letter. A later version of
+  `lcn_view_keyboard_v1` can send the other readings.
 
 ## 10. Versions
 

@@ -413,6 +413,7 @@ FocusScope {
         onActiveFocusChanged: root.say("second field " + activeFocus)
     }
     Shortcut { sequence: "Ctrl+F"; onActivated: root.say("find") }
+    Shortcut { sequence: "Ctrl++"; onActivated: root.say("larger") }
     MouseArea {
         y: 100; width: 200; height: 200
         onClicked: mouse => root.say("click " + mouse.modifiers)
@@ -1454,6 +1455,9 @@ void TestFormAE2E::formAKeysAreAsInAnOrdinaryWindow_data()
             + typed(Qt::Key_End, 115, 0xff57, "") + withCtrl(typed(Qt::Key_V, 55, 0x6cd, "\x16", Qt::ControlModifier)),
         "text aa;");
     row("a shortcut", withCtrl(typed(Qt::Key_F, 41, 'f', "\x06", Qt::ControlModifier)), "find;");
+    // Where the layout needs Shift for a "+", this is the way: "Ctrl++" does not start in a view there (profile, §9).
+    row("a shortcut, by the number pad",
+        withCtrl(typed(Qt::Key_Plus, 86, 0xffab, "+", Qt::ControlModifier | Qt::KeypadModifier)), "larger;");
     row("keys without a letter", typed(Qt::Key_PageDown, 117, 0xff56, "") + typed(Qt::Key_F5, 71, 0xffc2, ""),
         "down 16777268/0");
     row("the number pad", typed(Qt::Key_5, 84, 0xffb5, "5", Qt::KeypadModifier), "down 53/536870912 \"5\"");

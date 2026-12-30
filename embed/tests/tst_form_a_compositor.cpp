@@ -7,7 +7,7 @@
 //   - Hostile wl_shm ftruncate(unsealed_fd, 0) SIGBUS immunity (Q3-C1, NC7)
 //   - Trusted-dialog keyboard focus revocation via hostTable observer & direct API (Q3-C4, NC4)
 //   - A view hears the keys of its own focus only, and none that went down elsewhere [G1484]
-//   - A key typed into the program's own window stays as the desktop gave it [G1484]
+//   - A key typed into the program's own window stays as the desktop gave it, or it does not start [G1484]
 
 #include "lcn/qt/embed/FormACompositor.hpp"
 #include "lcn-view-keyboard-v1-client-protocol.h"
@@ -17,12 +17,14 @@
 #include <QDir>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QWidget>
 #include <QtTest/QtTest>
 
 #include <qpa/qwindowsysteminterface.h>
+#include <qpa/qwindowsysteminterface_p.h>
 
 #include <wayland-client-core.h>
 #include <wayland-client-protocol.h>
@@ -281,6 +283,7 @@ private slots:
     void trustedDialogFocusRevocation();
     void aViewHearsTheKeysOfItsOwnFocusOnly();
     void theProgramsOwnKeysStayAsTyped();
+    void somethingElseThatChangesTheKeysIsRefused();
 };
 
 void TestFormACompositor::socketlessAndGlobalFilter()
@@ -768,6 +771,20 @@ void TestFormACompositor::theProgramsOwnKeysStayAsTyped()
     }
     QTRY_VERIFY(!field.text().isEmpty());
     QCOMPARE(field.text(), QStringLiteral("ö"));
+}
+
+void TestFormACompositor::somethingElseThatChangesTheKeysIsRefused()
+{
+    QWindowSystemEventHandler*& inPlace = QWindowSystemInterfacePrivate::eventHandler;
+    const auto putBack = qScopeGuard([&inPlace, was = inPlace] { inPlace = was; });
+    QWindowSystemEventHandler another;  // As a `QWaylandCompositor` installs one that is made first.
+    inPlace = &another;
+
+    FormACompositor comp;
+    QString why;
+    QVERIFY(!comp.start(&why));
+    QVERIFY(!comp.isRunning());
+    QVERIFY2(why.contains(QLatin1String("QWaylandCompositor")), qPrintable(why));
 }
 
 QTEST_MAIN(TestFormACompositor)
