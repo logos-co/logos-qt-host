@@ -499,7 +499,7 @@ public:
         if (ended_) return;  // by a press that names a button, while the dialog waits to be deleted
         const QFileInfo file(selectedFiles().value(0));
         if (acceptMode() == AcceptSave && testOption(DontConfirmOverwrite) && file.exists() && !file.isDir()) {
-            askWhetherToReplace(file.fileName());
+            askWhetherToReplace(file);
         } else {
             QFileDialog::accept();
         }
@@ -540,10 +540,11 @@ private:
     }
 
     // As Qt asks it, but as a trusted dialog, so that a press that was meant for "Save" is no yes here either.
-    void askWhetherToReplace(const QString& name)
+    void askWhetherToReplace(const QFileInfo& file)
     {
-        auto* question = new QMessageBox(QMessageBox::Warning, windowTitle(),
-            tr("%1 already exists.\nDo you want to replace it?").arg(name), QMessageBox::Yes | QMessageBox::No, this);
+        const QString text = tr("%1 already exists.\nDo you want to replace it?").arg(file.fileName());
+        auto* question
+            = new QMessageBox(QMessageBox::Warning, windowTitle(), text, QMessageBox::Yes | QMessageBox::No, this);
         question->setOption(QMessageBox::Option::DontUseNativeDialog);
         question->setAttribute(Qt::WA_DeleteOnClose);
         question->setTextFormat(Qt::PlainText);  // the app may have chosen the name
@@ -551,8 +552,10 @@ private:
         question->setEscapeButton(QMessageBox::No);
         question->button(QMessageBox::No)->setProperty(kCancelProperty, true);
         trust(hostTable_, question);
-        connect(question, &QDialog::finished, this, [this](int answer) {
-            if (answer == QMessageBox::Yes && !ended_) QFileDialog::accept();
+        connect(question, &QDialog::finished, this, [this, asked = selectedFiles().value(0)](int answer) {
+            // If that file went away meanwhile, the list has marked the next one, and nobody was asked about it.
+            const bool isTheSame = selectedFiles().value(0) == asked;
+            if (answer == QMessageBox::Yes && isTheSame && !ended_) QFileDialog::accept();
         });
         question->open();
     }
@@ -692,6 +695,7 @@ private:
         } else {
             dialog->setFileMode(QFileDialog::ExistingFile);
             dialog->setAcceptMode(QFileDialog::AcceptOpen);
+            dialog->setOption(QFileDialog::ReadOnly);  // no "Delete", "Rename" and "New Folder"
         }
         const QString nameFilter = buildQtNameFilter(filters);
         if (!nameFilter.isEmpty()) dialog->setNameFilter(nameFilter);

@@ -24,6 +24,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QToolButton>
 #include <QTranslator>
 #include <QTreeView>
 #include <QtTest/QtTest>
@@ -259,9 +260,12 @@ private slots:
     void aNameFromTheAppIsNoYes();
     void typingOnAndReturnIsNoYes();
     void aRefusedClickLeavesTheName();
+    void noMenuComesUnderARefusedClick();
     void aFolderOpensByADoubleClick();
     void aFileIsReplacedOnlyOnAYes();
+    void theYesIsForTheFileThatWasAskedAbout();
     void toOpenAFileThePersonChoosesIt();
+    void toOpenAFileChangesNone();
     void cancelCountsAtOnce();
     void theSystemsDialogWaitsForThePress_data();
     void theSystemsDialogWaitsForThePress();
@@ -348,6 +352,25 @@ void TestFileDialogs::aRefusedClickLeavesTheName()
     QCOMPARE(dialog->focusWidget(), nameField(dialog));
 }
 
+void TestFileDialogs::noMenuComesUnderARefusedClick()
+{
+    const LongMoment longer;
+    Program program;
+    QFileDialog* dialog = program.askOnly(true, "old.txt");
+    QVERIFY(dialog);
+    bool came = false;
+    QTimer look;  // the menu runs an event loop of its own
+    connect(&look, &QTimer::timeout, [&] {
+        if (menuInFront() == nullptr) return;
+        came = true;
+        menuInFront()->close();
+    });
+    look.start(10);
+    QVERIFY(clickOnFile(dialog, QStringLiteral("old.txt"), Qt::RightButton));
+    QTest::qWait(100);
+    QVERIFY(!came);
+}
+
 // The first click makes an "Open" out of "Save". Where that word is long, as in some languages, the buttons move, but
 // the second click is still the person's.
 void TestFileDialogs::aFolderOpensByADoubleClick()
@@ -415,6 +438,38 @@ void TestFileDialogs::aFileIsReplacedOnlyOnAYes()
     QTRY_VERIFY(!question);
 }
 
+// If the file goes away while the question is open, the list marks the next one, and the name follows.
+void TestFileDialogs::theYesIsForTheFileThatWasAskedAbout()
+{
+    Program program;
+    const QString old = program.folder.filePath(QStringLiteral("old.txt"));
+    const QString other = program.folder.filePath(QStringLiteral("other.txt"));
+    QVERIFY(QFile::copy(old, other));
+    QFileDialog* dialog = program.ask(true);
+    QVERIFY(dialog);
+    QVERIFY(clickOnFile(dialog, QStringLiteral("old.txt"), Qt::LeftButton));
+    QTRY_COMPARE(nameField(dialog)->text(), QStringLiteral("old.txt"));
+    QVERIFY(letTheMomentPass(dialog));
+    const auto asksAbout = [&](const QString& name) {
+        click(button(dialog, QDialogButtonBox::Save));
+        auto* question = qobject_cast<QMessageBox*>(boxInFrontOf(dialog));
+        return question && question->text().startsWith(name) && letTheMomentPass(question) ? question : nullptr;
+    };
+    QMessageBox* question = asksAbout(QStringLiteral("old.txt"));
+    QVERIFY(question);
+    QVERIFY(QFile::remove(old));
+    QTRY_COMPARE_WITH_TIMEOUT(nameField(dialog)->text(), QStringLiteral("other.txt"), 20'000);
+    click(question->button(QMessageBox::Yes));
+    QVERIFY(program.answers.empty());
+    QVERIFY(dialog->isVisible());
+
+    QVERIFY(letTheMomentPass(dialog));
+    question = asksAbout(QStringLiteral("other.txt"));
+    QVERIFY(question);
+    click(question->button(QMessageBox::Yes));
+    QTRY_VERIFY(program.answered(ChannelMsgKind::SaveOk));
+}
+
 void TestFileDialogs::toOpenAFileThePersonChoosesIt()
 {
     Program program;
@@ -438,6 +493,22 @@ void TestFileDialogs::toOpenAFileThePersonChoosesIt()
 
     QVERIFY(clickOnFile(dialog, QStringLiteral("old.txt"), Qt::LeftButton, true));
     QTRY_VERIFY(program.answered(ChannelMsgKind::PickOk));
+}
+
+void TestFileDialogs::toOpenAFileChangesNone()
+{
+    Program program;
+    QFileDialog* dialog = program.ask(false);
+    QVERIFY(dialog);
+    QStringList mayChange;
+    QVERIFY(whileInFront(dialog, QStringLiteral("menu of a file"), [&] {
+        for (const QAction* action : menuInFront()->actions()) {
+            if (action->isEnabled() && !action->isSeparator() && !action->isCheckable()) mayChange << action->text();
+        }
+        menuInFront()->close();
+    }));
+    QCOMPARE(mayChange, QStringList());
+    QVERIFY(!dialog->findChild<QToolButton*>(QStringLiteral("newFolderButton"))->isEnabled());
 }
 
 void TestFileDialogs::cancelCountsAtOnce()
