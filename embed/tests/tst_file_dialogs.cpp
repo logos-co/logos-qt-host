@@ -807,7 +807,7 @@ void TestFileDialogs::onMacTheButtonSaysForWhom()
     QVERIFY(process.waitForFinished(60'000));
     const QByteArray errors = process.readAllStandardError();
     QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0, errors.constData());
-    QCOMPARE(process.readAllStandardOutput(), "the desktop: Save for notes_ui, the desktop: Open for notes_ui, ");
+    QCOMPARE(process.readAllStandardOutput(), "the desktop: Save for “notes_ui”, the desktop: Open for “notes_ui”, ");
 #endif
 }
 
