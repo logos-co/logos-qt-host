@@ -426,6 +426,9 @@ This section is that definition for the two ways a view gets a file: picking one
 - Where Qt draws that dialog (on Linux always), no press counts as "Save" or "Open" in its first moment (§7.6), since
   the app chose the moment and the name. Whether a file is to be replaced is asked in a trusted dialog of its own, with
   "No" as the default and a first moment too [IMPL; G1188].
+- The system's own dialog (macOS and Windows) takes a press as soon as it is there. It opens only when no button and no
+  key is down and the last press in the program was a first moment ago. That holds the second click of a double click
+  and a held Return. It does not hold a press that comes after a longer pause [IMPL; G1188].
 - One pick or save at a time per view; another while one is under way is refused `busy`.
 - The embedder opens and creates files away from the toolkit's thread, checks after opening that it holds a regular
   file, and closes its own copy of what it hands over once the view has it.

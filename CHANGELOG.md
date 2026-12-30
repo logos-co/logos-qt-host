@@ -49,3 +49,5 @@
   double click or a held Return could be the yes. Cancel works at once. A dialog that names none is as before.
 - Linux, both forms: "Save", "Open" and "Replace it?" in the file dialogs of an app have that first moment. The app
   suggests the name and "Save" was on from the start, so an app could get a file by a click that was meant for it.
+- macOS, Windows: the system's dialog to open or to save a file for an app opens only when no button and no key is down
+  and the last press was a double-click time ago, at least half a second. The app waits that long for its dialog.

@@ -8,8 +8,12 @@
 #include <QApplication>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
@@ -47,7 +51,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -554,6 +560,82 @@ private:
     const int outermost_ = std::min(1, QThread::currentThread()->loopLevel());  // 0 in a program that runs none
 };
 
+// The system's own dialog takes "Save" and Return as soon as it is there, and cannot be held to a first moment. So it
+// is opened only when what the person pressed for the app is over: no button and no key is down, and the last press was
+// as long ago as a first moment lasts. This follows the presses from the start, since the app asks after one.
+class Presses final : public QObject {
+public:
+    Presses()
+    {
+        qApp->installEventFilter(this);
+        look_.setSingleShot(true);
+        connect(&look_, &QTimer::timeout, this, [this] {
+            const bool wasOver = std::exchange(over_, areOver());
+            if (wasOver && over_) {
+                then_();
+            } else {
+                look_.start(kRoundMs);
+            }
+        });
+    }
+
+    void whenOver(std::function<void()> then)
+    {
+        then_ = std::move(then);
+        over_ = false;
+        look_.start(0);
+    }
+
+    bool eventFilter(QObject* receiver, QEvent* event) override
+    {
+        if (!receiver->isWindowType()) return false;  // a window gets each press first, and once
+        switch (event->type()) {
+        case QEvent::KeyPress:
+            if (isModifier(event)) break;
+            keyDown_ = static_cast<QKeyEvent*>(event)->key();
+            last_.start();
+            break;
+        case QEvent::KeyRelease:
+            if (static_cast<QKeyEvent*>(event)->key() == keyDown_) keyDown_ = 0;
+            break;
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::TouchBegin:
+        case QEvent::TabletPress:
+            last_.start();
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+
+private:
+    // Two rounds must find them over: a press that waited while the program stood still comes in between.
+    static constexpr int kRoundMs = 50;
+    // A key that is down repeats by then, or not at all. Its release may have gone to another program.
+    static constexpr int kKeyRepeatsWithinMs = 2000;
+
+    static bool isModifier(const QEvent* event)
+    {
+        const int key = static_cast<const QKeyEvent*>(event)->key();
+        return key == Qt::Key_Shift || key == Qt::Key_Control || key == Qt::Key_Meta || key == Qt::Key_Alt;
+    }
+
+    bool areOver() const
+    {
+        if (QGuiApplication::mouseButtons() != Qt::NoButton) return false;
+        if (!last_.isValid()) return true;
+        return last_.elapsed() >= std::max(firstMomentMs(), keyDown_ != 0 ? kKeyRepeatsWithinMs : 0);
+    }
+
+    QTimer look_;
+    QElapsedTimer last_;
+    int keyDown_ = 0;
+    bool over_ = false;
+    std::function<void()> then_;
+};
+
 // Default production dialog provider using heap-allocated `QFileDialog::open()` (zero nested
 // event loops) wrapped in `hostTable->trust_dialog` [PRESENTATION-PROFILE.md §6, §7.6, §8.1; Q3-R1].
 class QtFormAFileDialogProvider final : public IFormAFileDialogProvider {
@@ -561,7 +643,7 @@ public:
     explicit QtFormAFileDialogProvider(const FormAFileServiceOptions& options)
         : hostTable_(options.hostTable),
           parentWindow_(options.parentWindow),
-          systemDialogs_(options.systemDialogs)
+          presses_(options.systemDialogs ? std::make_unique<Presses>() : nullptr)
     {
     }
 
@@ -595,7 +677,7 @@ private:
     {
         cancelActiveDialog();
 
-        auto* dialog = new FileDialog(hostTable_, systemDialogs_, parentWindow_.data());
+        auto* dialog = new FileDialog(hostTable_, presses_ != nullptr, parentWindow_.data());
         dialog->setAttribute(Qt::WA_DeleteOnClose, false);
         if (parentWindow_ != nullptr) {
             dialog->setWindowModality(Qt::WindowModal);
@@ -638,12 +720,18 @@ private:
         });
 
         // [PRESENTATION-PROFILE.md §6 l.203-204] Never `exec()` — open without a nested event loop.
-        dialog->open();
+        if (presses_) {
+            presses_->whenOver([this] {
+                if (activeDialog_) activeDialog_->open();
+            });
+        } else {
+            dialog->open();
+        }
     }
 
     const lcn_trusted_qt_host_v1_t* hostTable_ = nullptr;
     QPointer<QWidget> parentWindow_;
-    const bool systemDialogs_;
+    const std::unique_ptr<Presses> presses_;  // none where Qt draws the dialogs
     QPointer<FileDialog> activeDialog_;
     QMetaObject::Connection activeFinished_;
     FileDialogDoneFn activeDone_;

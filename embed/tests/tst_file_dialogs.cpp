@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QCompleter>
 #include <QDialogButtonBox>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QHeaderView>
@@ -24,6 +25,7 @@
 #include <QTimer>
 #include <QTreeView>
 #include <QtTest/QtTest>
+#include <qpa/qwindowsysteminterface.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -114,7 +116,7 @@ struct Program {
     std::vector<ChannelMsgKind> answers;
     ScopedFd fd;
 
-    Program()
+    explicit Program(bool systemDialogs = false)
     {
         window->resize(900, 700);
         window->show();
@@ -125,14 +127,14 @@ struct Program {
         FormAFileServiceOptions options;
         options.hostTable = &table;
         options.parentWindow = window.get();
+        options.systemDialogs = systemDialogs;
         files = std::make_unique<FormAFileService>(options);
         files->setActiveView(kView);
         QFile old(folder.filePath(QStringLiteral("old.txt")));
         if (old.open(QIODevice::WriteOnly)) old.write("old");
     }
 
-    // The app asks. The dialog is there and in the folder of the test, and in its first moment.
-    QFileDialog* askOnly(bool save, const std::string& suggested = "from-the-app.txt")
+    void request(bool save, const std::string& suggested = "from-the-app.txt")
     {
         ChannelMessage request;
         request.kind = save ? ChannelMsgKind::SaveReq : ChannelMsgKind::PickReq;
@@ -150,6 +152,12 @@ struct Program {
         } else {
             files->handlePickReq(kView, module, instance, request, reply);
         }
+    }
+
+    // The app asks. The dialog is there and in the folder of the test, and in its first moment.
+    QFileDialog* askOnly(bool save, const std::string& suggested = "from-the-app.txt")
+    {
+        request(save, suggested);
         auto* dialog = shown<QFileDialog>();
         if (dialog != nullptr) {
             dialog->setDirectory(folder.path());
@@ -241,6 +249,11 @@ private slots:
     void aFileIsReplacedOnlyOnAYes();
     void toOpenAFileThePersonChoosesIt();
     void cancelCountsAtOnce();
+    void theSystemsDialogWaitsForThePress_data();
+    void theSystemsDialogWaitsForThePress();
+    void theSystemsDialogWaitsForTheRelease();
+    void theSystemsDialogWaitsForAHeldKey();
+    void theSystemsDialogMayBeCancelledWhileItWaits();
     void aViewMayEndWhileItsDialogIsOpen();
     void aViewMayEndWhileSomethingIsInFront_data();
     void aViewMayEndWhileSomethingIsInFront();
@@ -374,6 +387,92 @@ void TestFileDialogs::cancelCountsAtOnce()
         click(button(dialog, QDialogButtonBox::Cancel));
         QTRY_VERIFY(program.answered(save ? ChannelMsgKind::SaveErr : ChannelMsgKind::PickErr));
     }
+}
+
+// The system's dialog cannot be pressed here, so in these rows Qt draws it. When it opens is the same.
+void TestFileDialogs::theSystemsDialogWaitsForThePress_data()
+{
+    QTest::addColumn<int>("press");
+    QTest::newRow("a click") << 0;
+    QTest::newRow("a double click") << 1;
+    QTest::newRow("a key") << 2;
+    QTest::newRow("a click that waited while the program stood still") << 3;
+}
+
+void TestFileDialogs::theSystemsDialogWaitsForThePress()
+{
+    QFETCH(const int, press);
+    Program program(true);
+    QVERIFY(QTest::qWaitForWindowExposed(program.window.get()));
+    QWindow* window = program.window->windowHandle();
+    const QPoint at(20, 20);
+    {
+        const LongMoment longer;
+        if (press == 0) QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at);
+        if (press == 1) QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, at);
+        if (press == 2) QTest::keyClick(window, Qt::Key_Return);
+        program.request(true);
+        if (press == 3) {
+            using System = QWindowSystemInterface;
+            const QPoint global = program.window->mapToGlobal(at);
+            System::handleMouseEvent<System::AsynchronousDelivery>(
+                window, at, global, Qt::LeftButton, Qt::LeftButton, QEvent::MouseButtonPress);
+            System::handleMouseEvent<System::AsynchronousDelivery>(
+                window, at, global, Qt::NoButton, Qt::LeftButton, QEvent::MouseButtonRelease);
+            QThread::msleep(200);
+        }
+        QTest::qWait(300);
+        QVERIFY(!shown<QFileDialog>());
+        QVERIFY(program.answers.empty());
+    }
+    QTRY_VERIFY(shown<QFileDialog>());
+}
+
+void TestFileDialogs::theSystemsDialogWaitsForTheRelease()
+{
+    Program program(true);
+    QVERIFY(QTest::qWaitForWindowExposed(program.window.get()));
+    QWindow* window = program.window->windowHandle();
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, {20, 20});
+    program.request(true);
+    QTest::qWait(3 * firstMomentMs());
+    QVERIFY(!shown<QFileDialog>());
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, {20, 20});
+    QTRY_VERIFY(shown<QFileDialog>());
+}
+
+// While the key repeats. One that does not repeat brings no more presses, and its release may never come.
+void TestFileDialogs::theSystemsDialogWaitsForAHeldKey()
+{
+    Program program(true);
+    QVERIFY(QTest::qWaitForWindowExposed(program.window.get()));
+    QWindow* window = program.window->windowHandle();
+    QElapsedTimer sinceThePress;
+    sinceThePress.start();
+    QTest::keyPress(window, Qt::Key_Return);
+    program.request(true);
+    QTRY_VERIFY(shown<QFileDialog>());
+    QVERIFY(sinceThePress.elapsed() >= 2000);
+    QTest::keyRelease(window, Qt::Key_Return);
+}
+
+void TestFileDialogs::theSystemsDialogMayBeCancelledWhileItWaits()
+{
+    Program program(true);
+    QVERIFY(QTest::qWaitForWindowExposed(program.window.get()));
+    QTest::mouseClick(program.window->windowHandle(), Qt::LeftButton, Qt::NoModifier, {20, 20});
+    program.request(true);
+    program.files->cancelViewOperations(kView);
+    QTest::qWait(3 * firstMomentMs());
+    QVERIFY(!shown<QFileDialog>());
+
+    QTest::mouseClick(program.window->windowHandle(), Qt::LeftButton, Qt::NoModifier, {20, 20});
+    program.answers.clear();
+    program.request(true);
+    program.window.reset();
+    QTRY_VERIFY(program.answered(ChannelMsgKind::SaveErr));
+    QTest::qWait(3 * firstMomentMs());
+    QVERIFY(!shown<QFileDialog>());
 }
 
 void TestFileDialogs::aViewMayEndWhileItsDialogIsOpen()
