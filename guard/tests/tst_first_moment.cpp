@@ -9,9 +9,11 @@
 #include <QCompleter>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QElapsedTimer>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QTest>
 #include <QThread>
 #include <QVBoxLayout>
@@ -168,6 +170,71 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(d.takesYes(), 20'000);
         QTest::mouseClick(d.dialog.windowHandle(), Qt::LeftButton, Qt::NoModifier, d.theFile());
         QCOMPARE(d.list->selectedItems().size(), 1);
+    }
+
+    // Qt gives the focus with the press, before the button sees it. On "Save", Space would be the yes after the moment.
+    void aRefusedClickMovesNoFocus()
+    {
+        const LongMoment longer;
+        SaveDialog d;
+        QVERIFY(d.open());
+        d.click(d.save);
+        QCOMPARE(d.dialog.focusWidget(), d.name);
+        d.click(d.save, true);
+        QCOMPARE(d.dialog.focusWidget(), d.name);
+        d.doubleClickTheFile();
+        QCOMPARE(d.dialog.focusWidget(), d.name);
+        d.name->clearFocus();
+        d.click(d.save);
+        QCOMPARE(d.dialog.focusWidget(), d.cancel);
+    }
+
+    // A list goes by its last press, which may be older than the moment, and marks what the mouse is moved to. Where
+    // the desktop opens files with one click, the release is the yes.
+    void aRefusedPressTakesItsReleaseAlong()
+    {
+        SaveDialog d;
+        d.list->setStyleSheet(QStringLiteral("activate-on-singleclick: 1"));
+        const auto press = [&] {
+            QTest::mousePress(d.dialog.windowHandle(), Qt::LeftButton, Qt::NoModifier, d.theFile());
+            QTest::mouseMove(d.dialog.windowHandle(), d.theFile() + QPoint(1, 0));
+        };
+        const auto release = [&] {
+            QTest::mouseRelease(d.dialog.windowHandle(), Qt::LeftButton, Qt::NoModifier, d.theFile() + QPoint(1, 0));
+        };
+        QVERIFY(d.openAndLetTheMomentPass());
+        press();
+        release();
+        QVERIFY(!d.dialog.isVisible());
+        d.list->clearSelection();
+        {
+            const LongMoment longer;
+            QVERIFY(d.open());
+            press();
+            QVERIFY(d.list->selectedItems().isEmpty());
+            release();
+            QVERIFY(d.dialog.isVisible());
+        }
+        d.click(d.save);
+        press();
+        QTRY_VERIFY_WITH_TIMEOUT(d.takesYes(), 20'000);
+        release();
+        QVERIFY(d.dialog.isVisible());
+        press();
+        release();
+        QVERIFY(!d.dialog.isVisible());
+    }
+
+    void itLastsAsLongAsADoubleClickMay()
+    {
+        const int before = QApplication::doubleClickInterval();
+        const auto restore = qScopeGuard([before] { QApplication::setDoubleClickInterval(before); });
+        QApplication::setDoubleClickInterval(2'000);
+        QElapsedTimer sinceItOpened;
+        sinceItOpened.start();
+        SaveDialog d;
+        QVERIFY(d.openAndLetTheMomentPass());
+        QVERIFY2(sinceItOpened.elapsed() >= 2'000, qPrintable(QString::number(sinceItOpened.elapsed())));
     }
 
     // A completer's popup is a window of its own, and hands Return on to its field without an event filter seeing it.

@@ -79,17 +79,25 @@ void choose(QMenu* menu, const QString& entry)
     click(menu, menu->actionGeometry(*chosen).center());
 }
 
-// Clicks on a file in the dialog's list, once the list is read.
-bool clickOnFile(QFileDialog* dialog, const QString& name, Qt::MouseButton button, bool twice = false)
+QListView* listOf(QFileDialog* dialog) { return dialog->findChild<QListView*>(QStringLiteral("listView")); }
+
+// Where a file is in the dialog's list, once the list is read.
+QRect placeOf(QFileDialog* dialog, const QString& name)
 {
-    auto* list = dialog->findChild<QListView*>(QStringLiteral("listView"));
+    QListView* list = listOf(dialog);
     const auto file = [&] {
         const QModelIndexList found = list->model()->match(
             list->model()->index(0, 0, list->rootIndex()), Qt::DisplayRole, name, 1, Qt::MatchExactly);
         return list->visualRect(found.value(0));
     };
-    if (!QTest::qWaitFor([&] { return !file().isEmpty(); })) return false;
-    click(list->viewport(), file().center(), button, twice);
+    return QTest::qWaitFor([&] { return !file().isEmpty(); }) ? file() : QRect();
+}
+
+bool clickOnFile(QFileDialog* dialog, const QString& name, Qt::MouseButton button, bool twice = false)
+{
+    const QRect file = placeOf(dialog, name);
+    if (file.isEmpty()) return false;
+    click(listOf(dialog)->viewport(), file.center(), button, twice);
     return true;
 }
 
@@ -250,6 +258,7 @@ private slots:
     void initTestCase() { QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs); }
     void aNameFromTheAppIsNoYes();
     void typingOnAndReturnIsNoYes();
+    void aRefusedClickLeavesTheName();
     void aFolderOpensByADoubleClick();
     void aFileIsReplacedOnlyOnAYes();
     void toOpenAFileThePersonChoosesIt();
@@ -320,6 +329,25 @@ void TestFileDialogs::typingOnAndReturnIsNoYes()
     QVERIFY(program.answers.empty());
 }
 
+// Qt's list puts the file that is marked into the field for the name, also when the mouse only goes over it with the
+// button down.
+void TestFileDialogs::aRefusedClickLeavesTheName()
+{
+    const LongMoment longer;
+    Program program;
+    QFileDialog* dialog = program.askOnly(true);
+    QVERIFY(dialog);
+    const QRect place = placeOf(dialog, QStringLiteral("old.txt"));
+    QVERIFY(!place.isEmpty());
+    const QPoint file = listOf(dialog)->viewport()->mapTo(dialog, place.center());
+    QTest::mousePress(dialog->windowHandle(), Qt::LeftButton, Qt::NoModifier, file);
+    QTest::mouseMove(dialog->windowHandle(), file + QPoint(1, 0));
+    QTest::mouseRelease(dialog->windowHandle(), Qt::LeftButton, Qt::NoModifier, file + QPoint(1, 0));
+    QCOMPARE(nameField(dialog)->text(), QStringLiteral("from-the-app.txt"));
+    QVERIFY(!listOf(dialog)->selectionModel()->hasSelection());
+    QCOMPARE(dialog->focusWidget(), nameField(dialog));
+}
+
 // The first click makes an "Open" out of "Save". Where that word is long, as in some languages, the buttons move, but
 // the second click is still the person's.
 void TestFileDialogs::aFolderOpensByADoubleClick()
@@ -370,6 +398,7 @@ void TestFileDialogs::aFileIsReplacedOnlyOnAYes()
         QCOMPARE(question->defaultButton(), question->button(QMessageBox::No));
         click(question->button(QMessageBox::Yes));
         QVERIFY(question && question->isVisible());
+        QCOMPARE(question->focusWidget(), question->button(QMessageBox::No));
         click(question->button(QMessageBox::No));
         QTRY_VERIFY(!question);
         QVERIFY(dialog->isVisible());

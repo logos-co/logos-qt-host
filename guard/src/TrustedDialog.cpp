@@ -17,6 +17,7 @@
 #include <QKeySequence>
 #include <QLineEdit>
 #include <QList>
+#include <QMouseEvent>
 #include <QPointer>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -446,6 +447,7 @@ public:
         m_cancel = *cancel;
         m_seen = false;
         m_onlyButtons = false;
+        m_pressRefused = false;
         m_time.stop();
         m_dialog->setProperty(kTakesYesProperty, false);
         qApp->installEventFilter(this);
@@ -468,8 +470,12 @@ protected:
         case QEvent::WindowUnblocked:
         case QEvent::Shortcut:
         case QEvent::KeyPress:
+        case QEvent::MouseMove:
+        case QEvent::MouseButtonRelease:
+            break;
         case QEvent::MouseButtonPress:
         case QEvent::MouseButtonDblClick:
+            if (watched->isWindowType()) m_focus = m_dialog->focusWidget();
             break;
         default:
             return false;
@@ -500,12 +506,22 @@ protected:
         case QEvent::KeyPress:
             if (!mayBeYes(static_cast<QKeyEvent*>(e), isButton)) return false;
             break;
+        case QEvent::MouseMove:
+        case QEvent::MouseButtonRelease:
+            // They belong to the press: a list marks a file for the one, and can open it for the other.
+            return static_cast<QMouseEvent*>(e)->buttons() == Qt::NoButton ? std::exchange(m_pressRefused, false)
+                                                                           : m_pressRefused;
         default:
+            m_pressRefused = false;
             break;
         }
         if (widget == m_cancel || takesYes()) return false;
         if (m_onlyButtons && !isButton && e->type() != QEvent::KeyPress) return false;
         begin(m_onlyButtons);  // somebody who clicks on and on gets through only after a pause
+        if (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseButtonDblClick) {
+            m_pressRefused = true;
+            giveFocusBack();
+        }
         return true;
     }
 
@@ -541,6 +557,13 @@ private:
         return enter && !isSecretField(m_dialog->focusWidget());
     }
 
+    // Qt gives the focus to what is pressed before that sees the press. On a button, Space would be the yes later.
+    void giveFocusBack()
+    {
+        QWidget* before = m_focus ? m_focus : m_cancel;
+        if (before && before != m_dialog->focusWidget()) before->setFocus();
+    }
+
     bool takesYes() const { return m_dialog->property(kTakesYesProperty).toBool(); }
 
     void begin(bool onlyButtons = false)
@@ -549,15 +572,17 @@ private:
         m_onlyButtons = onlyButtons;
         m_dialog->setProperty(kTakesYesProperty, false);
         m_lastRound = false;
-        m_time.start(firstMomentMs(), this);
+        m_time.start(firstMomentMs(), Qt::PreciseTimer, this);  // the others may end early
     }
 
     QDialog* const m_dialog;
-    const QWidget* m_cancel = nullptr;  // compared only
+    QPointer<QWidget> m_cancel;
+    QPointer<QWidget> m_focus;  // when the mouse was pressed
     QBasicTimer m_time;
     bool m_seen = false;
     bool m_onlyButtons = false;  // and Return, which presses one
     bool m_lastRound = false;
+    bool m_pressRefused = false;  // and the button is still down
 };
 
 // The helper: on the dialog, it claims the keys, ends a half-typed shortcut when the dialog becomes

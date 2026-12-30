@@ -45,10 +45,11 @@
 // - has a first moment, if one of its buttons is named as the one that says no (`kCancelProperty`). An app can
 //   choose when a dialog comes up, so a press that was meant for the app must not be a yes. Until the dialog was on
 //   the screen for firstMomentMs() and a little more, it refuses a press of the mouse anywhere but on that button,
-//   Return and Enter but in a secret field, and on any other button every key but Tab and Esc. The moment begins
-//   again with a refused press, when the dialog is active again, and, for the buttons and Return only, when another
-//   button comes or moves. No button is switched off, since that is the dialog's own rule, and click() counts at
-//   once. The C table's trust_dialog does the same.
+//   Return and Enter but in a secret field, and on any other button every key but Tab and Esc. A refused press of the
+//   mouse is refused up to its release, and the focus stays where it was. The moment begins again with a refused
+//   press, when the dialog is active again, and, for the buttons and Return only, when another button comes or moves.
+//   No button is switched off, since that is the dialog's own rule, and click() counts at once. The C table's
+//   trust_dialog does the same.
 //
 // What a view can still do: Qt.inputMethod's commit(), reset(), hide() and show() act on the dialog's
 // input method, so a view can disturb an input method in use in the dialog, though it learns nothing from
