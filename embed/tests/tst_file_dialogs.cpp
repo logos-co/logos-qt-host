@@ -14,14 +14,17 @@
 #include <QListView>
 #include <QMenu>
 #include <QPushButton>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTreeView>
 #include <QtTest/QtTest>
 
 #include <algorithm>
+#include <cstdio>
 #include <functional>
 #include <memory>
+#include <string_view>
 #include <utility>
 
 using namespace lcn::qt;
@@ -211,6 +214,8 @@ private slots:
     void theWindowMayGoWhileSomethingIsInFront();
     void theProgramMayEndWhileSomethingIsInFront_data();
     void theProgramMayEndWhileSomethingIsInFront();
+    void onLinuxNoDesktopDrawsTheDialog_data();
+    void onLinuxNoDesktopDrawsTheDialog();
 };
 
 void TestFileDialogs::aViewMayEndWhileItsDialogIsOpen()
@@ -304,5 +309,60 @@ void TestFileDialogs::theProgramMayEndWhileSomethingIsInFront()
     QVERIFY(!dialog);
 }
 
-QTEST_MAIN(TestFileDialogs)
+constexpr char kWhoDraws[] = "--who-draws";
+
+const char* whoDraws(const QFileDialog* dialog)
+{
+    return dialog->findChild<QDialogButtonBox*>() != nullptr ? "Qt" : "the desktop";
+}
+
+void TestFileDialogs::onLinuxNoDesktopDrawsTheDialog_data()
+{
+    QTest::addColumn<QString>("name");
+    QTest::addColumn<QString>("value");
+    QTest::addColumn<QByteArray>("anyOther");
+    QTest::newRow("GTK") << "XDG_CURRENT_DESKTOP" << "GNOME" << QByteArray("the desktop");
+    // Without the portal's service, as here, Qt draws them all.
+    QTest::newRow("the portal") << "QT_QPA_PLATFORMTHEME" << "xdgdesktopportal" << QByteArray("Qt");
+    QTest::newRow("no name") << "XDG_CURRENT_DESKTOP" << "" << QByteArray("Qt");
+}
+
+// In a process of its own, since Qt reads the desktop's name once. It says who draws any other file dialog, and who the
+// service's.
+void TestFileDialogs::onLinuxNoDesktopDrawsTheDialog()
+{
+#if !defined(__linux__)
+    QSKIP("the system draws the dialog here");
+#else
+    QFETCH(const QString, name);
+    QFETCH(const QString, value);
+    QFETCH(const QByteArray, anyOther);
+    QVERIFY2(qEnvironmentVariableIsSet("DISPLAY"), "a desktop's plugins need a display: run this under Xvfb");
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("xcb"));
+    environment.insert(name, value);
+    QProcess process;
+    process.setProcessEnvironment(environment);
+    process.start(QCoreApplication::applicationFilePath(), {QString::fromLatin1(kWhoDraws)});
+    QVERIFY(process.waitForFinished(60'000));
+    const QByteArray errors = process.readAllStandardError();
+    QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0, errors.constData());
+    QCOMPARE(process.readAllStandardOutput(), anyOther + ", Qt");
+#endif
+}
+
+int main(int argc, char** argv)
+{
+    QApplication app(argc, argv);
+    if (argc == 2 && std::string_view(argv[1]) == kWhoDraws) {
+        const QFileDialog anyOther;
+        Program program;
+        const auto* dialog = program.ask(true);
+        if (dialog == nullptr) return 1;
+        std::printf("%s, %s", whoDraws(&anyOther), whoDraws(dialog));
+        return 0;
+    }
+    TestFileDialogs tests;
+    return QTest::qExec(&tests, argc, argv);
+}
 #include "tst_file_dialogs.moc"

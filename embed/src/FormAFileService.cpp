@@ -460,8 +460,9 @@ QString buildQtNameFilter(const std::vector<FileFilter>& filters)
 // it may end just then.
 class FileDialog final : public QFileDialog {
 public:
-    explicit FileDialog(QWidget* window) : QFileDialog(window)
+    FileDialog(bool drawnByTheSystem, QWidget* window) : QFileDialog(window)
     {
+        if (!drawnByTheSystem) setOption(DontUseNativeDialog);
         if (window == nullptr) return;
         // The window would delete its children, and the dialog with them.
         connect(window, &QObject::destroyed, this, [this] {
@@ -512,9 +513,10 @@ private:
 // event loops) wrapped in `hostTable->trust_dialog` [PRESENTATION-PROFILE.md §6, §7.6, §8.1; Q3-R1].
 class QtFormAFileDialogProvider final : public IFormAFileDialogProvider {
 public:
-    QtFormAFileDialogProvider(const lcn_trusted_qt_host_v1_t* hostTable, QWidget* parentWindow)
-        : hostTable_(hostTable),
-          parentWindow_(parentWindow)
+    explicit QtFormAFileDialogProvider(const FormAFileServiceOptions& options)
+        : hostTable_(options.hostTable),
+          parentWindow_(options.parentWindow),
+          systemDialogs_(options.systemDialogs)
     {
     }
 
@@ -548,7 +550,7 @@ private:
     {
         cancelActiveDialog();
 
-        auto* dialog = new FileDialog(parentWindow_.data());
+        auto* dialog = new FileDialog(systemDialogs_, parentWindow_.data());
         dialog->setAttribute(Qt::WA_DeleteOnClose, false);
         if (parentWindow_ != nullptr) {
             dialog->setWindowModality(Qt::WindowModal);
@@ -594,6 +596,7 @@ private:
 
     const lcn_trusted_qt_host_v1_t* hostTable_ = nullptr;
     QPointer<QWidget> parentWindow_;
+    const bool systemDialogs_;
     QPointer<FileDialog> activeDialog_;
     QMetaObject::Connection activeFinished_;
     FileDialogDoneFn activeDone_;
@@ -1366,8 +1369,7 @@ FormAFileService::FormAFileService(
     if (dialogProvider) {
         d_->dialogProvider = std::move(dialogProvider);
     } else {
-        d_->dialogProvider
-            = std::make_unique<QtFormAFileDialogProvider>(d_->options.hostTable, d_->options.parentWindow);
+        d_->dialogProvider = std::make_unique<QtFormAFileDialogProvider>(d_->options);
     }
 }
 

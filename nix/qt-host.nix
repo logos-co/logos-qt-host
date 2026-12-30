@@ -142,7 +142,8 @@ let
       nativeBuildInputs = [
         hostPkgs.cmake
         hostPkgs.ninja
-      ] ++ lib.optionals withWayland linuxWaylandNative;
+      ] ++ lib.optionals withWayland linuxWaylandNative
+        ++ lib.optional (tests && isLinux) hostPkgs.xvfb-run;
       buildInputs = [
         guardPkg
         viewKitQmlPkg
@@ -175,11 +176,13 @@ let
         export QML_IMPORT_PATH=$QML2_IMPORT_PATH
         ${lib.optionalString isLinux ''
           export QT_PLUGIN_PATH=${qtPluginsDir}
+          # tst_file_dialogs starts itself once more as a program on a GTK desktop, whose dialog needs its settings.
+          export GSETTINGS_SCHEMA_DIR=${hostPkgs.glib.getSchemaPath hostPkgs.gtk3}
         ''}
         ${lib.optionalString sanitize ''
           export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
         ''}
-        ctest --output-on-failure
+        ${lib.optionalString isLinux "xvfb-run -a "}ctest --output-on-failure
         runHook postCheck
       '';
     };

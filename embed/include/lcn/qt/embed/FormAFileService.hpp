@@ -46,7 +46,8 @@ QString formatFormAFileDialogTitle(
 
 // Asynchronous, non-blocking pluggable file dialog provider [PRESENTATION-PROFILE.md §6 l.203-204].
 // Default implementation uses heap-allocated `QFileDialog::open()` (never `exec()`) wrapped with
-// `hostTable->trust_dialog` (when available). Tests inject deterministic non-blocking providers.
+// `hostTable->trust_dialog` (when available), on Linux always Qt's own dialog. Tests inject deterministic non-blocking
+// providers.
 class IFormAFileDialogProvider {
 public:
     virtual ~IFormAFileDialogProvider() = default;
@@ -59,6 +60,14 @@ public:
     virtual void cancelActiveDialog() = 0;
 };
 
+// Whether the system draws the file dialogs where it can, or always Qt. Not on Linux: which desktop's dialog came up
+// there would hang on names in the environment, and none of them can be held to §7.6.
+#if defined(__linux__)
+inline constexpr bool kSystemDialogs = false;
+#else
+inline constexpr bool kSystemDialogs = true;
+#endif
+
 struct FormAFileServiceOptions {
     QString saveRecordsPath; // Path for atomic crash-recovery SaveRecords file (empty disables disk persistence)
     QString deploymentToken = QStringLiteral("form-a");
@@ -66,6 +75,7 @@ struct FormAFileServiceOptions {
     int saveIdleTimeoutMs = 30000;                                 // Default 30 s without pipe progress
     const lcn_trusted_qt_host_v1_t* hostTable = nullptr;
     QWidget* parentWindow = nullptr; // Optional embedder window for Qt::WindowModal file dialogs [§7.6]
+    bool systemDialogs = kSystemDialogs;
 };
 
 // Callback invoked on the Qt GUI thread to send a Form A protocol reply (with optional fd) back

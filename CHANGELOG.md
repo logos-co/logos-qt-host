@@ -42,3 +42,5 @@
   it down. "Replace it?", "Delete it?", "File not found" and two of the dialog's menus are Qt's own event loops inside
   the dialog, and the dialog was deleted under them. All earlier versions with a file dialog that does not block have
   this fault; a crash of the app at such a moment is enough.
+- Linux, both forms: the dialogs to open and to save a file that an app asks for are always Qt's own
+  (`FormAFileServiceOptions::systemDialogs`). A desktop's dialog came up if the environment named the desktop.
