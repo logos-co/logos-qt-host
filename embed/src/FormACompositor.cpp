@@ -19,6 +19,7 @@
 #include <QtWaylandCompositor/QWaylandBufferRef>
 #include <QtWaylandCompositor/QWaylandClient>
 #include <QtWaylandCompositor/QWaylandCompositor>
+#include <QtWaylandCompositor/QWaylandKeyboard>
 #include <QtWaylandCompositor/QWaylandOutput>
 #include <QtWaylandCompositor/QWaylandOutputMode>
 #include <QtWaylandCompositor/QWaylandSeat>
@@ -237,6 +238,19 @@ private:
     xkb_compose_state* state_ = nullptr;
 };
 
+// Qt's would tell every view that asks `wl_seat` for it a layout [G1484]. The seat still has one, for Qt uses it
+// unasked when the program goes into the background.
+class NobodysKeyboard final : public QWaylandKeyboard {
+public:
+    using QWaylandKeyboard::QWaylandKeyboard;
+    void addClient(QWaylandClient* /*client*/, std::uint32_t /*id*/, std::uint32_t /*version*/) override {}
+};
+
+class ViewCompositor final : public QWaylandCompositor {
+protected:
+    QWaylandKeyboard* createKeyboardDevice(QWaylandSeat* seat) override { return new NobodysKeyboard(seat); }
+};
+
 // Closes a client's connection as it goes itself, so that `deleteLater` can say when.
 class ClientEnd final : public QObject {
 public:
@@ -425,7 +439,7 @@ protected:
     {
         QWidget::enterEvent(event);
         // Also when the pointer does not move after it: a wheel scrolls only the view that has the pointer.
-        movePointer(event->position(), QGuiApplication::keyboardModifiers());
+        movePointer(event->position(), heldForMove(QGuiApplication::keyboardModifiers()));
     }
 
     void leaveEvent(QEvent* event) override
@@ -436,7 +450,10 @@ protected:
         if (QGuiApplication::mouseButtons() == Qt::NoButton) takePointer();
     }
 
-    void mouseMoveEvent(QMouseEvent* event) override { movePointer(event->position(), event->modifiers()); }
+    void mouseMoveEvent(QMouseEvent* event) override
+    {
+        movePointer(event->position(), heldForMove(event->modifiers()));
+    }
 
     void mousePressEvent(QMouseEvent* event) override
     {
@@ -484,6 +501,12 @@ protected:
     void keyReleaseEvent(QKeyEvent* event) override { forwardKey(event); }
 
 private:
+    // A view that the person does not type into would learn when they type a capital elsewhere.
+    Qt::KeyboardModifiers heldForMove(Qt::KeyboardModifiers held) const
+    {
+        return impl_ && rec_ && impl_->typedInto == rec_ ? held : Qt::KeyboardModifiers{};
+    }
+
     void movePointer(const QPointF& pos, Qt::KeyboardModifiers held)
     {
         if (!impl_ || !rec_ || !rec_->view || !impl_->compositor) return;
@@ -800,7 +823,7 @@ bool FormACompositor::start(QString* errOut)
     if (!sockGuard.enter(errOut)) return false;
 
     keepKeysAsTheDesktopSaysThem();
-    d_->compositor = std::make_unique<QWaylandCompositor>();
+    d_->compositor = std::make_unique<ViewCompositor>();
     d_->compositor->setUseHardwareIntegrationExtension(false);
     // [Q3-R3] Absolute socket path bypasses `getenv("XDG_RUNTIME_DIR")` in libwayland-server
     // without mutating process-global `environ`.

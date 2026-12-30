@@ -51,6 +51,7 @@ struct RawClientState {
     wl_compositor* compositor = nullptr;
     wl_shm* shm = nullptr;
     lcn_view_keyboard_v1* keyboard = nullptr;
+    wl_seat* seat = nullptr;
     xdg_wm_base* wmBase = nullptr;
     std::set<std::string> globals;
     std::atomic<int> closeCount{0};
@@ -81,9 +82,19 @@ void onKbKey(void* data, lcn_view_keyboard_v1*, std::uint32_t state, std::uint32
     auto* st = static_cast<RawClientState*>(data);
     static const QStringList states{QStringLiteral("up"), QStringLiteral("down"), QStringLiteral("again")};
     if (state == LCN_VIEW_KEYBOARD_V1_KEY_STATE_PRESSED) st->keyPressCount.fetch_add(1);
-    st->heard.append(QStringLiteral("%1 %2 %3").arg(states.at(static_cast<int>(state)), QChar(key), QString::fromUtf8(text)));
+    st->heard.append(
+        QStringLiteral("%1 %2 %3").arg(states.at(static_cast<int>(state)), QChar(key), QString::fromUtf8(text)));
 }
 const lcn_view_keyboard_v1_listener kKbListener = {onKbEnter, onKbLeave, onKbModifiers, onKbKey};
+
+// Wayland's own keyboard, which no view gets [G1484].
+template <typename... Said> void onSeatKeyboard(void* data, wl_keyboard*, Said...)
+{
+    static_cast<RawClientState*>(data)->heard.append(QStringLiteral("something by wl_keyboard"));
+}
+const wl_keyboard_listener kSeatKeyboardListener
+    = {onSeatKeyboard, onSeatKeyboard, onSeatKeyboard, onSeatKeyboard, onSeatKeyboard, onSeatKeyboard};
+
 
 void onRegistryGlobal(
     void* data, wl_registry* reg, std::uint32_t name, const char* iface, std::uint32_t version)
@@ -95,9 +106,12 @@ void onRegistryGlobal(
     } else if (std::strcmp(iface, wl_shm_interface.name) == 0) {
         st->shm = static_cast<wl_shm*>(wl_registry_bind(reg, name, &wl_shm_interface, 1));
     } else if (std::strcmp(iface, lcn_view_keyboard_v1_interface.name) == 0) {
-        st->keyboard = static_cast<lcn_view_keyboard_v1*>(
-            wl_registry_bind(reg, name, &lcn_view_keyboard_v1_interface, version));
+        st->keyboard
+            = static_cast<lcn_view_keyboard_v1*>(wl_registry_bind(reg, name, &lcn_view_keyboard_v1_interface, version));
         lcn_view_keyboard_v1_add_listener(st->keyboard, &kKbListener, st);
+    } else if (std::strcmp(iface, wl_seat_interface.name) == 0) {
+        st->seat = static_cast<wl_seat*>(
+            wl_registry_bind(reg, name, &wl_seat_interface, std::min<std::uint32_t>(version, 5)));
     } else if (std::strcmp(iface, xdg_wm_base_interface.name) == 0) {
         st->wmBase = static_cast<xdg_wm_base*>(wl_registry_bind(reg, name, &xdg_wm_base_interface, 1));
     }
@@ -680,6 +694,8 @@ void TestFormACompositor::aViewHearsTheKeysOfItsOwnFocusOnly()
     RawView b(comp.attachClient(QStringLiteral("mod_b"), QStringLiteral("inst_b")));
     QVERIFY(a.open());
     QVERIFY(b.open());
+    // A host asks for Wayland's own keyboard all the same. It would say the person's layout.
+    wl_keyboard_add_listener(wl_seat_get_keyboard(a.st.seat), &kSeatKeyboardListener, &a.st);
     QLineEdit field(&frame);
     QPointer<QWidget> viewA = comp.surfaceWidget(QStringLiteral("mod_a"), QStringLiteral("inst_a"));
     QPointer<QWidget> viewB = comp.surfaceWidget(QStringLiteral("mod_b"), QStringLiteral("inst_b"));
@@ -693,9 +709,9 @@ void TestFormACompositor::aViewHearsTheKeysOfItsOwnFocusOnly()
             sign != 0 ? QString() : QString(QChar(static_cast<char16_t>(k)).toLower()), again);
         QApplication::sendEvent(QApplication::focusWidget(), &event);
     };
-    const auto hold = [&viewB](Qt::KeyboardModifiers held) {
+    const auto moveOver = [](QWidget* view, Qt::KeyboardModifiers held) {
         QMouseEvent move(QEvent::MouseMove, QPointF(5, 5), QPointF(5, 5), Qt::NoButton, Qt::NoButton, held);
-        QApplication::sendEvent(viewB, &move);
+        QApplication::sendEvent(view, &move);
     };
 
     // The last key of what is typed into the embedder's field comes up in the view, and repeats there.
@@ -704,18 +720,24 @@ void TestFormACompositor::aViewHearsTheKeysOfItsOwnFocusOnly()
     viewA->setFocus();
     key(QEvent::KeyPress, Qt::Key_X, 0, true);
     key(QEvent::KeyRelease, Qt::Key_X);
-    // A key goes down in one view and comes up in the other.
+    // A key goes down in one view and comes up in the other, and an accent waits for its letter then.
     key(QEvent::KeyPress, Qt::Key_A);
+    key(QEvent::KeyPress, Qt::Key_Dead_Acute, 0xfe51);
     viewB->setFocus();
     key(QEvent::KeyPress, Qt::Key_A, 0, true);
     key(QEvent::KeyRelease, Qt::Key_A);
+    key(QEvent::KeyPress, Qt::Key_O);
+    key(QEvent::KeyRelease, Qt::Key_O);
+    // The pointer says what is held to the view that has the keyboard only: the other one could count the capitals.
+    for (QWidget* view : {viewA.data(), viewB.data()}) {
+        moveOver(view, Qt::ShiftModifier);
+        moveOver(view, Qt::NoModifier);
+    }
     // An accent, and a trusted dialog before its letter.
-    hold(Qt::ShiftModifier);
-    hold(Qt::NoModifier);
     key(QEvent::KeyPress, Qt::Key_Dead_Acute, 0xfe51);
     mockHost.notifyTrustedDialog(true);
     key(QEvent::KeyPress, Qt::Key_P);
-    hold(Qt::ShiftModifier);
+    for (QWidget* view : {viewA.data(), viewB.data()}) moveOver(view, Qt::ShiftModifier);
     key(QEvent::KeyRelease, Qt::Key_P);
     mockHost.notifyTrustedDialog(false);
     key(QEvent::KeyPress, Qt::Key_E);
@@ -723,8 +745,8 @@ void TestFormACompositor::aViewHearsTheKeysOfItsOwnFocusOnly()
 
     const QStringList inA{QStringLiteral("enter"), QStringLiteral("down A a"), QStringLiteral("up A "),
         QStringLiteral("leave")};
-    const QStringList inB{QStringLiteral("enter"), QStringLiteral("held 33554432"), QStringLiteral("held 0"),
-        QStringLiteral("leave"), QStringLiteral("enter"), QStringLiteral("down E e"), QStringLiteral("up E e")};
+    const QStringList inB{QStringLiteral("enter"), QStringLiteral("down O o"), QStringLiteral("up O o"),
+        QStringLiteral("held 33554432"), QStringLiteral("held 0"), QStringLiteral("leave"), QStringLiteral("enter"), QStringLiteral("down E e"), QStringLiteral("up E e")};
     (void)b.until([&] { return b.st.heard.size() >= inB.size(); });
     (void)a.until([&] { return a.st.heard.size() >= inA.size(); });
     QCOMPARE(a.st.heard, inA);

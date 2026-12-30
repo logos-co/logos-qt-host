@@ -159,7 +159,9 @@ qt_view.config = {
   - A view gets the keys of its own focus only, and none that went down elsewhere: not its release, and not its repeats.
     Before the keyboard leaves it, its keys that are down are released.
   - It gets none while a trusted dialog is open (§7.6), and is not told what is held then.
-  - A click and a turn of the wheel come with what is held, also in a view that does not have the keyboard.
+  - A click and a turn of the wheel come with what is held, also in a view that does not have the keyboard. A move of
+    the pointer over such a view does not: it would say when the person types a capital elsewhere.
+  - A host that asks `wl_seat` for a keyboard all the same gets none, and no layout.
   - **The interface has events only,** in every version of it. What an embedder's Wayland server takes from a view is
     what is left to attack (§9), and this adds nothing to it.
 - **The messages after `welcome`:**

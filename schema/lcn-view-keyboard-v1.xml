@@ -30,8 +30,8 @@
 
     <event name="modifiers">
       <description summary="what is held during the pointer events that follow">
-        Comes before a pointer event when it differs from the last one, which is none at the start. The view may be
-        without the keyboard then.
+        Comes before a pointer event when it differs from the last one, which is none at the start. A view without the
+        keyboard gets it for a click and the wheel only; nothing is held for it when the pointer moves.
       </description>
       <arg name="held" type="uint" summary="Qt::KeyboardModifiers"/>
     </event>

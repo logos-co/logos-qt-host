@@ -742,6 +742,7 @@ void TestFormAE2E::handshakeAndPreHelloRefusal()
         ChannelMessage reply;
         QCOMPARE(r.readNext(viewFd.get(), reply), RecvStatus::Message);
         QCOMPARE(reply.kind, ChannelMsgKind::Refused);
+        QCOMPARE(reply.reason, std::string("no common protocol version"));
     }
 }
 
@@ -1435,8 +1436,8 @@ void TestFormAE2E::formAKeysAreAsInAnOrdinaryWindow_data()
         QTest::newRow(name) << steps << QString::fromUtf8(hears);
     };
     row("a letter that only this layout has", typed(Qt::Key_Odiaeresis, 47, 0xf6, "ö"), "text ö;");
-    row("a sign by AltGr",
-        whileHeld(Qt::Key_AltGr, 108, 0xfe03, Qt::NoModifier, typed(Qt::Key_At, 24, '@', "@")), "text @;");
+    row("a sign by AltGr", whileHeld(Qt::Key_AltGr, 108, 0xfe03, Qt::NoModifier, typed(Qt::Key_At, 24, '@', "@")),
+        "text @;");
     row("a capital by Shift", withShift(typed(Qt::Key_A, 38, 'A', "A", Qt::ShiftModifier)), "text A;");
     row("a capital by Caps Lock", typed(Qt::Key_CapsLock, 66, 0xffe5, "") + typed(Qt::Key_A, 38, 'A', "A"), "text A;");
     KeySteps longA = a;
@@ -1446,6 +1447,12 @@ void TestFormAE2E::formAKeysAreAsInAnOrdinaryWindow_data()
     }
     row("a key held down", longA, "text aaa;");
     row("undo, by the key that says Z", a + withCtrl(typed(Qt::Key_Z, 29, 'z', "\x1a", Qt::ControlModifier)), "text ;");
+    row("copy and paste, on a Russian keyboard",
+        a
+            + withCtrl(typed(Qt::Key_A, 38, 0x6c6, "\x01", Qt::ControlModifier)
+                + typed(Qt::Key_C, 54, 0x6d3, "\x03", Qt::ControlModifier))
+            + typed(Qt::Key_End, 115, 0xff57, "") + withCtrl(typed(Qt::Key_V, 55, 0x6cd, "\x16", Qt::ControlModifier)),
+        "text aa;");
     row("a shortcut", withCtrl(typed(Qt::Key_F, 41, 'f', "\x06", Qt::ControlModifier)), "find;");
     row("keys without a letter", typed(Qt::Key_PageDown, 117, 0xff56, "") + typed(Qt::Key_F5, 71, 0xffc2, ""),
         "down 16777268/0");
@@ -1483,36 +1490,40 @@ void TestFormAE2E::formAKeysAreAsInAnOrdinaryWindow()
 // no input method.
 void TestFormAE2E::formADeadKeys_data()
 {
-    QTest::addColumn<QByteArray>("language");
+    QTest::addColumn<QByteArray>("variable");
     QTest::addColumn<KeySteps>("steps");
     QTest::addColumn<QString>("hears");
     const KeySteps acute = typed(Qt::Key_Dead_Acute, 21, 0xfe51, "");
     const KeySteps compose = typed(Qt::Key_Multi_key, 135, 0xff20, "");
     const KeySteps c = typed(Qt::Key_C, 54, 'c', "c");
     const KeySteps o = typed(Qt::Key_O, 32, 'o', "o");
-    const auto row = [](const char* name, const char* language, const KeySteps& steps, const char* hears) {
-        QTest::newRow(name) << QByteArray(language) << steps << QString::fromUtf8(hears);
+    const auto row = [](const char* name, const char* variable, const KeySteps& steps, const char* hears) {
+        QTest::newRow(name) << QByteArray(variable) << steps << QString::fromUtf8(hears);
     };
-    row("accent and letter", "de_DE.UTF-8", acute + typed(Qt::Key_E, 26, 'e', "e"),
+    row("accent and letter", "LC_ALL=de_DE.UTF-8", acute + typed(Qt::Key_E, 26, 'e', "e"),
         "1 down 69/0 \"é\"; 2 text é; 3 up 69;");
-    row("accent and capital", "de_DE.UTF-8", acute + withShift(typed(Qt::Key_E, 26, 'E', "E", Qt::ShiftModifier)),
+    row("accent and capital", "LC_ALL=de_DE.UTF-8",
+        acute + withShift(typed(Qt::Key_E, 26, 'E', "E", Qt::ShiftModifier)),
         "1 down 16777248/33554432 \"\"; 2 down 69/33554432 \"É\"; 3 text É; 4 up 69; 5 up 16777248;");
-    row("accent and a letter without one", "de_DE.UTF-8", acute + typed(Qt::Key_T, 28, 't', "t"),
+    row("accent and a letter without one", "LC_ALL=de_DE.UTF-8", acute + typed(Qt::Key_T, 28, 't', "t"),
         "1 down 84/0 \"t\"; 2 text t; 3 up 84;");
-    row("the Compose key", "de_DE.UTF-8", compose + o + o, "1 down 79/0 \"°\"; 2 text °; 3 up 79;");
-    row("in Brazil", "pt_BR.UTF-8", acute + c, "1 down 67/0 \"ç\"; 2 text ç; 3 up 67;");
-    row("in Germany", "de_DE.UTF-8", acute + c, "1 down 67/0 \"ć\"; 2 text ć; 3 up 67;");
-    row("a language that has no table", "xx_XX.UTF-8", acute + c, "1 down 67/0 \"ć\"; 2 text ć; 3 up 67;");
+    row("the Compose key", "LC_ALL=de_DE.UTF-8", compose + o + o, "1 down 79/0 \"°\"; 2 text °; 3 up 79;");
+    row("in Brazil", "LC_ALL=pt_BR.UTF-8", acute + c, "1 down 67/0 \"ç\"; 2 text ç; 3 up 67;");
+    row("in Germany", "LC_ALL=de_DE.UTF-8", acute + c, "1 down 67/0 \"ć\"; 2 text ć; 3 up 67;");
+    row("a language that has no table", "LC_ALL=xx_XX.UTF-8", acute + c, "1 down 67/0 \"ć\"; 2 text ć; 3 up 67;");
+    row("no table at all", "XLOCALEDIR=/nowhere", acute + c,
+        "1 down 16781905/0 \"\"; 2 up 16781905; 3 down 67/0 \"c\"; 4 text c; 5 up 67;");
 }
 
 void TestFormAE2E::formADeadKeys()
 {
-    QFETCH(const QByteArray, language);
+    QFETCH(const QByteArray, variable);
     QFETCH(const KeySteps, steps);
     QFETCH(const QString, hears);
-    const QByteArray before = qgetenv("LC_ALL");
-    const auto putBack = qScopeGuard([&before] { before.isNull() ? qunsetenv("LC_ALL") : qputenv("LC_ALL", before); });
-    qputenv("LC_ALL", language);
+    const QByteArray name = variable.first(variable.indexOf('='));
+    const QByteArray before = qgetenv(name);
+    const auto putBack = qScopeGuard([&] { before.isNull() ? qunsetenv(name) : qputenv(name, before); });
+    qputenv(name, variable.sliced(name.size() + 1));
     HostedPage page;
     QVERIFY(page.open(kKeyView));
     QTest::mouseClick(page.window(), Qt::LeftButton, Qt::NoModifier, {700, 300});
