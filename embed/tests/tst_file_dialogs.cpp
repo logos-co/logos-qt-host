@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QCompleter>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
@@ -23,6 +24,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QTranslator>
 #include <QTreeView>
 #include <QtTest/QtTest>
 #include <qpa/qwindowsysteminterface.h>
@@ -246,6 +248,7 @@ private slots:
     void initTestCase() { QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs); }
     void aNameFromTheAppIsNoYes();
     void typingOnAndReturnIsNoYes();
+    void aFolderOpensByADoubleClick();
     void aFileIsReplacedOnlyOnAYes();
     void toOpenAFileThePersonChoosesIt();
     void cancelCountsAtOnce();
@@ -312,6 +315,31 @@ void TestFileDialogs::typingOnAndReturnIsNoYes()
     QVERIFY(dialog && dialog->isVisible());
     QVERIFY(!boxInFrontOf(dialog));
     QVERIFY(program.answers.empty());
+}
+
+// The first click makes an "Open" out of "Save". Where that word is long, as in some languages, the buttons move, but
+// the second click is still the person's.
+void TestFileDialogs::aFolderOpensByADoubleClick()
+{
+    struct LongWord : QTranslator {
+        bool isEmpty() const override { return false; }
+        QString translate(const char*, const char* text, const char*, int) const override
+        {
+            return std::string_view(text) == "&Open" ? QStringLiteral("&Open what is chosen in the list") : QString();
+        }
+    } language;
+    QVERIFY(QCoreApplication::installTranslator(&language));
+    Program program;
+    QVERIFY(QDir(program.folder.path()).mkdir(QStringLiteral("a folder")));
+    QFileDialog* dialog = program.ask(true);
+    QVERIFY(dialog);
+    const LongMoment longer;
+    QVERIFY(clickOnFile(dialog, QStringLiteral("a folder"), Qt::LeftButton));
+    QTRY_VERIFY(!takesYes(dialog));
+    QVERIFY(clickOnFile(dialog, QStringLiteral("a folder"), Qt::LeftButton, true));
+    QTRY_COMPARE(dialog->directory().dirName(), QStringLiteral("a folder"));
+    click(button(dialog, QDialogButtonBox::Save));
+    QVERIFY(dialog->isVisible());
 }
 
 void TestFileDialogs::aFileIsReplacedOnlyOnAYes()
@@ -664,7 +692,8 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string_view(argv[1]) == kWhoDraws) {
         const QFileDialog anyOther;
         Program program;
-        const auto* dialog = program.askOnly(true);
+        program.request(true);
+        const auto* dialog = shown<QFileDialog>();
         if (dialog == nullptr) return 1;
         std::printf("%s, %s", whoDraws(&anyOther), whoDraws(dialog));
         return 0;
