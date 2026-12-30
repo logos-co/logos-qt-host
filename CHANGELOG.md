@@ -47,3 +47,5 @@
 - A trusted dialog that names its Cancel (`kCancelProperty`) takes no press as a yes in its first moment: the
   double-click time, and at least half a second. An app chooses when such a dialog comes up, so the second click of a
   double click or a held Return could be the yes. Cancel works at once. A dialog that names none is as before.
+- Linux, both forms: "Save", "Open" and "Replace it?" in the file dialogs of an app have that first moment. The app
+  suggests the name and "Save" was on from the start, so an app could get a file by a click that was meant for it.

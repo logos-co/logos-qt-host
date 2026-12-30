@@ -394,6 +394,10 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
        clearing the flag too) gets no focus, one that keeps taking it is hidden and logged once, and a view sees no
        caret of a secret field; each row has its control without the library (rule 5). They run offscreen and once
        on macOS's own windows (cocoa).
+- **A press that was meant for the app is no yes** [IMPL; G1166]. An app chooses when a dialog comes up that it asks
+  for. The embedder names the button that says no, and until the dialog was on the screen for the system's
+  double-click time, at least half a second, the library takes nothing else as an answer: no click anywhere in the
+  dialog, no Return, no key on another button. The time begins again with a press that came too early.
 - **A secret is typed into a control whose buffer can be erased.** `QLineEdit` keeps typed characters in its undo
   history, and its `clear()` records them there again.
 - The dialog shows authenticated identifiers apart from caller- and publisher-supplied text [SPEC BCP l.386].
@@ -419,6 +423,9 @@ This section is that definition for the two ways a view gets a file: picking one
   design's rule, which today's Basecamp enforces]
 - The embedder shows its own file dialog. It names the asking app from its authenticated identity (the view instance
   the channel or the registry entry belongs to), and shows `title` as the app's own text [SPEC BCP l.386].
+- Where Qt draws that dialog (on Linux always), no press counts as "Save" or "Open" in its first moment (§7.6), since
+  the app chose the moment and the name. Whether a file is to be replaced is asked in a trusted dialog of its own, with
+  "No" as the default and a first moment too [IMPL; G1188].
 - One pick or save at a time per view; another while one is under way is refused `busy`.
 - The embedder opens and creates files away from the toolkit's thread, checks after opening that it holds a regular
   file, and closes its own copy of what it hands over once the view has it.

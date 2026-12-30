@@ -1,11 +1,13 @@
 // tst_file_dialogs.cpp: the dialogs that the file service shows (§8), pressed as a person presses them: into the
-// dialog's own window, where the platform's events go in [PRESENTATION-PROFILE.md §7.6, §8.1; G1188].
+// dialog's own window, where the platform's events go in [PRESENTATION-PROFILE.md §7.6, §8.1; G1166, G1188].
 
 #include "lcn/qt/embed/FormAFileService.hpp"
 
 #include <lcn/qt/TrustedDialog.h>
 
+#include <QAbstractItemView>
 #include <QApplication>
+#include <QCompleter>
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
@@ -13,9 +15,12 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QMenu>
-#include <QPushButton>
+#include <QMessageBox>
+#include <QPointer>
 #include <QProcess>
+#include <QPushButton>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QTreeView>
 #include <QtTest/QtTest>
@@ -49,13 +54,13 @@ QPushButton* button(QDialog* dialog, QDialogButtonBox::StandardButton which)
     return dialog->findChild<QDialogButtonBox*>()->button(which);
 }
 
-void click(QWidget* on, QPoint at, Qt::MouseButton button = Qt::LeftButton)
+void click(QWidget* on, QPoint at, Qt::MouseButton button = Qt::LeftButton, bool twice = false)
 {
     QWindow* window = on->window()->windowHandle();
     const QPoint where = on->mapTo(on->window(), at);
     QTest::mouseMove(window, where - QPoint(1, 1));
     QTest::mouseMove(window, where);
-    QTest::mouseClick(window, button, Qt::NoModifier, where);
+    QTest::mouseEvent(twice ? QTest::MouseDClick : QTest::MouseClick, window, button, Qt::NoModifier, where);
 }
 
 void click(QWidget* on) { click(on, on->rect().center()); }
@@ -70,7 +75,7 @@ void choose(QMenu* menu, const QString& entry)
 }
 
 // Clicks on a file in the dialog's list, once the list is read.
-bool clickOnFile(QFileDialog* dialog, const QString& name, Qt::MouseButton button)
+bool clickOnFile(QFileDialog* dialog, const QString& name, Qt::MouseButton button, bool twice = false)
 {
     auto* list = dialog->findChild<QListView*>(QStringLiteral("listView"));
     const auto file = [&] {
@@ -79,9 +84,26 @@ bool clickOnFile(QFileDialog* dialog, const QString& name, Qt::MouseButton butto
         return list->visualRect(found.value(0));
     };
     if (!QTest::qWaitFor([&] { return !file().isEmpty(); })) return false;
-    click(list->viewport(), file().center(), button);
+    click(list->viewport(), file().center(), button, twice);
     return true;
 }
+
+QLineEdit* nameField(QFileDialog* dialog) { return dialog->findChild<QLineEdit*>(QStringLiteral("fileNameEdit")); }
+
+bool takesYes(const QDialog* dialog) { return dialog->property(kTakesYesProperty).toBool(); }
+bool letTheMomentPass(const QDialog* dialog) { return QTest::qWaitFor([&] { return takesYes(dialog); }, 20'000); }
+
+// A dialog's first moment is a minute long if it begins while this lives: no press is late, however slow the machine.
+class LongMoment {
+public:
+    LongMoment() { QApplication::setDoubleClickInterval(60'000); }
+    ~LongMoment() { QApplication::setDoubleClickInterval(before_); }
+    LongMoment(const LongMoment&) = delete;
+    LongMoment& operator=(const LongMoment&) = delete;
+
+private:
+    const int before_ = QApplication::doubleClickInterval();
+};
 
 // The program that embeds the views, with the host's real `trustDialog`, and one view that may ask.
 struct Program {
@@ -109,8 +131,8 @@ struct Program {
         if (old.open(QIODevice::WriteOnly)) old.write("old");
     }
 
-    // The app asks. The dialog is there and in the folder of the test.
-    QFileDialog* ask(bool save, const std::string& suggested = "from-the-app.txt")
+    // The app asks. The dialog is there and in the folder of the test, and in its first moment.
+    QFileDialog* askOnly(bool save, const std::string& suggested = "from-the-app.txt")
     {
         ChannelMessage request;
         request.kind = save ? ChannelMsgKind::SaveReq : ChannelMsgKind::PickReq;
@@ -137,6 +159,13 @@ struct Program {
         return dialog;
     }
 
+    // And the moment is over.
+    QFileDialog* ask(bool save, const std::string& suggested = "from-the-app.txt")
+    {
+        QFileDialog* dialog = askOnly(save, suggested);
+        return dialog && letTheMomentPass(dialog) ? dialog : nullptr;
+    }
+
     bool answered(ChannelMsgKind kind) const { return answers == std::vector<ChannelMsgKind>{kind}; }
 };
 
@@ -159,7 +188,8 @@ constexpr std::pair<bool, const char*> kInFront[] = {
 };
 
 // Brings up what `what` names in the dialog, as a person does it, and does `then` as soon as it is there. Returns
-// whether it came. Qt's boxes and some menus run an event loop of their own inside the press, so a timer looks for them.
+// whether it came. Qt's boxes and some menus run an event loop of their own inside the press, so a timer looks for
+// them.
 void bringUp(QFileDialog* dialog, const QString& what);
 bool whileInFront(QFileDialog* dialog, const QString& what, const std::function<void()>& then)
 {
@@ -181,9 +211,8 @@ void bringUp(QFileDialog* dialog, const QString& what)
     if (what == QLatin1String("replace")) {
         click(button(dialog, QDialogButtonBox::Save));
     } else if (what == QLatin1String("not found")) {
-        auto* name = dialog->findChild<QLineEdit*>(QStringLiteral("fileNameEdit"));
-        name->setText(QStringLiteral("nowhere.txt"));
-        name->setFocus();
+        nameField(dialog)->setText(QStringLiteral("nowhere.txt"));
+        nameField(dialog)->setFocus();
         QTest::keyClick(dialog->windowHandle(), Qt::Key_Return);
     } else if (what == QLatin1String("menu of a file")) {
         QVERIFY(clickOnFile(dialog, QStringLiteral("old.txt"), Qt::RightButton));
@@ -207,6 +236,11 @@ class TestFileDialogs final : public QObject {
 private slots:
     // Qt's own dialogs also where a real platform runs the tests: the system's cannot be pressed.
     void initTestCase() { QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs); }
+    void aNameFromTheAppIsNoYes();
+    void typingOnAndReturnIsNoYes();
+    void aFileIsReplacedOnlyOnAYes();
+    void toOpenAFileThePersonChoosesIt();
+    void cancelCountsAtOnce();
     void aViewMayEndWhileItsDialogIsOpen();
     void aViewMayEndWhileSomethingIsInFront_data();
     void aViewMayEndWhileSomethingIsInFront();
@@ -217,6 +251,130 @@ private slots:
     void onLinuxNoDesktopDrawsTheDialog_data();
     void onLinuxNoDesktopDrawsTheDialog();
 };
+
+// "Save" is the default button and the name is there, so the second click of a double click in the app, or a Return
+// that was meant for it, would do.
+void TestFileDialogs::aNameFromTheAppIsNoYes()
+{
+    Program program;
+    QPointer<QFileDialog> dialog;
+    QPushButton* save = nullptr;
+    {
+        const LongMoment longer;
+        dialog = program.askOnly(true);
+        QVERIFY(dialog);
+        QCOMPARE(nameField(dialog)->text(), QStringLiteral("from-the-app.txt"));
+        save = button(dialog, QDialogButtonBox::Save);
+        QVERIFY(save->isEnabled() && save->isDefault());
+        click(save);
+        QVERIFY(dialog && dialog->isVisible());
+        nameField(dialog)->setFocus();
+        QTest::keyClick(dialog->windowHandle(), Qt::Key_Return);
+        QVERIFY(dialog && dialog->isVisible());
+        QVERIFY(program.answers.empty());
+    }
+    click(save);
+    QVERIFY(letTheMomentPass(dialog));
+    click(save);
+    QTRY_VERIFY(program.answered(ChannelMsgKind::SaveOk));
+}
+
+// The person was typing in the app, and goes on in the field for the name, which offers the files that begin so.
+void TestFileDialogs::typingOnAndReturnIsNoYes()
+{
+    const LongMoment longer;
+    Program program;
+    QPointer<QFileDialog> dialog = program.askOnly(true);
+    QVERIFY(dialog);
+    QVERIFY(clickOnFile(dialog, QStringLiteral("old.txt"), Qt::LeftButton));  // the folder is read
+    nameField(dialog)->setFocus();
+    nameField(dialog)->selectAll();
+    QTest::keyClick(dialog->windowHandle(), Qt::Key_O);
+    QCOMPARE(nameField(dialog)->text(), QStringLiteral("o"));
+    QTRY_VERIFY(nameField(dialog)->completer()->popup()->isVisible());
+    QTest::keyClick(dialog->windowHandle(), Qt::Key_Return);
+    QVERIFY(dialog && dialog->isVisible());
+    QVERIFY(!boxInFrontOf(dialog));
+    QVERIFY(program.answers.empty());
+}
+
+void TestFileDialogs::aFileIsReplacedOnlyOnAYes()
+{
+    Program program;
+    QFileDialog* dialog = program.ask(true, "old.txt");
+    QVERIFY(dialog);
+    const auto asked = [&]() -> QMessageBox* {
+        bool inALoopOfItsOwn = false;
+        QTimer::singleShot(0, [&] {
+            inALoopOfItsOwn = QThread::currentThread()->loopLevel() > 0;
+            if (inALoopOfItsOwn) boxInFrontOf(dialog)->close();
+        });
+        click(button(dialog, QDialogButtonBox::Save));
+        if (inALoopOfItsOwn) return nullptr;
+        auto* question = qobject_cast<QMessageBox*>(boxInFrontOf(dialog));
+        return question && QTest::qWaitForWindowExposed(question) ? question : nullptr;
+    };
+    {
+        const LongMoment longer;
+        QPointer<QMessageBox> question = asked();
+        QVERIFY(question);
+        QCOMPARE(question->text(), QStringLiteral("old.txt already exists.\nDo you want to replace it?"));
+        QCOMPARE(question->textFormat(), Qt::PlainText);
+        QCOMPARE(question->defaultButton(), question->button(QMessageBox::No));
+        click(question->button(QMessageBox::Yes));
+        QVERIFY(question && question->isVisible());
+        click(question->button(QMessageBox::No));
+        QTRY_VERIFY(!question);
+        QVERIFY(dialog->isVisible());
+        QTRY_VERIFY(!takesYes(dialog));  // the No may be the first click of two
+    }
+    click(button(dialog, QDialogButtonBox::Save));
+    QVERIFY(!boxInFrontOf(dialog));
+    QVERIFY(letTheMomentPass(dialog));
+    QPointer<QMessageBox> question = asked();
+    QVERIFY(question);
+    QVERIFY(letTheMomentPass(question));
+    click(question->button(QMessageBox::Yes));
+    QTRY_VERIFY(program.answered(ChannelMsgKind::SaveOk));
+    QTRY_VERIFY(!question);
+}
+
+void TestFileDialogs::toOpenAFileThePersonChoosesIt()
+{
+    Program program;
+    QPointer<QFileDialog> dialog;
+    {
+        const LongMoment longer;
+        dialog = program.askOnly(false);
+        QVERIFY(dialog);
+        QVERIFY(clickOnFile(dialog, QStringLiteral("old.txt"), Qt::LeftButton, true));
+        QVERIFY(dialog && dialog->isVisible());
+        QVERIFY(dialog->selectedFiles().value(0) != program.folder.filePath(QStringLiteral("old.txt")));
+    }
+    click(button(dialog, QDialogButtonBox::Open));
+    QVERIFY(letTheMomentPass(dialog));
+    // Nothing is chosen, so there is nothing to say yes to.
+    QVERIFY(!button(dialog, QDialogButtonBox::Open)->isEnabled());
+    nameField(dialog)->setFocus();
+    QTest::keyClick(dialog->windowHandle(), Qt::Key_Return);
+    QVERIFY(dialog->isVisible());
+    QVERIFY(!boxInFrontOf(dialog));
+
+    QVERIFY(clickOnFile(dialog, QStringLiteral("old.txt"), Qt::LeftButton, true));
+    QTRY_VERIFY(program.answered(ChannelMsgKind::PickOk));
+}
+
+void TestFileDialogs::cancelCountsAtOnce()
+{
+    const LongMoment longer;
+    for (const bool save : {true, false}) {
+        Program program;
+        QFileDialog* dialog = program.askOnly(save);
+        QVERIFY(dialog);
+        click(button(dialog, QDialogButtonBox::Cancel));
+        QTRY_VERIFY(program.answered(save ? ChannelMsgKind::SaveErr : ChannelMsgKind::PickErr));
+    }
+}
 
 void TestFileDialogs::aViewMayEndWhileItsDialogIsOpen()
 {
@@ -357,7 +515,7 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string_view(argv[1]) == kWhoDraws) {
         const QFileDialog anyOther;
         Program program;
-        const auto* dialog = program.ask(true);
+        const auto* dialog = program.askOnly(true);
         if (dialog == nullptr) return 1;
         std::printf("%s, %s", whoDraws(&anyOther), whoDraws(dialog));
         return 0;

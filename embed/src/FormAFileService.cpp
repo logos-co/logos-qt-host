@@ -2,14 +2,19 @@
 
 #include "CborMin.hpp"
 
+#include <lcn/qt/TrustedDialog.h>
+
 #include <QAction>
 #include <QApplication>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
+#include <QPushButton>
 #include <QThread>
 #include <QTimer>
 #include <QWidget>
@@ -454,21 +459,42 @@ QString buildQtNameFilter(const std::vector<FileFilter>& filters)
     return parts.join(QStringLiteral(";;"));
 }
 
+void trust(const lcn_trusted_qt_host_v1_t* hostTable, QDialog* dialog)
+{
+    if (hostTable && hostTable->trust_dialog) hostTable->trust_dialog(hostTable->host_ctx, dialog);
+}
+
 // Qt's file dialog, with an end that is safe while Qt is still inside it. "Replace it?", "Delete it?", "File not
 // found" and some of its menus are on the stack, each in an event loop of its own that Qt runs from within the dialog.
 // They are children of the dialog, and Qt goes on with the dialog when they are closed. An app chooses when it ends, so
 // it may end just then.
 class FileDialog final : public QFileDialog {
 public:
-    FileDialog(bool drawnByTheSystem, QWidget* window) : QFileDialog(window)
+    FileDialog(const lcn_trusted_qt_host_v1_t* hostTable, bool drawnByTheSystem, QWidget* window)
+        : QFileDialog(window),
+          hostTable_(hostTable)
     {
         if (!drawnByTheSystem) setOption(DontUseNativeDialog);
+        setOption(DontConfirmOverwrite, buttons() != nullptr);  // then it is askWhetherToReplace() that asks
         if (window == nullptr) return;
         // The window would delete its children, and the dialog with them.
         connect(window, &QObject::destroyed, this, [this] {
             setParent(nullptr, windowFlags());
             end();
         });
+    }
+
+    // None where the system draws the dialog.
+    QDialogButtonBox* buttons() const { return findChild<QDialogButtonBox*>(); }
+
+    void accept() override
+    {
+        const QFileInfo file(selectedFiles().value(0));
+        if (acceptMode() == AcceptSave && testOption(DontConfirmOverwrite) && file.exists() && !file.isDir()) {
+            askWhetherToReplace(file.fileName());
+        } else {
+            QFileDialog::accept();
+        }
     }
 
     // For the person all of it is gone at once. What Qt asked or warned about ends as if closed: with its "No" or "OK".
@@ -506,6 +532,25 @@ public:
     }
 
 private:
+    // As Qt asks it, but as a trusted dialog, so that a press that was meant for "Save" is no yes here either.
+    void askWhetherToReplace(const QString& name)
+    {
+        auto* question = new QMessageBox(QMessageBox::Warning, windowTitle(),
+            tr("%1 already exists.\nDo you want to replace it?").arg(name), QMessageBox::Yes | QMessageBox::No, this);
+        question->setOption(QMessageBox::Option::DontUseNativeDialog);
+        question->setAttribute(Qt::WA_DeleteOnClose);
+        question->setTextFormat(Qt::PlainText);  // the app may have chosen the name
+        question->setDefaultButton(QMessageBox::No);
+        question->setEscapeButton(QMessageBox::No);
+        question->button(QMessageBox::No)->setProperty(kCancelProperty, true);
+        trust(hostTable_, question);
+        connect(question, &QDialog::finished, this, [this](int answer) {
+            if (answer == QMessageBox::Yes) QFileDialog::accept();
+        });
+        question->open();
+    }
+
+    const lcn_trusted_qt_host_v1_t* hostTable_;
     const int outermost_ = std::min(1, QThread::currentThread()->loopLevel());  // 0 in a program that runs none
 };
 
@@ -550,7 +595,7 @@ private:
     {
         cancelActiveDialog();
 
-        auto* dialog = new FileDialog(systemDialogs_, parentWindow_.data());
+        auto* dialog = new FileDialog(hostTable_, systemDialogs_, parentWindow_.data());
         dialog->setAttribute(Qt::WA_DeleteOnClose, false);
         if (parentWindow_ != nullptr) {
             dialog->setWindowModality(Qt::WindowModal);
@@ -566,9 +611,11 @@ private:
         }
         const QString nameFilter = buildQtNameFilter(filters);
         if (!nameFilter.isEmpty()) dialog->setNameFilter(nameFilter);
-        if (hostTable_ && hostTable_->trust_dialog) {
-            hostTable_->trust_dialog(hostTable_->host_ctx, dialog);
+        if (const auto* buttons = dialog->buttons()) {
+            // "Save" is the default button, with a name that the app suggested: no press counts in the first moment.
+            buttons->button(QDialogButtonBox::Cancel)->setProperty(kCancelProperty, true);
         }
+        trust(hostTable_, dialog);
 
         activeDialog_ = dialog;
         activeDone_ = std::move(onDone);
