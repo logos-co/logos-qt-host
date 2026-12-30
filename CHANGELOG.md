@@ -41,7 +41,8 @@
 - Linux, both forms: an app that ends while the person is busy in its file dialog no longer takes the program that embeds
   it down. "Replace it?", "Delete it?", "File not found" and two of the dialog's menus are Qt's own event loops inside
   the dialog, and the dialog was deleted under them. All earlier versions with a file dialog that does not block have
-  this fault; a crash of the app at such a moment is enough.
+  this fault; a crash of the app at such a moment is enough. A dialog that ended is deleted, hidden, once no event loop
+  runs but the program's first: a program that stays in a loop within its loop keeps such dialogs until that one is over.
 - Linux, both forms: the dialogs to open and to save a file that an app asks for are always Qt's own
   (`FormAFileServiceOptions::systemDialogs`). A desktop's dialog came up if the environment named the desktop.
 - A trusted dialog that names its Cancel (`kCancelProperty`) takes no press as a yes in its first moment: the

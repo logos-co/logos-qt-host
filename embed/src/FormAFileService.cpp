@@ -482,6 +482,7 @@ public:
     {
         if (!drawnByTheSystem) setOption(DontUseNativeDialog);
         setOption(DontConfirmOverwrite, buttons() != nullptr);  // then it is askWhetherToReplace() that asks
+        connect(this, &QDialog::finished, this, &FileDialog::deleteWhenUnused, Qt::SingleShotConnection);
         if (window == nullptr) return;
         // The window would delete its children, and the dialog with them.
         connect(window, &QObject::destroyed, this, [this] {
@@ -495,6 +496,7 @@ public:
 
     void accept() override
     {
+        if (ended_) return;  // by a press that names a button, while the dialog waits to be deleted
         const QFileInfo file(selectedFiles().value(0));
         if (acceptMode() == AcceptSave && testOption(DontConfirmOverwrite) && file.exists() && !file.isDir()) {
             askWhetherToReplace(file.fileName());
@@ -506,6 +508,7 @@ public:
     // For the person all of it is gone at once. What Qt asked or warned about ends as if closed: with its "No" or "OK".
     void end()
     {
+        if (std::exchange(ended_, true)) return;
         if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
             // The menu of the side bar has no parent, but its entries have.
             const QList<QAction*> entries = menu->actions();
@@ -521,11 +524,10 @@ public:
         reject();
         if (QThread::currentThread()->loopLevel() < outermost_) {
             delete this;  // the program's own loop is over, so there is no later
-        } else {
-            deleteWhenUnused();
         }
     }
 
+private:
     // Deletes the dialog once no event loop runs but the program's own.
     void deleteWhenUnused()
     {
@@ -537,7 +539,6 @@ public:
         }
     }
 
-private:
     // As Qt asks it, but as a trusted dialog, so that a press that was meant for "Save" is no yes here either.
     void askWhetherToReplace(const QString& name)
     {
@@ -551,13 +552,14 @@ private:
         question->button(QMessageBox::No)->setProperty(kCancelProperty, true);
         trust(hostTable_, question);
         connect(question, &QDialog::finished, this, [this](int answer) {
-            if (answer == QMessageBox::Yes) QFileDialog::accept();
+            if (answer == QMessageBox::Yes && !ended_) QFileDialog::accept();
         });
         question->open();
     }
 
     const lcn_trusted_qt_host_v1_t* hostTable_;
     const int outermost_ = std::min(1, QThread::currentThread()->loopLevel());  // 0 in a program that runs none
+    bool ended_ = false;
 };
 
 // The system's own dialog takes "Save" and Return as soon as it is there, and cannot be held to a first moment. So it
@@ -715,7 +717,6 @@ private:
             } else {
                 res.selectedPath = dialog->selectedFiles().first();
             }
-            dialog->deleteWhenUnused();
             if (cb) cb(res);
         });
 

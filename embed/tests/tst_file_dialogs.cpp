@@ -259,6 +259,9 @@ private slots:
     void aViewMayEndWhileSomethingIsInFront();
     void theWindowMayGoWhileSomethingIsInFront_data() { aViewMayEndWhileSomethingIsInFront_data(); }
     void theWindowMayGoWhileSomethingIsInFront();
+    void theProgramGoesOnAfterAViewsEnd_data() { aViewMayEndWhileSomethingIsInFront_data(); }
+    void theProgramGoesOnAfterAViewsEnd();
+    void anEndedDialogTakesNoYes();
     void theProgramMayEndWhileSomethingIsInFront_data();
     void theProgramMayEndWhileSomethingIsInFront();
     void onLinuxNoDesktopDrawsTheDialog_data();
@@ -530,6 +533,53 @@ void TestFileDialogs::theWindowMayGoWhileSomethingIsInFront()
     }));
     QTRY_VERIFY(!dialog);
     QVERIFY(program.answered(save ? ChannelMsgKind::SaveErr : ChannelMsgKind::PickErr));
+}
+
+// As in a real program: its own loop is the first, and what is in front of the dialog runs the second.
+void TestFileDialogs::theProgramGoesOnAfterAViewsEnd()
+{
+    QFETCH(const bool, save);
+    QFETCH(const QString, what);
+    Program program;
+    QPointer<QFileDialog> dialog;
+    bool ended = false;
+    QTimer::singleShot(0, [&] {
+        dialog = program.ask(save, "old.txt");
+        if (!dialog) return QCoreApplication::exit(1);
+        const bool came = whileInFront(dialog, what, [&] {
+            program.files->cancelViewOperations(kView);
+            ended = (!dialog || !dialog->isVisible()) && !menuInFront() && !boxInFrontOf(dialog);
+        });
+        if (!came) QCoreApplication::exit(2);
+    });
+    QTimer look;
+    connect(&look, &QTimer::timeout, [&] {
+        if (ended && !dialog) QCoreApplication::exit(0);
+    });
+    look.start(10);
+    QTimer::singleShot(60'000, &look, [] { QCoreApplication::exit(3); });
+    QCOMPARE(QCoreApplication::exec(), 0);
+    QVERIFY(program.answers.empty());
+    QVERIFY(QFile::exists(program.folder.filePath(QStringLiteral("old.txt"))));
+}
+
+// It waits, hidden, until it can be deleted. A press that names a button, as a screen reader's does, still reaches it.
+void TestFileDialogs::anEndedDialogTakesNoYes()
+{
+    Program program;
+    QFileDialog* dialog = program.ask(true, "old.txt");
+    QVERIFY(dialog);
+    const QSignalSpy finished(dialog, &QDialog::finished);
+    const QSignalSpy chosen(dialog, &QFileDialog::fileSelected);
+    click(button(dialog, QDialogButtonBox::Save));
+    auto* question = qobject_cast<QMessageBox*>(boxInFrontOf(dialog));
+    QVERIFY(question);
+    program.files->cancelViewOperations(kView);
+    question->button(QMessageBox::Yes)->click();
+    button(dialog, QDialogButtonBox::Save)->click();
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(chosen.count(), 0);
+    QVERIFY(program.answers.empty());
 }
 
 void TestFileDialogs::theProgramMayEndWhileSomethingIsInFront_data()
