@@ -470,7 +470,8 @@ struct HostedPage {
     QTemporaryDir dir;
     FormACompositor comp;
     FormAFileService files;
-    FormAChannelHost host{&comp, &files};
+    // A ping an hour: each is one more write to the view, which may have gone.
+    FormAChannelHost host{&comp, &files, {10'000, 3'600'000, 2000}};
     HelperProcess proc;
 
     const QString mod = QStringLiteral("page");
@@ -498,6 +499,16 @@ struct HostedPage {
         if (!ownWindow) frame.show();
         return QTest::qWaitForWindowExposed(window())
             && QTest::qWaitFor([&] { return comp.lastFrame(mod, inst).size() == QSize(800, 600); });
+    }
+
+    // The compositor goes on after a view has ended: it takes the next one.
+    bool takesTheNext()
+    {
+        proc.stop();
+        HelperProcess next;
+        if (!next.start(dir.filePath(QStringLiteral("Page.qml")))) return false;
+        host.acceptChannelOnGui(mod, inst, std::move(next.embChannelFd));
+        return QTest::qWaitFor([&] { return comp.lastFrame(mod, inst).size() == QSize(800, 600); });
     }
 
     QWindow* window() const { return view->window()->windowHandle(); }
@@ -559,6 +570,7 @@ private slots:
     void formAInputForAViewThatHasJustEnded();
     void formAViewEndedByAListener_data();
     void formAViewEndedByAListener();
+    void formAViewThatReadsNothingMore();
     void embedderDisconnectKeepsViewAlive();
 };
 
@@ -1431,13 +1443,30 @@ void TestFormAE2E::formAViewEndedByAListener()
     expected.append(QStringLiteral("unmounted"));
     QCOMPARE(heard, expected);
 
-    // The compositor goes on: it takes the next view.
     listener.reset();
-    page.proc.stop();
-    HelperProcess next;
-    QVERIFY(next.start(page.dir.filePath(QStringLiteral("Page.qml"))));
-    page.host.acceptChannelOnGui(page.mod, page.inst, std::move(next.embChannelFd));
-    QTRY_COMPARE(page.comp.lastFrame(page.mod, page.inst).size(), QSize(800, 600));
+    QVERIFY(page.takesTheNext());
+}
+
+void TestFormAE2E::formAViewThatReadsNothingMore()
+{
+    HostedPage page;
+    QVERIFY(page.open(kWheelView));
+    QStringList heard;
+    auto listener = std::make_unique<QObject>();
+    connect(&page.comp, &FormACompositor::viewFrameUpdated, listener.get(),
+        [&](const QString& mod) { heard.append(mod + QStringLiteral(" frame")); });
+    connect(&page.comp, &FormACompositor::viewSurfaceUnmounted, listener.get(),
+        [&](const QString& mod) { heard.append(mod + QStringLiteral(" ended")); });
+
+    // The answer to the frame cannot be written, and the view ends: after the frame, not in the middle of it.
+    page.proc.sendCmd("deaf");
+    QTRY_VERIFY(page.comp.surfaceWidget(page.mod, page.inst) == nullptr);
+    QTRY_VERIFY(heard.size() > 1);
+    QCOMPARE(heard.takeLast(), QStringLiteral("page ended"));
+    QCOMPARE(heard.takeLast(), QStringLiteral("page frame"));
+
+    listener.reset();
+    QVERIFY(page.takesTheNext());
 }
 
 void TestFormAE2E::embedderDisconnectKeepsViewAlive()

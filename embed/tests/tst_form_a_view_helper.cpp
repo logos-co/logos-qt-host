@@ -6,7 +6,7 @@
 //   --channel-fd <int>   Inherited Form A control channel socket fd
 //   --qml <path>         Path to QML entry file to mount
 //   --status-fd <int>    Optional pipe write fd for test observations (JSON-ish single lines)
-//   --cmd-fd <int>       Optional pipe read fd for test triggers ("withdraw", "hang", "pick", "save", "quit")
+//   --cmd-fd <int>       Optional pipe read fd for test triggers ("withdraw", "hang", "deaf", "pick", "save", "quit")
 
 #include "FormAViewHost.hpp"
 #include "lcn/trusted_qt_host.h"
@@ -24,8 +24,10 @@
 #include <QSGRendererInterface>
 #include <QSocketNotifier>
 #include <QStyleHints>
+#include <QTimer>
 #include <QUrl>
 
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -43,6 +45,21 @@ void emitStatus(int statusFd, const std::string& line)
     const std::string full = line + "\n";
     const ssize_t ignored = ::write(statusFd, full.data(), full.size());
     (void)ignored;
+}
+
+// One more frame from a view that reads nothing more. The compositor takes the frame, and cannot write to the view.
+void showDeafFrame(lcn::qt_host::FormAViewHost& host, QQuickItem* root)
+{
+    auto* surface = host.findChild<lcn::qt_host::WaylandViewSurface*>();
+    auto* renders = surface->findChild<QTimer*>();
+    auto* reads = surface->findChild<QSocketNotifier*>();
+    root->window()->update();
+    if (!renders->isActive()) {  // The compositor has not asked for another frame yet.
+        QTimer::singleShot(1, root, [&host, root] { showDeafFrame(host, root); });
+        return;
+    }
+    reads->setEnabled(false);
+    ::shutdown(static_cast<int>(reads->socket()), SHUT_RD);
 }
 
 }  // namespace
@@ -186,6 +203,8 @@ int main(int argc, char* argv[])
                     emitStatus(statusFd, "hanging=1");
                     std::this_thread::sleep_for(std::chrono::milliseconds(450));
                     emitStatus(statusFd, "hung_done=1");
+                } else if (cmd == "deaf") {
+                    showDeafFrame(host, rootItem);
                 } else if (cmd == "pick") {
                     host.requestPickFile(QStringLiteral("Pick E2E"), {});
                 } else if (cmd == "save") {

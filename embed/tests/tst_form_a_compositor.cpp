@@ -2,6 +2,7 @@
 //   - Socketless startup (zero files in XDG_RUNTIME_DIR)
 //   - Strict 6-global allowlist (NC2: no clipboard/DnD wl_data_device_manager, screencopy, dmabuf)
 //   - First-toplevel-only & unknown client refusal (NC3)
+//   - Each frame of a view is answered once, however many come together
 //   - Hostile wl_shm ftruncate(unsealed_fd, 0) SIGBUS immunity (Q3-C1, NC7)
 //   - Trusted-dialog keyboard focus revocation via hostTable observer & direct API (Q3-C4, NC4)
 
@@ -137,6 +138,65 @@ void pumpClientDisplayOnce(wl_display* dpy, int timeoutMs)
     }
 }
 
+void onFrameDone(void* data, wl_callback* callback, std::uint32_t)
+{
+    ++*static_cast<int*>(data);
+    wl_callback_destroy(callback);
+}
+const wl_callback_listener kFrameListener = {onFrameDone};
+
+// A view without a thread: it and the compositor take turns in `until`, so what it asks for in between arrives at once.
+struct RawView {
+    RawClientState st;
+    wl_display* dpy = nullptr;
+    wl_surface* surface = nullptr;
+    wl_buffer* buffer = nullptr;
+    int framesDone = 0;
+
+    explicit RawView(ScopedFd fd) : dpy(wl_display_connect_to_fd(fd.release())) {}
+    ~RawView() { wl_display_disconnect(dpy); }
+    RawView(const RawView&) = delete;
+    RawView& operator=(const RawView&) = delete;
+
+    template <typename Done> bool until(Done done)
+    {
+        return QTest::qWaitFor([&] {
+            pumpClientDisplayOnce(dpy, 0);
+            return done();
+        });
+    }
+
+    void askForWindow()
+    {
+        surface = wl_compositor_create_surface(st.compositor);
+        xdg_surface* xs = xdg_wm_base_get_xdg_surface(st.wmBase, surface);
+        xdg_surface_add_listener(xs, &kXdgSurfListener, &st);
+        xdg_toplevel_add_listener(xdg_surface_get_toplevel(xs), &kToplevelListener, &st);
+        wl_surface_commit(surface);
+    }
+
+    bool open()
+    {
+        wl_registry_add_listener(wl_display_get_registry(dpy), &kRegListener, &st);
+        if (!until([this] { return st.compositor && st.shm && st.wmBase; })) return false;
+        const int fd = ::memfd_create("view-shm", MFD_CLOEXEC);
+        if (fd < 0 || ::ftruncate(fd, 32 * 32 * 4) != 0) return false;
+        buffer = wl_shm_pool_create_buffer(
+            wl_shm_create_pool(st.shm, fd, 32 * 32 * 4), 0, 32, 32, 32 * 4, WL_SHM_FORMAT_ARGB8888);
+        ::close(fd);
+        askForWindow();
+        return until([this] { return st.configured.load(); });
+    }
+
+    void showFrame()
+    {
+        wl_surface_attach(surface, buffer, 0, 0);
+        wl_surface_damage(surface, 0, 0, 32, 32);
+        wl_callback_add_listener(wl_surface_frame(surface), &kFrameListener, &framesDone);
+        wl_surface_commit(surface);
+    }
+};
+
 struct ScopedThreadStop {
     std::atomic<bool>& stop;
     std::thread& t;
@@ -193,6 +253,7 @@ class TestFormACompositor final : public QObject {
 private slots:
     void socketlessAndGlobalFilter();
     void firstToplevelOnlyAndUnknownClient();
+    void everyFrameIsAnsweredOnce();
     void hostileWlShmFtruncateDoesNotSigbus();
     void trustedDialogFocusRevocation();
 };
@@ -350,6 +411,27 @@ void TestFormACompositor::firstToplevelOnlyAndUnknownClient()
     QCOMPARE(unknownSpy.count(), 1);
     QCOMPARE(comp.rejectedUnknownClientToplevelCount(), 1);
     QVERIFY(rogueSt.closeCount.load() >= 1);
+}
+
+void TestFormACompositor::everyFrameIsAnsweredOnce()
+{
+    FormACompositor comp;
+    QVERIFY(comp.start());
+    QSignalSpy frames(&comp, &FormACompositor::viewFrameUpdated);
+    RawView view(comp.attachClient(QStringLiteral("mod_a"), QStringLiteral("inst_1")));
+    QVERIFY(view.open());
+
+    // Two at once, and then as a view does it: the next one when the last is answered.
+    view.showFrame();
+    view.showFrame();
+    QVERIFY(view.until([&] { return view.framesDone >= 2; }));
+    QCOMPARE(frames.count(), 2);
+    for (int shown = 3; shown <= 20; ++shown) {
+        view.showFrame();
+        QVERIFY(view.until([&] { return view.framesDone >= shown; }));
+        QCOMPARE(view.framesDone, shown);
+        QCOMPARE(frames.count(), shown);
+    }
 }
 
 void TestFormACompositor::hostileWlShmFtruncateDoesNotSigbus()

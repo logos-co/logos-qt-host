@@ -216,7 +216,8 @@ struct FormACompositor::Impl {
     void removeLater(QObject* what);
     void removeRemains();
     // Later in this pass of the event loop, once for all that waits. A write that fails destroys the client, and the
-    // client may be in the middle of a request, or its widget of an event.
+    // client may be in the middle of a request, or its widget of an event. Qt's `sendFrameCallbacks` writes too;
+    // without a frame since the last time it does nothing.
     void flushLater()
     {
         if (std::exchange(flushing, true)) return;
@@ -224,6 +225,7 @@ struct FormACompositor::Impl {
             owner,
             [this]() {
                 flushing = false;
+                if (output) output->sendFrameCallbacks();
                 if (compositor && compositor->display()) wl_display_flush_clients(compositor->display());
             },
             Qt::QueuedConnection);
@@ -507,13 +509,7 @@ void FormACompositor::Impl::handleSurfaceSnapshot(ClientRecord* rec, const QWayl
 
     rec->lastFrame = copy;
     if (rec->widget) rec->widget->setSnapshot(copy);
-    if (output) {
-        output->frameStarted();
-        output->sendFrameCallbacks();
-    } else if (rec->surface) {
-        rec->surface->frameStarted();
-        rec->surface->sendFrameCallbacks();
-    }
+    if (output) output->frameStarted();
     flushLater();
     const ViewKey key = rec->key;  // The record goes if a slot ends the view.
     emit owner->viewFrameUpdated(key.moduleName, key.instanceId);
