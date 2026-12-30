@@ -174,8 +174,8 @@ if(UNIX AND NOT APPLE)
   set_target_properties(lcn_xdg_shell_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
   include("${CMAKE_CURRENT_SOURCE_DIR}/../schema/ViewKeyboard.cmake")
   lcn_view_keyboard(LCN_VIEW_KEYBOARD client)
+  target_sources(lcn_xdg_shell_client PRIVATE ${LCN_VIEW_KEYBOARD})
   set(LCN_FORMA_VIEW_SOURCES
-    ${LCN_VIEW_KEYBOARD}
     src/WaylandViewSurface.cpp
     src/FormAViewHost.cpp
     src/view/FormAHostServices.cpp)
