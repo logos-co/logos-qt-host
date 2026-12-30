@@ -538,6 +538,8 @@ void TestFileDialogs::theSystemsDialogWaitsForThePress_data()
     QTest::newRow("a double click") << 1;
     QTest::newRow("a key") << 2;
     QTest::newRow("a click that waited while the program stood still") << 3;
+    // Its Return belongs to the input method, and no window gets it.
+    QTest::newRow("the end of an input method's word") << 4;
 }
 
 void TestFileDialogs::theSystemsDialogWaitsForThePress()
@@ -552,6 +554,13 @@ void TestFileDialogs::theSystemsDialogWaitsForThePress()
         if (press == 0) QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, at);
         if (press == 1) QTest::mouseDClick(window, Qt::LeftButton, Qt::NoModifier, at);
         if (press == 2) QTest::keyClick(window, Qt::Key_Return);
+        if (press == 4) {
+            QLineEdit field;
+            QInputMethodEvent word;
+            word.setCommitString(QStringLiteral("a word"));
+            QCoreApplication::sendEvent(&field, &word);
+            QCOMPARE(field.text(), QStringLiteral("a word"));
+        }
         program.request(true);
         if (press == 3) {
             using System = QWindowSystemInterface;
@@ -590,17 +599,20 @@ void TestFileDialogs::theSystemsDialogWaitsForAHeldKey_data()
 {
     QTest::addColumn<QString>("shortcut");
     QTest::addColumn<int>("called");
-    QTest::newRow("a key") << QString() << 0;
+    QTest::addColumn<bool>("rolled");
+    QTest::newRow("a key") << QString() << 0 << false;
     // No window gets the press of such a key.
-    QTest::newRow("a key that a shortcut takes") << "Return" << 1;
-    QTest::newRow("the first key of a shortcut") << "Return, A" << 0;
-    QTest::newRow("the second key of a shortcut") << "A, Return" << 1;
+    QTest::newRow("a key that a shortcut takes") << "Return" << 1 << false;
+    QTest::newRow("the first key of a shortcut") << "Return, A" << 0 << false;
+    QTest::newRow("the second key of a shortcut") << "A, Return" << 1 << false;
+    QTest::newRow("the second key, pressed while the first is down") << "A, Return" << 1 << true;
 }
 
 void TestFileDialogs::theSystemsDialogWaitsForAHeldKey()
 {
     QFETCH(const QString, shortcut);
     QFETCH(const int, called);
+    QFETCH(const bool, rolled);
     Program program(true);
     QVERIFY(QTest::qWaitForWindowExposed(program.window.get()));
     QWindow* window = program.window->windowHandle();
@@ -608,13 +620,15 @@ void TestFileDialogs::theSystemsDialogWaitsForAHeldKey()
     const QShortcut theApps(
         QKeySequence(shortcut), program.window.get(), [&] { ++taken; }, Qt::ApplicationShortcut);
     if (shortcut.startsWith(QLatin1Char('A'))) {
-        QTest::keyClick(window, Qt::Key_A);
+        QTest::keyPress(window, Qt::Key_A);
+        if (!rolled) QTest::keyRelease(window, Qt::Key_A);
         QTest::qWait(2 * firstMomentMs());
     }
     QElapsedTimer sinceThePress;
     sinceThePress.start();
     QTest::keyPress(window, Qt::Key_Return);
     QCOMPARE(taken, called);
+    if (rolled) QTest::keyRelease(window, Qt::Key_A);
     program.request(true);
     QTRY_VERIFY(shown<QFileDialog>());
     QVERIFY2(sinceThePress.elapsed() >= 2000, qPrintable(QString::number(sinceThePress.elapsed())));
@@ -665,6 +679,8 @@ void TestFileDialogs::aDialogThatTheSystemDeclinesIsCancelled()
         QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     });
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, false);
+    QTest::ignoreMessage(QtWarningMsg,
+        "The system did not draw the file dialog that notes_ui asked for. The request ends as cancelled.");
     Program program(true);
     program.request(true);
     const auto* dialog = program.window->findChild<QFileDialog*>();

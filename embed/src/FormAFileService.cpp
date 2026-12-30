@@ -14,6 +14,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QLoggingCategory>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
@@ -72,6 +73,8 @@ using lcn::qt_host::ChannelMessage;
 using lcn::qt_host::ChannelMsgKind;
 using lcn::qt_host::FileFilter;
 using lcn::qt_host::ScopedFd;
+
+Q_STATIC_LOGGING_CATEGORY(lcFiles, "lcn.qt.files")
 
 constexpr std::size_t kMaxTotalConcurrentSaves = 8u;
 constexpr std::size_t kPipeReadChunkBytes = 65536u;
@@ -597,9 +600,12 @@ public:
         if (event->type() == QEvent::Shortcut) {
             // Of the later keys of a shortcut with several, nothing else is seen.
             const QKeySequence& keys = static_cast<QShortcutEvent*>(event)->key();
-            if (keyDown_ == 0 && !keys.isEmpty()) keyDown_ = keys[keys.count() - 1].key();
+            if (!keys.isEmpty()) keyDown_ = keys[keys.count() - 1].key();
             last_.start();
         }
+        // The Return that ends an input method's word reaches no window either. A key may still be down: a view can end
+        // the word too.
+        if (event->type() == QEvent::InputMethod) last_.start();
         if (!receiver->isWindowType()) return false;  // a window gets each press first, and once
         switch (event->type()) {
         case QEvent::ShortcutOverride:  // comes before the press, and alone if a shortcut takes the key
@@ -747,12 +753,17 @@ private:
 
         // [PRESENTATION-PROFILE.md §6 l.203-204] Never `exec()` — open without a nested event loop.
         if (presses_) {
-            presses_->whenOver([this] {
+            presses_->whenOver([this, moduleName] {
                 if (!activeDialog_) return;
                 const bool theSystems = activeDialog_->buttons() == nullptr;
                 activeDialog_->open();
                 // Where the system declines, Qt has drawn one now, without a first moment.
-                if (theSystems && activeDialog_ && activeDialog_->buttons() != nullptr) activeDialog_->reject();
+                if (theSystems && activeDialog_ && activeDialog_->buttons() != nullptr) {
+                    qCWarning(lcFiles).noquote().nospace()
+                        << "The system did not draw the file dialog that " << moduleName
+                        << " asked for. The request ends as cancelled.";
+                    activeDialog_->reject();
+                }
             });
         } else {
             dialog->open();
