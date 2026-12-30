@@ -578,7 +578,8 @@ void FormACompositor::Impl::handleToplevelCreated(QWaylandXdgToplevel* toplevel,
         // Second toplevel from an already-mounted view -> refuse immediately [§4 l.153-154, §7.1].
         ++rejectedToplevelCount;
         toplevel->sendClose();
-        emit owner->extraToplevelRejected(rec->key.moduleName, rec->key.instanceId);
+        const ViewKey key = rec->key;  // The record goes if a slot ends the view.
+        emit owner->extraToplevelRejected(key.moduleName, key.instanceId);
         return;
     }
 

@@ -253,6 +253,7 @@ class TestFormACompositor final : public QObject {
 private slots:
     void socketlessAndGlobalFilter();
     void firstToplevelOnlyAndUnknownClient();
+    void viewEndedAsItsSecondWindowIsRefused();
     void everyFrameIsAnsweredOnce();
     void hostileWlShmFtruncateDoesNotSigbus();
     void trustedDialogFocusRevocation();
@@ -411,6 +412,24 @@ void TestFormACompositor::firstToplevelOnlyAndUnknownClient()
     QCOMPARE(unknownSpy.count(), 1);
     QCOMPARE(comp.rejectedUnknownClientToplevelCount(), 1);
     QVERIFY(rogueSt.closeCount.load() >= 1);
+}
+
+void TestFormACompositor::viewEndedAsItsSecondWindowIsRefused()
+{
+    FormACompositor comp;
+    QVERIFY(comp.start());
+    const QString mod = QStringLiteral("a view module with a long name");
+    const QString inst = QStringLiteral("and an instance with a long name");
+    QStringList heard;
+    connect(&comp, &FormACompositor::extraToplevelRejected, &comp, [&] { comp.detachClient(mod, inst); });
+    connect(&comp, &FormACompositor::extraToplevelRejected, &comp,
+        [&](const QString& m, const QString& i) { heard << m << i; });
+
+    RawView view(comp.attachClient(mod, inst));
+    QVERIFY(view.open());
+    view.askForWindow();
+    QVERIFY(view.until([&] { return !heard.isEmpty(); }));
+    QCOMPARE(heard, QStringList({mod, inst}));
 }
 
 void TestFormACompositor::everyFrameIsAnsweredOnce()
