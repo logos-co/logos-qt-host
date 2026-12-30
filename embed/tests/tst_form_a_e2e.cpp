@@ -1,7 +1,7 @@
 // tst_form_a_e2e.cpp: two-process Linux Form A E2E test verifying:
 //   - Pre-hello refusal, unsupported version refusal, handshake timeout (NC5)
 //   - Cross-process wl_shm rendering of real QML scene into FormACompositor
-//   - Pointer click & real TextInput typing via libxkbcommon MAP_PRIVATE (Q3-C6)
+//   - Pointer click & real TextInput typing
 //   - active & density propagation
 //   - §8 pick (SCM_RIGHTS O_RDONLY fd) & pipe save (SCM_RIGHTS pipe fd -> atomic 0600 commit)
 //   - Heartbeat hang detection (viewUnresponsive emitted ONCE while embedder stays responsive,
@@ -9,6 +9,8 @@
 //   - Popups (menu, dialog, combo box, tooltip) get the surface's size, at the start and after a resize
 //   - Clicks, drags, flicks, long presses and the wheel do in a view what they do in an ordinary window
 //   - Hover ends in a view when the pointer leaves it, a menu stays open and a drag goes on
+//   - Keys do in a view what they do in an ordinary window, by the person's own layout; dead keys and the Compose key
+//     too; a click and the wheel come with Shift and Ctrl [G1484]
 //   - Embedder disconnect survival (view child process stays alive without surface)
 //   - View-initiated withdraw -> withdraw_ack cleanup
 
@@ -23,6 +25,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -35,6 +38,8 @@
 #include <QWheelEvent>
 #include <QWidget>
 #include <QtTest/QtTest>
+
+#include <qpa/qwindowsysteminterface.h>
 
 #include <fcntl.h>
 #include <signal.h>
@@ -52,6 +57,9 @@ using namespace lcn::qt::embed;
 using namespace lcn::qt_host;
 
 namespace {
+
+// Until a view's process has started and shows itself. It was 6.8 s on a busy machine.
+constexpr int kStartMs = 20'000;
 
 class FixedDialogProvider final : public IFormAFileDialogProvider {
 public:
@@ -376,6 +384,84 @@ Item {
 }
 )";
 
+// A page that says which keys it hears, and with which a click and the wheel come.
+constexpr char kKeyView[] = R"(import QtQuick
+FocusScope {
+    id: root
+    width: 800
+    height: 600
+    focus: true
+    signal eventFired(string msg)
+    property int said: 0
+    function say(what) { objectName = ++said + " " + what + ";" }
+    TextInput {
+        id: field
+        width: 400; height: 40
+        focus: true
+        KeyNavigation.tab: second
+        Keys.onPressed: event => {
+            root.say("down " + event.key + "/" + event.modifiers + (event.isAutoRepeat ? " again " : " ") + JSON.stringify(event.text))
+            event.accepted = false
+        }
+        Keys.onReleased: event => root.say("up " + event.key + (event.isAutoRepeat ? " again" : ""))
+        onTextChanged: root.say("text " + text)
+    }
+    TextInput {
+        id: second
+        y: 40; width: 400; height: 40
+        KeyNavigation.backtab: field
+        onActiveFocusChanged: root.say("second field " + activeFocus)
+    }
+    Shortcut { sequence: "Ctrl+F"; onActivated: root.say("find") }
+    MouseArea {
+        y: 100; width: 200; height: 200
+        onClicked: mouse => root.say("click " + mouse.modifiers)
+        onWheel: wheel => root.say("wheel " + wheel.modifiers)
+    }
+    MouseArea {
+        x: 760; y: 560; width: 40; height: 40
+        onClicked: root.say("end")
+    }
+}
+)";
+
+// One event of a key, as a platform reports it: X and Wayland say the key's number and its sign too.
+struct KeyStep {
+    QEvent::Type type = QEvent::KeyPress;
+    int key = 0;
+    quint32 number = 0;
+    quint32 sign = 0;
+    QString text;
+    Qt::KeyboardModifiers held{};  // Before it.
+    bool again = false;
+};
+using KeySteps = QList<KeyStep>;
+
+KeySteps typed(int key, quint32 number, quint32 sign, const char* text, Qt::KeyboardModifiers held = {})
+{
+    const QString words = QString::fromUtf8(text);
+    return {{QEvent::KeyPress, key, number, sign, words, held}, {QEvent::KeyRelease, key, number, sign, words, held}};
+}
+
+KeySteps whileHeld(int key, quint32 number, quint32 sign, Qt::KeyboardModifier held, KeySteps steps)
+{
+    steps.prepend({QEvent::KeyPress, key, number, sign, {}, {}});
+    steps.append({QEvent::KeyRelease, key, number, sign, {}, held});
+    return steps;
+}
+
+KeySteps withShift(const KeySteps& steps) { return whileHeld(Qt::Key_Shift, 50, 0xffe1, Qt::ShiftModifier, steps); }
+KeySteps withCtrl(const KeySteps& steps) { return whileHeld(Qt::Key_Control, 37, 0xffe3, Qt::ControlModifier, steps); }
+
+void type(QWindow* window, const KeySteps& steps)
+{
+    for (const KeyStep& s : steps) {
+        QWindowSystemInterface::handleExtendedKeyEvent(
+            window, s.type, s.key, s.held, s.number, s.sign, 0, s.text, s.again);
+        QWindowSystemInterface::flushWindowSystemEvents();
+    }
+}
+
 // One step of a mouse. QEvent::None waits until the page says something.
 struct MouseStep {
     QEvent::Type type = QEvent::None;
@@ -404,10 +490,9 @@ MouseSteps dragFrom(QPoint from, QPoint to, int moves)
 }
 
 // Turns the wheel, at a time after that of the last step.
-void turnWheel(QWindow* window, QPoint at, QPoint turn)
+void turnWheel(QWindow* window, QPoint at, QPoint turn, Qt::KeyboardModifiers held = {})
 {
-    QWheelEvent event(
-        at, window->mapToGlobal(at), QPoint(), turn, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QWheelEvent event(at, window->mapToGlobal(at), QPoint(), turn, Qt::NoButton, held, Qt::NoScrollPhase, false);
     QTest::lastMouseTimestamp += 20;
     event.setTimestamp(static_cast<quint64>(QTest::lastMouseTimestamp));
     QApplication::sendEvent(window, &event);
@@ -432,8 +517,9 @@ void play(QWindow* window, const MouseSteps& steps, const std::function<void(con
     }
 }
 
-// What the page says when the steps are made in an ordinary window.
-QString saidInWindow(const char* qml, const MouseSteps& steps)
+// What the page says when `act` is done to it in an ordinary window.
+QString saidInWindow(
+    const char* qml, const std::function<void(QWindow*, const std::function<void(const char*)>& waitFor)>& act)
 {
     QTemporaryDir dir;
     QFile f(dir.filePath(QStringLiteral("Page.qml")));
@@ -445,11 +531,16 @@ QString saidInWindow(const char* qml, const MouseSteps& steps)
     QStringList said;
     QObject::connect(page, &QObject::objectNameChanged, &window, [&said](const QString& what) { said.append(what); });
     window.show();
-    if (!QTest::qWaitForWindowExposed(&window)) return {};
-    play(&window, steps, [&said](const char* words) {
+    if (!QTest::qWaitForWindowActive(&window)) return {};
+    act(&window, [&said](const char* words) {
         (void)QTest::qWaitFor([&] { return said.join(QLatin1Char(' ')).contains(QLatin1String(words)); });
     });
     return said.join(QLatin1Char(' '));
+}
+
+QString saidInWindow(const char* qml, const MouseSteps& steps)
+{
+    return saidInWindow(qml, [&steps](QWindow* window, const auto& waitFor) { play(window, steps, waitFor); });
 }
 
 // Runs an event loop, as an application does: `deleteLater` counts them, and a test has none around it.
@@ -494,7 +585,7 @@ struct HostedPage {
     bool open(const char* qml, bool ownWindow = false)
     {
         if (!start(qml)) return false;
-        if (!QTest::qWaitFor([&] { return comp.surfaceWidget(mod, inst) != nullptr; })) return false;
+        if (!QTest::qWaitFor([&] { return comp.surfaceWidget(mod, inst) != nullptr; }, kStartMs)) return false;
         view = comp.surfaceWidget(mod, inst);
         if (!ownWindow) view->setParent(&frame);
         view->setGeometry(0, 0, 800, 600);
@@ -512,7 +603,7 @@ struct HostedPage {
         HelperProcess next;
         if (!next.start(dir.filePath(QStringLiteral("Page.qml")))) return false;
         host.acceptChannelOnGui(mod, inst, std::move(next.embChannelFd));
-        return QTest::qWaitFor([&] { return comp.lastFrame(mod, inst).size() == QSize(800, 600); });
+        return QTest::qWaitFor([&] { return comp.lastFrame(mod, inst).size() == QSize(800, 600); }, kStartMs);
     }
 
     QWindow* window() const { return view->window()->windowHandle(); }
@@ -570,6 +661,11 @@ private slots:
     void formAWheelIsAsInAnOrdinaryWindow();
     void formAWheelScrollsTheViewThatThePointerCameInto();
     void formAWheelTakesEachTurnOfABurst();
+    void formAKeysAreAsInAnOrdinaryWindow_data();
+    void formAKeysAreAsInAnOrdinaryWindow();
+    void formADeadKeys_data();
+    void formADeadKeys();
+    void formAClicksComeWithTheHeldKeys();
     void formAInputForAViewThatHasJustEnded_data();
     void formAInputForAViewThatHasJustEnded();
     void formAViewMayCrashWhileItsDialogAsks();
@@ -625,7 +721,7 @@ void TestFormAE2E::handshakeAndPreHelloRefusal()
         QVERIFY(!host.isViewOpen(QStringLiteral("m2"), QStringLiteral("i2")));
     }
 
-    // 3. Unsupported version [99] -> refused & closed.
+    // 3. A host of profile 1, which waits for its keys elsewhere [G1484] -> refused & closed.
     {
         QSignalSpy refusedSpy(&host, &FormAChannelHost::viewRefused);
         int sv[2] = {-1, -1};
@@ -637,7 +733,7 @@ void TestFormAE2E::handshakeAndPreHelloRefusal()
         ChannelStreamWriter w;
         ChannelMessage hi;
         hi.kind = ChannelMsgKind::Hello;
-        hi.versions = {99};
+        hi.versions = {1};
         QVERIFY(w.enqueue(hi));
         QCOMPARE(w.flush(viewFd.get()), FlushStatus::Done);
 
@@ -723,8 +819,8 @@ void TestFormAE2E::twoProcessRenderInputFilesHeartbeatAndWithdraw()
         [&host, rawEmbFd]() { host.acceptChannelFromMemberThread("surface", "test_view", "inst_1", rawEmbFd); });
     delivery.join();
 
-    QTRY_COMPARE_WITH_TIMEOUT(connSpy.count(), 1, 5000);
-    QTRY_COMPARE_WITH_TIMEOUT(mountSpy.count(), 1, 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(connSpy.count(), 1, kStartMs);
+    QTRY_COMPARE_WITH_TIMEOUT(mountSpy.count(), 1, kStartMs);
 
     // 1. Wait for non-blank green wl_shm frame rendered by the separate view process!
     QTRY_VERIFY_WITH_TIMEOUT(!comp.lastFrame(QStringLiteral("test_view"), QStringLiteral("inst_1")).isNull(), 5000);
@@ -738,7 +834,7 @@ void TestFormAE2E::twoProcessRenderInputFilesHeartbeatAndWithdraw()
     QVERIFY(proc.waitForStatusContains("active=1"));
     QVERIFY(proc.waitForStatusContains("density=compact"));
 
-    // 3. Pointer click + typing real text into QML TextInput over Wayland xkb [Q3-C6]!
+    // 3. Pointer click + typing real text into QML TextInput.
     QWidget* w = comp.surfaceWidget(QStringLiteral("test_view"), QStringLiteral("inst_1"));
     QVERIFY(w != nullptr);
     {
@@ -754,8 +850,9 @@ void TestFormAE2E::twoProcessRenderInputFilesHeartbeatAndWithdraw()
     QSignalSpy frameSpy(&comp, &FormACompositor::viewFrameUpdated);
     const int framesBeforeType = frameSpy.count();
     for (Qt::Key k : {Qt::Key_H, Qt::Key_I}) {
-        QKeyEvent kp(QEvent::KeyPress, k, Qt::NoModifier);
-        QKeyEvent kr(QEvent::KeyRelease, k, Qt::NoModifier);
+        const QString text = QChar(static_cast<char16_t>(k)).toLower();
+        QKeyEvent kp(QEvent::KeyPress, k, Qt::NoModifier, text);
+        QKeyEvent kr(QEvent::KeyRelease, k, Qt::NoModifier, text);
         QApplication::sendEvent(w, &kp);
         QApplication::sendEvent(w, &kr);
     }
@@ -848,8 +945,8 @@ void TestFormAE2E::formARightClickOpensInViewContextMenu()
     QVERIFY(proc.start(qmlPath));
     host.acceptChannelOnGui(QStringLiteral("ctx_view"), QStringLiteral("inst_ctx"), std::move(proc.embChannelFd));
 
-    QTRY_COMPARE_WITH_TIMEOUT(connSpy.count(), 1, 5000);
-    QTRY_COMPARE_WITH_TIMEOUT(mountSpy.count(), 1, 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(connSpy.count(), 1, kStartMs);
+    QTRY_COMPARE_WITH_TIMEOUT(mountSpy.count(), 1, kStartMs);
     QTRY_VERIFY_WITH_TIMEOUT(!comp.lastFrame(QStringLiteral("ctx_view"), QStringLiteral("inst_ctx")).isNull(), 5000);
 
     QWidget* w = comp.surfaceWidget(QStringLiteral("ctx_view"), QStringLiteral("inst_ctx"));
@@ -1009,7 +1106,7 @@ void TestFormAE2E::formAPopupsFillAndStayInTheSurface()
     const QString mod = QStringLiteral("popup_view");
     const QString inst = QStringLiteral("inst_popup");
     host.acceptChannelOnGui(mod, inst, std::move(proc.embChannelFd));
-    QTRY_COMPARE_WITH_TIMEOUT(mountSpy.count(), 1, 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(mountSpy.count(), 1, kStartMs);
     QWidget* w = comp.surfaceWidget(mod, inst);
     QVERIFY(w != nullptr);
     w->show();  // A hidden widget gets no resize event, so its view no new size.
@@ -1328,6 +1425,118 @@ void TestFormAE2E::formAWheelTakesEachTurnOfABurst()
     QVERIFY2(page.says("1 sheet rests at 72,72;"), page.proc.statusAccum.c_str());
 }
 
+// The numbers and signs are those of a German keyboard.
+void TestFormAE2E::formAKeysAreAsInAnOrdinaryWindow_data()
+{
+    QTest::addColumn<KeySteps>("steps");
+    QTest::addColumn<QString>("hears");
+    const KeySteps a = typed(Qt::Key_A, 38, 'a', "a");
+    const auto row = [](const char* name, const KeySteps& steps, const char* hears) {
+        QTest::newRow(name) << steps << QString::fromUtf8(hears);
+    };
+    row("a letter that only this layout has", typed(Qt::Key_Odiaeresis, 47, 0xf6, "ö"), "text ö;");
+    row("a sign by AltGr",
+        whileHeld(Qt::Key_AltGr, 108, 0xfe03, Qt::NoModifier, typed(Qt::Key_At, 24, '@', "@")), "text @;");
+    row("a capital by Shift", withShift(typed(Qt::Key_A, 38, 'A', "A", Qt::ShiftModifier)), "text A;");
+    row("a capital by Caps Lock", typed(Qt::Key_CapsLock, 66, 0xffe5, "") + typed(Qt::Key_A, 38, 'A', "A"), "text A;");
+    KeySteps longA = a;
+    for (int i = 0; i < 2; ++i) {
+        longA.insert(1, {QEvent::KeyPress, Qt::Key_A, 38, 'a', QStringLiteral("a"), {}, true});
+        longA.insert(1, {QEvent::KeyRelease, Qt::Key_A, 38, 'a', QStringLiteral("a"), {}, true});
+    }
+    row("a key held down", longA, "text aaa;");
+    row("undo, by the key that says Z", a + withCtrl(typed(Qt::Key_Z, 29, 'z', "\x1a", Qt::ControlModifier)), "text ;");
+    row("a shortcut", withCtrl(typed(Qt::Key_F, 41, 'f', "\x06", Qt::ControlModifier)), "find;");
+    row("keys without a letter", typed(Qt::Key_PageDown, 117, 0xff56, "") + typed(Qt::Key_F5, 71, 0xffc2, ""),
+        "down 16777268/0");
+    row("the number pad", typed(Qt::Key_5, 84, 0xffb5, "5", Qt::KeypadModifier), "down 53/536870912 \"5\"");
+    row("Tab, and back",
+        typed(Qt::Key_Tab, 23, 0xff09, "\t") + withShift(typed(Qt::Key_Backtab, 23, 0xfe20, "", Qt::ShiftModifier)),
+        "second field false;");
+}
+
+void TestFormAE2E::formAKeysAreAsInAnOrdinaryWindow()
+{
+    QFETCH(const KeySteps, steps);
+    QFETCH(const QString, hears);
+    const auto act = [&steps](QWindow* window) {
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, {700, 300});
+        type(window, steps);
+        play(window, clickAt({780, 580}), {});
+    };
+    const QString asked = saidInWindow(kKeyView, [&](QWindow* window, const auto& waitFor) {
+        act(window);
+        waitFor("end;");
+    });
+    QVERIFY2(asked.contains(hears), qPrintable(asked));
+
+    HostedPage page;
+    QLineEdit embedders(&page.frame);  // Tab stays in the view.
+    embedders.setGeometry(850, 100, 100, 40);
+    QVERIFY(page.open(kKeyView));
+    act(page.window());
+    QVERIFY2(page.proc.waitForStatusContains("end;"), page.proc.statusAccum.c_str());
+    QCOMPARE(page.said(), asked);
+}
+
+// Qt composes only in a field that takes input methods, and an app's field is none to it: what is typed there reaches
+// no input method.
+void TestFormAE2E::formADeadKeys_data()
+{
+    QTest::addColumn<QByteArray>("language");
+    QTest::addColumn<KeySteps>("steps");
+    QTest::addColumn<QString>("hears");
+    const KeySteps acute = typed(Qt::Key_Dead_Acute, 21, 0xfe51, "");
+    const KeySteps compose = typed(Qt::Key_Multi_key, 135, 0xff20, "");
+    const KeySteps c = typed(Qt::Key_C, 54, 'c', "c");
+    const KeySteps o = typed(Qt::Key_O, 32, 'o', "o");
+    const auto row = [](const char* name, const char* language, const KeySteps& steps, const char* hears) {
+        QTest::newRow(name) << QByteArray(language) << steps << QString::fromUtf8(hears);
+    };
+    row("accent and letter", "de_DE.UTF-8", acute + typed(Qt::Key_E, 26, 'e', "e"),
+        "1 down 69/0 \"é\"; 2 text é; 3 up 69;");
+    row("accent and capital", "de_DE.UTF-8", acute + withShift(typed(Qt::Key_E, 26, 'E', "E", Qt::ShiftModifier)),
+        "1 down 16777248/33554432 \"\"; 2 down 69/33554432 \"É\"; 3 text É; 4 up 69; 5 up 16777248;");
+    row("accent and a letter without one", "de_DE.UTF-8", acute + typed(Qt::Key_T, 28, 't', "t"),
+        "1 down 84/0 \"t\"; 2 text t; 3 up 84;");
+    row("the Compose key", "de_DE.UTF-8", compose + o + o, "1 down 79/0 \"°\"; 2 text °; 3 up 79;");
+    row("in Brazil", "pt_BR.UTF-8", acute + c, "1 down 67/0 \"ç\"; 2 text ç; 3 up 67;");
+    row("in Germany", "de_DE.UTF-8", acute + c, "1 down 67/0 \"ć\"; 2 text ć; 3 up 67;");
+    row("a language that has no table", "xx_XX.UTF-8", acute + c, "1 down 67/0 \"ć\"; 2 text ć; 3 up 67;");
+}
+
+void TestFormAE2E::formADeadKeys()
+{
+    QFETCH(const QByteArray, language);
+    QFETCH(const KeySteps, steps);
+    QFETCH(const QString, hears);
+    const QByteArray before = qgetenv("LC_ALL");
+    const auto putBack = qScopeGuard([&before] { before.isNull() ? qunsetenv("LC_ALL") : qputenv("LC_ALL", before); });
+    qputenv("LC_ALL", language);
+    HostedPage page;
+    QVERIFY(page.open(kKeyView));
+    QTest::mouseClick(page.window(), Qt::LeftButton, Qt::NoModifier, {700, 300});
+    type(page.window(), steps);
+    play(page.window(), clickAt({780, 580}), {});
+    QVERIFY2(page.proc.waitForStatusContains("end;"), page.proc.statusAccum.c_str());
+    QCOMPARE(page.said().section(QLatin1Char(' '), 0, -3), hears);
+}
+
+// Ctrl was pressed before the view had the keyboard, and the wheel turns in a view that does not have it.
+void TestFormAE2E::formAClicksComeWithTheHeldKeys()
+{
+    HostedPage page;
+    QVERIFY(page.open(kKeyView));
+    const QPoint at{100, 200};
+    QTest::mouseMove(page.window(), at);
+    turnWheel(page.window(), at, {0, -120}, Qt::ControlModifier);
+    QTest::mouseClick(page.window(), Qt::LeftButton, Qt::ControlModifier, at);
+    QTest::mouseClick(page.window(), Qt::LeftButton, Qt::ShiftModifier, at);
+    QTest::mouseClick(page.window(), Qt::LeftButton, Qt::NoModifier, at);
+    QVERIFY2(page.proc.waitForStatusContains("4 "), page.proc.statusAccum.c_str());
+    QCOMPARE(page.said(), QStringLiteral("1 wheel 67108864; 2 click 67108864; 3 click 33554432; 4 click 0;"));
+}
+
 void TestFormAE2E::formAInputForAViewThatHasJustEnded_data()
 {
     QTest::addColumn<QEvent::Type>("type");
@@ -1525,7 +1734,7 @@ void TestFormAE2E::embedderDisconnectKeepsViewAlive()
         FormAChannelHost host(&comp, &files);
         QSignalSpy connSpy(&host, &FormAChannelHost::viewConnected);
         host.acceptChannelOnGui(QStringLiteral("survive"), QStringLiteral("inst_s"), std::move(proc.embChannelFd));
-        QTRY_COMPARE_WITH_TIMEOUT(connSpy.count(), 1, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(connSpy.count(), 1, kStartMs);
         QVERIFY(proc.waitForStatusContains("surface=1"));
         // Embedder (host + comp) goes out of scope here, closing control channel & Wayland server!
     }

@@ -1,6 +1,6 @@
 # The Logos Qt View Kit
 
-The view kit builds, checks, and packages Logos Qt view modules for `qt-host.presentation.1` (`docs/PRESENTATION-PROFILE.md`), and provides in-view `Popup.Item` text controls (`Logos.ViewKit`) for Qt 6.12.1.
+The view kit builds, checks, and packages Logos Qt view modules for `qt-host.presentation.2` (`docs/PRESENTATION-PROFILE.md`), and provides in-view `Popup.Item` text controls (`Logos.ViewKit`) for Qt 6.12.1.
 
 ## 1. Two Strictly Layered Outputs (`G1213`, `Q2-C7`)
 

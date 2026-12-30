@@ -28,11 +28,11 @@ class QQuickWindow;
 class QSocketNotifier;
 class QTimer;
 
+struct lcn_view_keyboard_v1;
 struct wl_buffer;
 struct wl_callback;
 struct wl_compositor;
 struct wl_display;
-struct wl_keyboard;
 struct wl_output;
 struct wl_pointer;
 struct wl_registry;
@@ -43,9 +43,6 @@ struct wl_surface;
 struct xdg_surface;
 struct xdg_toplevel;
 struct xdg_wm_base;
-struct xkb_context;
-struct xkb_keymap;
-struct xkb_state;
 
 namespace lcn::qt_host {
 
@@ -80,12 +77,10 @@ public:
     void handlePointerMotion(std::uint32_t time, double x, double y);
     void handlePointerButton(std::uint32_t time, std::uint32_t button, std::uint32_t state);
     void handlePointerAxis(std::uint32_t time, std::uint32_t axis, double value);
-    void handleKeyboardKeymap(std::uint32_t format, int fd, std::uint32_t size);
     void handleKeyboardEnter();
     void handleKeyboardLeave();
-    void handleKeyboardKey(std::uint32_t key, std::uint32_t state);
-    void handleKeyboardModifiers(
-        std::uint32_t modsDepressed, std::uint32_t modsLatched, std::uint32_t modsLocked, std::uint32_t group);
+    void handleKeyboardKey(std::uint32_t state, std::uint32_t key, std::uint32_t modifiers, const char* text);
+    void handleKeyboardModifiers(std::uint32_t held);
     void handleFrameDone();
     void handleBufferReleased(wl_buffer* buf);
 
@@ -127,16 +122,12 @@ private:
     wl_seat* seat_ = nullptr;
     wl_output* output_ = nullptr;
     wl_pointer* pointer_ = nullptr;
-    wl_keyboard* keyboard_ = nullptr;
+    lcn_view_keyboard_v1* keyboard_ = nullptr;
     xdg_wm_base* wmBase_ = nullptr;
     wl_surface* surface_ = nullptr;
     xdg_surface* xdgSurface_ = nullptr;
     xdg_toplevel* xdgToplevel_ = nullptr;
     wl_callback* frameCallback_ = nullptr;
-
-    xkb_context* xkbCtx_ = nullptr;
-    xkb_keymap* xkbKeymap_ = nullptr;
-    xkb_state* xkbState_ = nullptr;
 
     static constexpr int kMaxShmSlots = 2;  // Strictly capped at 2 slots [Q3-C6]
     ShmSlot slots_[kMaxShmSlots]{};
@@ -155,7 +146,7 @@ private:
     double pointerX_ = 0.0;
     double pointerY_ = 0.0;
     Qt::MouseButtons mouseButtons_ = Qt::NoButton;
-    Qt::KeyboardModifiers keyMods_ = Qt::NoModifier;
+    Qt::KeyboardModifiers heldAtPointer_ = Qt::NoModifier;
     bool detaching_ = false;
 };
 

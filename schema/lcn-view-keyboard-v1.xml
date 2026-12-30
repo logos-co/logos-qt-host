@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="lcn_view_keyboard_v1">
+  <interface name="lcn_view_keyboard_v1" version="1">
+    <description summary="what a person types into a view">
+      The embedder's keys for a confined view, each worked out by the embedder [PRESENTATION-PROFILE.md §4, G1484].
+      The view needs no layout, no keyboard library and no table of dead keys, and gets none.
+
+      It has events only, and a later version adds events only: a view that could send something here would have one
+      more way into the embedder. The view's host binds it once, before it makes its window, and learns nothing of
+      what was typed before.
+
+      Keys and modifiers are the numbers of Qt 6's Qt::Key and Qt::KeyboardModifier.
+    </description>
+
+    <enum name="key_state">
+      <entry name="released" value="0"/>
+      <entry name="pressed" value="1"/>
+      <entry name="repeated" value="2" summary="it is held, and types once more"/>
+    </enum>
+
+    <event name="enter">
+      <description summary="the view has the keyboard"/>
+    </event>
+
+    <event name="leave">
+      <description summary="the view has the keyboard no more">
+        A released key comes before it for every key that is still down.
+      </description>
+    </event>
+
+    <event name="modifiers">
+      <description summary="what is held during the pointer events that follow">
+        Comes before a pointer event when it differs from the last one, which is none at the start. The view may be
+        without the keyboard then.
+      </description>
+      <arg name="held" type="uint" summary="Qt::KeyboardModifiers"/>
+    </event>
+
+    <event name="key">
+      <description summary="a key of this view">
+        A dead key, or one after the Compose key, comes only with the key that completes it, whose text is the
+        composed one. A key that went down elsewhere is never released or repeated here.
+      </description>
+      <arg name="state" type="uint" enum="key_state"/>
+      <arg name="key" type="uint" summary="Qt::Key"/>
+      <arg name="modifiers" type="uint" summary="Qt::KeyboardModifiers, as held before it"/>
+      <arg name="text" type="string" summary="what it types; empty for a key that types nothing"/>
+    </event>
+  </interface>
+</protocol>

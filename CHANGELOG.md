@@ -32,6 +32,12 @@
 - Linux Form A: the wheel scrolls a view as it scrolls a window. A list moved for the first notch only, until it was
   clicked, and then not for the first notch after the click; a notch went two thirds of the way; and the small steps of
   a touchpad did nothing.
+- Linux Form A: the program that embeds views, and the views in it, type by the person's own keyboard layout. Both typed
+  by the US one, whatever the desktop's. In a view, dead keys and the Compose key work now, a held key repeats, Tab
+  goes to the view's next field and not to the program's, the number pad, Page Up and Down and F1 to F12 arrive, and a
+  click or a turn of the wheel comes with Shift and Ctrl. And the program no longer ends at the first key where its keyboard files are missing. The keys come by an interface of
+  ours, `lcn_view_keyboard_v1`, so this is profile 2: a view host of an earlier version is refused, and the other way
+  round (`G1484`). `FormACompositor` has to be started before any other `QWaylandCompositor` of the program.
 - Linux Form A: a view that ends at a bad moment no longer takes the program that embeds it down, and all other views
   with it. The program used freed memory if a view ended while it was being mounted or showed a frame, or just before a
   click on it. All earlier versions with Form A have this fault, and it is set off from the sandboxed side: it was shown

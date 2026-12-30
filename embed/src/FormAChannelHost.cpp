@@ -211,9 +211,9 @@ void FormAChannelHost::Impl::handleHello(Session& s, const ChannelMessage& msg)
 {
     if (s.helloTimer) s.helloTimer->stop();
 
-    const bool hasV1 = std::find(msg.versions.begin(), msg.versions.end(), lcn::qt_host::kFormAChannelVersion1)
+    const bool hasV2 = std::find(msg.versions.begin(), msg.versions.end(), lcn::qt_host::kFormAChannelVersion2)
         != msg.versions.end();
-    if (!hasV1) {
+    if (!hasV2) {
         sendRefusedAndClose(s, "no common protocol version");
         return;
     }
@@ -233,7 +233,7 @@ void FormAChannelHost::Impl::handleHello(Session& s, const ChannelMessage& msg)
 
     ChannelMessage welcome;
     welcome.kind = ChannelMsgKind::Welcome;
-    welcome.version = lcn::qt_host::kFormAChannelVersion1;
+    welcome.version = lcn::qt_host::kFormAChannelVersion2;
     enqueueAndFlush(s, welcome, std::move(waylandClientFd));
     if (sessions.find(s.key) == sessions.end()) return;
 

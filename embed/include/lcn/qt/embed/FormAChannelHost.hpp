@@ -1,5 +1,5 @@
 #pragma once
-// FormAChannelHost.hpp: Linux Form A embedder-side control channel host (`qt-host.presentation.1`)
+// FormAChannelHost.hpp: Linux Form A embedder-side control channel host (`qt-host.presentation.2`)
 // [PRESENTATION-PROFILE.md §4, §6, §8; G1186; Q3-C2, Q3-C3, Q3-C7].
 //
 // Responsibilities:

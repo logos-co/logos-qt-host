@@ -1,4 +1,4 @@
-# Form A Control Channel Protocol (`qt-host.presentation.1`)
+# Form A Control Channel Protocol (`qt-host.presentation.2`)
 
 Normative wire protocol over the Unix stream socket pair (`AF_UNIX`, `SOCK_STREAM`) opened by
 `logos-core-nim` Runtime (`host_channels`, channel name `"surface"`, `[DECISIONS G1129–G1131, G1186]`)
@@ -96,9 +96,9 @@ Every message below lists its keys in their **exact required wire order**:
 
 ### 3.1 Handshake Messages
 - **`hello` (View -> Embedder, 0 fds):**
-  `{ "kind": "hello", "versions": [+ uint32] }` (`1..8` distinct positive versions; v1 sends `[1]`).
+  `{ "kind": "hello", "versions": [+ uint32] }` (`1..8` distinct positive versions; a host sends `[2]`).
 - **`welcome` (Embedder -> View, 1 fd = Wayland display socket):**
-  `{ "kind": "welcome", "version": 1 }`
+  `{ "kind": "welcome", "version": 2 }`
 - **`refused` (Embedder -> View, 0 fds):**
   `{ "kind": "refused", "reason": tstr .size (1..256) }` (one-line UTF-8 text).
 

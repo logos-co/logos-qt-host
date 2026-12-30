@@ -184,7 +184,7 @@ void FormAViewHost::handleChannelOnGui(const std::string& /*channelName*/, const
 
     ChannelMessage hello;
     hello.kind = ChannelMsgKind::Hello;
-    hello.versions = {kFormAChannelVersion1};
+    hello.versions = {kFormAChannelVersion2};
     enqueueAndFlush(hello);
 }
 
@@ -230,7 +230,7 @@ void FormAViewHost::handleMessage(ChannelMessage msg)
 {
     if (!welcomed_) {
         if (msg.kind == ChannelMsgKind::Welcome) {
-            if (msg.version != kFormAChannelVersion1 || !msg.fd.valid() || !mounted_ || !rootItem_) {
+            if (msg.version != kFormAChannelVersion2 || !msg.fd.valid() || !mounted_ || !rootItem_) {
                 dropChannelOnly();
                 return;
             }

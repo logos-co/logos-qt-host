@@ -1,6 +1,6 @@
-# The Qt host presentation profile, version 1
+# The Qt host presentation profile, version 2
 
-Identifier `qt-host.presentation.1`. How a view module hands its surface to an embedding module, what each side
+Identifier `qt-host.presentation.2` (§10 says what changed). How a view module hands its surface to an embedding module, what each side
 may do, and how files the person chooses reach a view, for modules run by `logos-qt-host`'s Qt host program.
 
 - **What it is.** A deployment presentation profile in the sense of RUNTIME §11: presentation data planes, compositor
@@ -150,9 +150,18 @@ qt_view.config = {
      reason (no version in common, a bad `hello`) and closes the channel. A refused view runs on without a surface
      (§2.4), and the embedder tells the person that the app or the deployment needs an update.
   3. Only then the other messages.
-- **The compositor** offers `wl_compositor`, `wl_subcompositor`, `wl_shm`, `wl_seat`, `wl_output` and `xdg_wm_base`
-  only: no clipboard, no drag and drop, no other extension [G1068]. It shows the view's first toplevel only, inside the
-  view's area, and closes any other.
+- **The compositor** offers `wl_compositor`, `wl_subcompositor`, `wl_shm`, `wl_seat`, `wl_output`, `xdg_wm_base` and
+  `lcn_view_keyboard_v1` only: no clipboard, no drag and drop, no other extension [G1068, G1484]. It shows the view's
+  first toplevel only, inside the view's area, and closes any other.
+- **The keys** come by `lcn_view_keyboard_v1` (`schema/lcn-view-keyboard-v1.xml`), not by `wl_keyboard` [G1484]:
+  - The embedder works each key out: which key, what it types, and what is held with it. Dead keys and the Compose key
+    too. The view's host needs no keyboard library and never learns the person's layout.
+  - A view gets the keys of its own focus only, and none that went down elsewhere: not its release, and not its repeats.
+    Before the keyboard leaves it, its keys that are down are released.
+  - It gets none while a trusted dialog is open (§7.6), and is not told what is held then.
+  - A click and a turn of the wheel come with what is held, also in a view that does not have the keyboard.
+  - **The interface has events only,** in every version of it. What an embedder's Wayland server takes from a view is
+    what is left to attack (§9), and this adds nothing to it.
 - **The messages after `welcome`:**
   - embedder to view: `active` (whether this view is the one in front, by the embedder's own knowledge; a view shows
     it, and asks for files only while it holds, §8.1); `density` (the person's display density, for the view's
@@ -161,7 +170,7 @@ qt_view.config = {
   - the heartbeat (besides `xdg_wm_base.ping`): no answer within 2 s marks the view as not responding; the embedder can
     ask the Runtime to stop it, never kill it itself [IMPL].
 - **When the embedder's host ends while a view runs** (a crash, a restart): the channel ends, and with it the display
-  connection; the view shows nowhere and runs on without a surface (§2.4). Version 1 hands a running view no new
+  connection; the view shows nowhere and runs on without a surface (§2.4). This version hands a running view no new
   channel. Once the embedder runs again, it restarts through Runtime Control each view it shows; that loses only what
   the view held in memory, since a view keeps no persistent state. [IMPL; C2, Q3 and B1 build on it]
 - The embedder relies on the Runtime for the view's confinement; it does not inspect the view's process.
@@ -367,7 +376,7 @@ Rules for an embedder that shows dialogs a view must not touch (approvals, insta
      - **Form A:** the view's window is in another process, where no shortcut of the dialog's process runs, and its
        keyboard focus is the compositor's to give: the compositor offers no activation protocol (§4), gives a view's
        surface the keyboard only on the person's action in the embedder, takes the keyboard away from a view's
-       surface when a trusted dialog opens, and gives it none while one is open [IMPL; not tested].
+       surface when a trusted dialog opens, and gives it none while one is open [IMPL; `tst_form_a_compositor`].
   6. **A test in the shared form (form B)** opens a window-modal trusted dialog over a view in a `QQuickWidget` and
      types into it. Every event carries the text a real key press has, since rule 3 depends on it.
      - **The view's rows:** `Shortcut`s of both contexts, `Qt.ApplicationShortcut` and the default
@@ -514,10 +523,15 @@ bound and nothing after the end are the embedder's to enforce, not the view's to
   members; in form A only that view's host.
 - **Form A:** a confined view is drawn without the GPU, and screen readers do not see it; the embedder's Wayland
   server is what is left to attack.
+- **Form A takes no input method** (Japanese, Chinese and others) in a view. An input method sees what is typed, and a
+  view cannot say yet which of its fields holds a password. A later version of `lcn_view_keyboard_v1` can add the text
+  of one, once a view can.
 
 ## 10. Versions
 
-- Profile 1; stub format 1; `view.cbor` format 1; the channel protocol's version travels in `hello`.
+- Profile 2; stub format 1; `view.cbor` format 1; the channel protocol's version travels in `hello`.
+- Profile 2 differs from 1 in form A only: the keys come by `lcn_view_keyboard_v1`. A host of one is `refused` by an
+  embedder of the other (§4). Packages of views are the same in both.
 - A Qt host keeps accepting a stub format, and the adapter keeps its entry points, while an installed view uses them.
   A view built for a newer format is refused by an older host, with a message that the deployment needs an update.
 - A change that a view or an embedder of this version would misread is a new profile version.

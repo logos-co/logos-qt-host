@@ -37,9 +37,7 @@ install(TARGETS tst_form_a_files tst_form_b_embedder tst_file_dialogs
 if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
   list(PREPEND CMAKE_PREFIX_PATH "${LCN_VIEW_KIT_QML_DIR}")
   find_package(LcnQtViewKitQml CONFIG REQUIRED)
-  find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS GuiPrivate)
   pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
-  pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
   find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
   if(DEFINED LCN_WAYLAND_PROTOCOLS_DIR AND NOT LCN_WAYLAND_PROTOCOLS_DIR STREQUAL "")
@@ -64,10 +62,11 @@ if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
     COMMAND "${WAYLAND_SCANNER}" private-code "${XDG_SHELL_XML}" "${EMBED_XDG_C}"
     DEPENDS "${XDG_SHELL_XML}" "${EMBED_XDG_H}"
     VERBATIM)
-  add_library(lcn_embed_test_xdg STATIC "${EMBED_XDG_C}" "${EMBED_XDG_H}")
+  lcn_view_keyboard(TEST_VIEW_KEYBOARD client)
+  add_library(lcn_embed_test_xdg STATIC "${EMBED_XDG_C}" "${EMBED_XDG_H}" ${TEST_VIEW_KEYBOARD})
   target_link_libraries(lcn_embed_test_xdg PUBLIC PkgConfig::WAYLAND_CLIENT)
 
-  # 4. Socketless compositor, 6-global filter, first-toplevel-only, hostile wl_shm ftruncate SIGBUS
+  # 4. Socketless compositor, 7-global filter, first-toplevel-only, hostile wl_shm ftruncate SIGBUS
   #    immunity, and trusted-dialog keyboard focus revocation (Q3-C1, Q3-C4, NC2/NC3/NC4/NC7).
   add_executable(tst_form_a_compositor tst_form_a_compositor.cpp)
   target_include_directories(tst_form_a_compositor PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
@@ -77,6 +76,7 @@ if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
     lcn_embed_test_xdg
     PkgConfig::WAYLAND_CLIENT
     PkgConfig::WAYLAND_SERVER
+    Qt6::GuiPrivate
     Qt6::Test)
   target_compile_options(tst_form_a_compositor PRIVATE ${LCN_CXX_WARNINGS})
   add_test(NAME form_a_compositor COMMAND tst_form_a_compositor)
@@ -97,19 +97,19 @@ if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
     LcnQt::guard
     LcnQt::view_kit_qml
     PkgConfig::WAYLAND_CLIENT
-    PkgConfig::XKBCOMMON
     Qt6::GuiPrivate
     Qt6::Quick
     Qt6::QuickControls2)
   target_compile_options(tst_form_a_view_helper PRIVATE ${LCN_CXX_WARNINGS})
 
   # 6. Two-process Form A E2E: handshake, pre-hello refusal (NC5), wl_shm render, pointer click,
-  #    TextInput typing over xkb (Q3-C6), active/density, pick/save over SCM_RIGHTS, heartbeat hang
+  #    keys by lcn_view_keyboard_v1 [G1484], active/density, pick/save over SCM_RIGHTS, heartbeat hang
   #    detection, withdraw, and embedder disconnect survival.
   add_executable(tst_form_a_e2e tst_form_a_e2e.cpp)
   target_link_libraries(tst_form_a_e2e PRIVATE
     LcnQt::embed
     lcn_qt_embed_wire
+    Qt6::GuiPrivate
     Qt6::Quick
     Qt6::Test)
   target_compile_options(tst_form_a_e2e PRIVATE ${LCN_CXX_WARNINGS})

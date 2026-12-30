@@ -34,9 +34,10 @@ endif()
 list(PREPEND CMAKE_PREFIX_PATH "${LCN_GUARD_DIR}")
 find_package(LcnQtGuard CONFIG REQUIRED)
 if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
-  find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Core Gui Widgets Qml Quick WaylandCompositor)
+  find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Core Gui Widgets Qml Quick WaylandCompositor GuiPrivate)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
+  pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 else()
   find_package(Qt6 ${LCN_QT_VERSION} EXACT REQUIRED COMPONENTS Core Gui Widgets Qml Quick)
 endif()
@@ -60,7 +61,10 @@ set(LCN_EMBED_SOURCES
   src/FormAFileService.cpp
   src/FormBEmbedder.cpp)
 if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
+  include("${CMAKE_CURRENT_SOURCE_DIR}/../schema/ViewKeyboard.cmake")
+  lcn_view_keyboard(LCN_VIEW_KEYBOARD server)
   list(APPEND LCN_EMBED_SOURCES
+    ${LCN_VIEW_KEYBOARD}
     include/lcn/qt/embed/FormACompositor.hpp
     include/lcn/qt/embed/FormAChannelHost.hpp
     src/FormACompositor.cpp
@@ -88,9 +92,10 @@ target_link_libraries(lcn_qt_embed
   PRIVATE
     lcn_qt_embed_wire)
 if(UNIX AND NOT APPLE AND LCN_EMBED_FORM_A_WAYLAND)
+  target_include_directories(lcn_qt_embed PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_link_libraries(lcn_qt_embed
     PUBLIC Qt6::WaylandCompositor
-    PRIVATE PkgConfig::WAYLAND_SERVER)
+    PRIVATE PkgConfig::WAYLAND_SERVER PkgConfig::XKBCOMMON $<BUILD_INTERFACE:Qt6::GuiPrivate>)
 endif()
 if(NOT WIN32)
   target_link_libraries(lcn_qt_embed PRIVATE ${CMAKE_DL_LIBS})
@@ -141,6 +146,7 @@ find_dependency(LcnQtGuard)
 find_dependency(Qt6 @LCN_QT_VERSION@ EXACT COMPONENTS Core Gui Widgets Qml Quick WaylandCompositor)
 find_dependency(PkgConfig)
 pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
+pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 include("${CMAKE_CURRENT_LIST_DIR}/LcnQtEmbedTargets.cmake")
 ]=])
 else()

@@ -13,7 +13,8 @@
 
 namespace lcn::qt_host {
 
-inline constexpr std::uint32_t kFormAChannelVersion1 = 1u;
+// Profile 2: the view's keys come by `lcn_view_keyboard_v1`; in 1 it was `wl_keyboard` [G1484].
+inline constexpr std::uint32_t kFormAChannelVersion2 = 2u;
 inline constexpr std::size_t kFormAMaxFrameBytes = 65536u;  // 64 KiB [PRESENTATION-PROFILE.md §4]
 inline constexpr std::size_t kFormAMaxQueueFrames = 64u;
 inline constexpr std::size_t kFormAMaxQueueBytes = 256u * 1024u;

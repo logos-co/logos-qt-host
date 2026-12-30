@@ -1,23 +1,28 @@
 // tst_form_a_compositor.cpp: tests FormACompositor security invariants:
 //   - Socketless startup (zero files in XDG_RUNTIME_DIR)
-//   - Strict 6-global allowlist (NC2: no clipboard/DnD wl_data_device_manager, screencopy, dmabuf)
+//   - Strict 7-global allowlist (NC2: no clipboard/DnD wl_data_device_manager, screencopy, dmabuf), and no request
+//     in the one that is ours [G1484]
 //   - First-toplevel-only & unknown client refusal (NC3)
 //   - Each frame of a view is answered once, however many come together
 //   - Hostile wl_shm ftruncate(unsealed_fd, 0) SIGBUS immunity (Q3-C1, NC7)
 //   - Trusted-dialog keyboard focus revocation via hostTable observer & direct API (Q3-C4, NC4)
+//   - A view hears the keys of its own focus only, and none that went down elsewhere [G1484]
+//   - A key typed into the program's own window stays as the desktop gave it [G1484]
 
 #include "lcn/qt/embed/FormACompositor.hpp"
+#include "lcn-view-keyboard-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 #include <QApplication>
 #include <QDir>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QWidget>
 #include <QtTest/QtTest>
 
-#include <QtWaylandCompositor/QWaylandSeat>
+#include <qpa/qwindowsysteminterface.h>
 
 #include <wayland-client-core.h>
 #include <wayland-client-protocol.h>
@@ -45,14 +50,40 @@ namespace {
 struct RawClientState {
     wl_compositor* compositor = nullptr;
     wl_shm* shm = nullptr;
-    wl_seat* seat = nullptr;
-    wl_keyboard* keyboard = nullptr;
+    lcn_view_keyboard_v1* keyboard = nullptr;
     xdg_wm_base* wmBase = nullptr;
     std::set<std::string> globals;
     std::atomic<int> closeCount{0};
     std::atomic<int> keyPressCount{0};
+    std::atomic<bool> hasKeyboard{false};
+    QStringList heard;  // By the keyboard. Read it only where the client has no thread.
     std::atomic<bool> configured{false};
 };
+
+void onKbEnter(void* data, lcn_view_keyboard_v1*)
+{
+    auto* st = static_cast<RawClientState*>(data);
+    st->hasKeyboard.store(true);
+    st->heard.append(QStringLiteral("enter"));
+}
+void onKbLeave(void* data, lcn_view_keyboard_v1*)
+{
+    auto* st = static_cast<RawClientState*>(data);
+    st->hasKeyboard.store(false);
+    st->heard.append(QStringLiteral("leave"));
+}
+void onKbModifiers(void* data, lcn_view_keyboard_v1*, std::uint32_t held)
+{
+    static_cast<RawClientState*>(data)->heard.append(QStringLiteral("held %1").arg(held));
+}
+void onKbKey(void* data, lcn_view_keyboard_v1*, std::uint32_t state, std::uint32_t key, std::uint32_t, const char* text)
+{
+    auto* st = static_cast<RawClientState*>(data);
+    static const QStringList states{QStringLiteral("up"), QStringLiteral("down"), QStringLiteral("again")};
+    if (state == LCN_VIEW_KEYBOARD_V1_KEY_STATE_PRESSED) st->keyPressCount.fetch_add(1);
+    st->heard.append(QStringLiteral("%1 %2 %3").arg(states.at(static_cast<int>(state)), QChar(key), QString::fromUtf8(text)));
+}
+const lcn_view_keyboard_v1_listener kKbListener = {onKbEnter, onKbLeave, onKbModifiers, onKbKey};
 
 void onRegistryGlobal(
     void* data, wl_registry* reg, std::uint32_t name, const char* iface, std::uint32_t version)
@@ -63,9 +94,10 @@ void onRegistryGlobal(
         st->compositor = static_cast<wl_compositor*>(wl_registry_bind(reg, name, &wl_compositor_interface, 1));
     } else if (std::strcmp(iface, wl_shm_interface.name) == 0) {
         st->shm = static_cast<wl_shm*>(wl_registry_bind(reg, name, &wl_shm_interface, 1));
-    } else if (std::strcmp(iface, wl_seat_interface.name) == 0) {
-        st->seat = static_cast<wl_seat*>(
-            wl_registry_bind(reg, name, &wl_seat_interface, std::min<std::uint32_t>(version, 5)));
+    } else if (std::strcmp(iface, lcn_view_keyboard_v1_interface.name) == 0) {
+        st->keyboard = static_cast<lcn_view_keyboard_v1*>(
+            wl_registry_bind(reg, name, &lcn_view_keyboard_v1_interface, version));
+        lcn_view_keyboard_v1_add_listener(st->keyboard, &kKbListener, st);
     } else if (std::strcmp(iface, xdg_wm_base_interface.name) == 0) {
         st->wmBase = static_cast<xdg_wm_base*>(wl_registry_bind(reg, name, &xdg_wm_base_interface, 1));
     }
@@ -96,30 +128,6 @@ const xdg_toplevel_listener kToplevelListener = []() {
     l.close = onToplevelClose;
     return l;
 }();
-
-void onKbKeymap(void*, wl_keyboard*, std::uint32_t, int fd, std::uint32_t) { ::close(fd); }
-void onKbEnter(void*, wl_keyboard*, std::uint32_t, wl_surface*, wl_array*) {}
-void onKbLeave(void*, wl_keyboard*, std::uint32_t, wl_surface*) {}
-void onKbKey(void* data, wl_keyboard*, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t state)
-{
-    if (state == WL_KEYBOARD_KEY_STATE_PRESSED && data) {
-        static_cast<RawClientState*>(data)->keyPressCount.fetch_add(1);
-    }
-}
-void onKbModifiers(void*, wl_keyboard*, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {}
-void onKbRepeat(void*, wl_keyboard*, std::int32_t, std::int32_t) {}
-const wl_keyboard_listener kKbListener = {onKbKeymap, onKbEnter, onKbLeave, onKbKey, onKbModifiers, onKbRepeat};
-
-void onSeatCaps(void* data, wl_seat* seat, std::uint32_t caps)
-{
-    auto* st = static_cast<RawClientState*>(data);
-    if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !st->keyboard) {
-        st->keyboard = wl_seat_get_keyboard(seat);
-        wl_keyboard_add_listener(st->keyboard, &kKbListener, st);
-    }
-}
-void onSeatName(void*, wl_seat*, const char*) {}
-const wl_seat_listener kSeatListener = {onSeatCaps, onSeatName};
 
 void pumpClientDisplayOnce(wl_display* dpy, int timeoutMs)
 {
@@ -257,6 +265,8 @@ private slots:
     void everyFrameIsAnsweredOnce();
     void hostileWlShmFtruncateDoesNotSigbus();
     void trustedDialogFocusRevocation();
+    void aViewHearsTheKeysOfItsOwnFocusOnly();
+    void theProgramsOwnKeysStayAsTyped();
 };
 
 void TestFormACompositor::socketlessAndGlobalFilter()
@@ -300,6 +310,7 @@ void TestFormACompositor::socketlessAndGlobalFilter()
         wl_registry* reg = wl_display_get_registry(dpy);
         wl_registry_add_listener(reg, &kRegListener, &st);
         wl_display_roundtrip(dpy);
+        if (st.keyboard) lcn_view_keyboard_v1_destroy(st.keyboard);
         wl_registry_destroy(reg);
         wl_display_disconnect(dpy);
         done.store(true);
@@ -308,9 +319,9 @@ void TestFormACompositor::socketlessAndGlobalFilter()
     while (!done.load()) pumpEventsMs(10);
     clientThread.join();
 
-    // Strict 6-global allowlist [PRESENTATION-PROFILE.md §4, NC2].
-    const std::set<std::string> allowed = {
-        "wl_compositor", "wl_subcompositor", "wl_shm", "wl_seat", "wl_output", "xdg_wm_base"};
+    // Strict 7-global allowlist [PRESENTATION-PROFILE.md §4, NC2].
+    const std::set<std::string> allowed = {"wl_compositor", "wl_subcompositor", "wl_shm", "wl_seat", "wl_output",
+        "xdg_wm_base", "lcn_view_keyboard_v1"};
     QVERIFY(!st.globals.empty());
     for (const std::string& g : st.globals) {
         QVERIFY2(allowed.count(g) == 1, ("unexpected Wayland global advertised: " + g).c_str());
@@ -320,6 +331,10 @@ void TestFormACompositor::socketlessAndGlobalFilter()
     QVERIFY(st.globals.count("wl_seat") == 1);
     QVERIFY(st.globals.count("xdg_wm_base") == 1);
     QVERIFY(st.globals.count("wl_data_device_manager") == 0);
+    // Ours is there to tell a view something. A request in it would be one more way into the embedder: the owner's
+    // decision, not a slip [G1484].
+    QVERIFY(st.globals.count("lcn_view_keyboard_v1") == 1);
+    QCOMPARE(lcn_view_keyboard_v1_interface.method_count, 0);
 }
 
 void TestFormACompositor::firstToplevelOnlyAndUnknownClient()
@@ -589,9 +604,6 @@ void TestFormACompositor::trustedDialogFocusRevocation()
         wl_registry* reg = wl_display_get_registry(dpy);
         wl_registry_add_listener(reg, &kRegListener, &st);
         wl_display_roundtrip(dpy);
-        if (st.seat) wl_seat_add_listener(st.seat, &kSeatListener, &st);
-        wl_display_roundtrip(dpy);
-
         wl_surface* surf = wl_compositor_create_surface(st.compositor);
         xdg_surface* xs = xdg_wm_base_get_xdg_surface(st.wmBase, surf);
         xdg_surface_add_listener(xs, &kXdgSurfListener, &st);
@@ -605,7 +617,7 @@ void TestFormACompositor::trustedDialogFocusRevocation()
         xdg_toplevel_destroy(tl);
         xdg_surface_destroy(xs);
         wl_surface_destroy(surf);
-        if (st.keyboard) wl_keyboard_destroy(st.keyboard);
+        if (st.keyboard) lcn_view_keyboard_v1_destroy(st.keyboard);
         wl_display_disconnect(dpy);
     });
 
@@ -623,15 +635,15 @@ void TestFormACompositor::trustedDialogFocusRevocation()
         QApplication::sendEvent(w, &press);
         QApplication::sendEvent(w, &release);
     }
-    QVERIFY(comp.defaultSeat()->keyboardFocus() != nullptr);
     QTRY_VERIFY(st.keyPressCount.load() >= 1);
+    QVERIFY(st.hasKeyboard.load());
     const int beforeDialog = st.keyPressCount.load();
 
     // Open trusted dialog via single-image host table observer [Q3-C4, NC4]:
     // keyboard focus MUST be revoked immediately and keys MUST NOT reach the view!
     mockHost.notifyTrustedDialog(true);
     QVERIFY(comp.isTrustedDialogOpen());
-    QVERIFY(comp.defaultSeat()->keyboardFocus() == nullptr);
+    QTRY_VERIFY(!st.hasKeyboard.load());
 
     {
         QKeyEvent press(QEvent::KeyPress, Qt::Key_B, Qt::NoModifier, QStringLiteral("b"));
@@ -640,7 +652,7 @@ void TestFormACompositor::trustedDialogFocusRevocation()
         QApplication::sendEvent(w, &release);
     }
     pumpEventsMs(80);
-    QVERIFY(comp.defaultSeat()->keyboardFocus() == nullptr);
+    QVERIFY(!st.hasKeyboard.load());
     QCOMPARE(st.keyPressCount.load(), beforeDialog);
 
     // Close trusted dialog -> keys flow again!
@@ -656,6 +668,84 @@ void TestFormACompositor::trustedDialogFocusRevocation()
 
     stop.store(true);
     clientThread.join();
+}
+
+void TestFormACompositor::aViewHearsTheKeysOfItsOwnFocusOnly()
+{
+    MockHostTable mockHost;
+    QWidget frame;
+    FormACompositor comp(&mockHost.table);
+    QVERIFY(comp.start());
+    RawView a(comp.attachClient(QStringLiteral("mod_a"), QStringLiteral("inst_a")));
+    RawView b(comp.attachClient(QStringLiteral("mod_b"), QStringLiteral("inst_b")));
+    QVERIFY(a.open());
+    QVERIFY(b.open());
+    QLineEdit field(&frame);
+    QPointer<QWidget> viewA = comp.surfaceWidget(QStringLiteral("mod_a"), QStringLiteral("inst_a"));
+    QPointer<QWidget> viewB = comp.surfaceWidget(QStringLiteral("mod_b"), QStringLiteral("inst_b"));
+    for (QWidget* view : {viewA.data(), viewB.data()}) view->setParent(&frame);
+    frame.show();
+    QVERIFY(QTest::qWaitForWindowActive(&frame));
+
+    // To the widget that has the focus, as an application does it.
+    const auto key = [](QEvent::Type type, Qt::Key k, quint32 sign = 0, bool again = false) {
+        QKeyEvent event(type, k, Qt::NoModifier, k, sign != 0 ? sign : k + 0x20u, 0,
+            sign != 0 ? QString() : QString(QChar(static_cast<char16_t>(k)).toLower()), again);
+        QApplication::sendEvent(QApplication::focusWidget(), &event);
+    };
+    const auto hold = [&viewB](Qt::KeyboardModifiers held) {
+        QMouseEvent move(QEvent::MouseMove, QPointF(5, 5), QPointF(5, 5), Qt::NoButton, Qt::NoButton, held);
+        QApplication::sendEvent(viewB, &move);
+    };
+
+    // The last key of what is typed into the embedder's field comes up in the view, and repeats there.
+    field.setFocus();
+    key(QEvent::KeyPress, Qt::Key_X);
+    viewA->setFocus();
+    key(QEvent::KeyPress, Qt::Key_X, 0, true);
+    key(QEvent::KeyRelease, Qt::Key_X);
+    // A key goes down in one view and comes up in the other.
+    key(QEvent::KeyPress, Qt::Key_A);
+    viewB->setFocus();
+    key(QEvent::KeyPress, Qt::Key_A, 0, true);
+    key(QEvent::KeyRelease, Qt::Key_A);
+    // An accent, and a trusted dialog before its letter.
+    hold(Qt::ShiftModifier);
+    hold(Qt::NoModifier);
+    key(QEvent::KeyPress, Qt::Key_Dead_Acute, 0xfe51);
+    mockHost.notifyTrustedDialog(true);
+    key(QEvent::KeyPress, Qt::Key_P);
+    hold(Qt::ShiftModifier);
+    key(QEvent::KeyRelease, Qt::Key_P);
+    mockHost.notifyTrustedDialog(false);
+    key(QEvent::KeyPress, Qt::Key_E);
+    key(QEvent::KeyRelease, Qt::Key_E);
+
+    const QStringList inA{QStringLiteral("enter"), QStringLiteral("down A a"), QStringLiteral("up A "),
+        QStringLiteral("leave")};
+    const QStringList inB{QStringLiteral("enter"), QStringLiteral("held 33554432"), QStringLiteral("held 0"),
+        QStringLiteral("leave"), QStringLiteral("enter"), QStringLiteral("down E e"), QStringLiteral("up E e")};
+    (void)b.until([&] { return b.st.heard.size() >= inB.size(); });
+    (void)a.until([&] { return a.st.heard.size() >= inA.size(); });
+    QCOMPARE(a.st.heard, inA);
+    QCOMPARE(b.st.heard, inB);
+}
+
+// Qt's compositor would take every key of the whole program and work it out again by a layout of its own, which is `us`.
+// The numbers are those of the ö key on a German keyboard, as X and Wayland send them.
+void TestFormACompositor::theProgramsOwnKeysStayAsTyped()
+{
+    FormACompositor comp;
+    QVERIFY(comp.start());
+    QLineEdit field;
+    field.show();
+    QVERIFY(QTest::qWaitForWindowActive(&field));
+    for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+        QWindowSystemInterface::handleExtendedKeyEvent(
+            field.windowHandle(), type, Qt::Key_Odiaeresis, Qt::NoModifier, 47, 0xf6, 0, QStringLiteral("ö"));
+    }
+    QTRY_VERIFY(!field.text().isEmpty());
+    QCOMPARE(field.text(), QStringLiteral("ö"));
 }
 
 QTEST_MAIN(TestFormACompositor)

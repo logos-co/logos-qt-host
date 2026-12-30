@@ -2,6 +2,7 @@
 
 #if defined(__linux__)
 
+#include "lcn-view-keyboard-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 #include <lcn/qt/ViewWindows.h>
@@ -22,7 +23,6 @@
 #include <qpa/qwindowsysteminterface.h>
 
 #include <wayland-client.h>
-#include <xkbcommon/xkbcommon.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -41,7 +41,6 @@ inline constexpr int kMinDim = 1;
 inline constexpr int kMaxDim = 4096;  // [Q3-C6] <= 64 MiB per ARGB32 slot
 inline constexpr int kDefaultWidth = 800;
 inline constexpr int kDefaultHeight = 600;
-inline constexpr std::size_t kMaxKeymapBytes = std::size_t{4} * 1024u * 1024u;
 
 int clampDim(int v) { return std::max(kMinDim, std::min(kMaxDim, v)); }
 
@@ -60,65 +59,6 @@ Qt::MouseButton linuxBtnToQt(std::uint32_t btn)
         return Qt::MiddleButton;
     default:
         return Qt::NoButton;
-    }
-}
-
-int xkbSymToQtKey(xkb_keysym_t sym)
-{
-    if (sym >= XKB_KEY_a && sym <= XKB_KEY_z) {
-        return Qt::Key_A + static_cast<int>(sym - XKB_KEY_a);
-    }
-    if (sym >= XKB_KEY_A && sym <= XKB_KEY_Z) {
-        return Qt::Key_A + static_cast<int>(sym - XKB_KEY_A);
-    }
-    if (sym >= XKB_KEY_0 && sym <= XKB_KEY_9) {
-        return Qt::Key_0 + static_cast<int>(sym - XKB_KEY_0);
-    }
-    switch (sym) {
-    case XKB_KEY_Return:
-    case XKB_KEY_KP_Enter:
-        return Qt::Key_Return;
-    case XKB_KEY_Escape:
-        return Qt::Key_Escape;
-    case XKB_KEY_Tab:
-        return Qt::Key_Tab;
-    case XKB_KEY_ISO_Left_Tab:
-        return Qt::Key_Backtab;
-    case XKB_KEY_BackSpace:
-        return Qt::Key_Backspace;
-    case XKB_KEY_Delete:
-        return Qt::Key_Delete;
-    case XKB_KEY_Left:
-        return Qt::Key_Left;
-    case XKB_KEY_Right:
-        return Qt::Key_Right;
-    case XKB_KEY_Up:
-        return Qt::Key_Up;
-    case XKB_KEY_Down:
-        return Qt::Key_Down;
-    case XKB_KEY_Home:
-        return Qt::Key_Home;
-    case XKB_KEY_End:
-        return Qt::Key_End;
-    case XKB_KEY_space:
-        return Qt::Key_Space;
-    case XKB_KEY_Shift_L:
-    case XKB_KEY_Shift_R:
-        return Qt::Key_Shift;
-    case XKB_KEY_Control_L:
-    case XKB_KEY_Control_R:
-        return Qt::Key_Control;
-    case XKB_KEY_Alt_L:
-    case XKB_KEY_Alt_R:
-        return Qt::Key_Alt;
-    case XKB_KEY_Super_L:
-    case XKB_KEY_Super_R:
-        return Qt::Key_Meta;
-    default:
-        if (sym >= 0x20u && sym <= 0x7Eu) {
-            return static_cast<int>(sym);
-        }
-        return Qt::Key_unknown;
     }
 }
 
@@ -222,41 +162,26 @@ const wl_pointer_listener kPointerListener = []() {
     return l;
 }();
 
-void keyboardKeymap(void* data, wl_keyboard*, std::uint32_t format, int fd, std::uint32_t size)
+void keyboardEnter(void* data, lcn_view_keyboard_v1*) { static_cast<WaylandViewSurface*>(data)->handleKeyboardEnter(); }
+
+void keyboardLeave(void* data, lcn_view_keyboard_v1*) { static_cast<WaylandViewSurface*>(data)->handleKeyboardLeave(); }
+
+void keyboardModifiers(void* data, lcn_view_keyboard_v1*, std::uint32_t held)
 {
-    static_cast<WaylandViewSurface*>(data)->handleKeyboardKeymap(format, fd, size);
+    static_cast<WaylandViewSurface*>(data)->handleKeyboardModifiers(held);
 }
 
-void keyboardEnter(void* data, wl_keyboard*, std::uint32_t, wl_surface*, wl_array*)
+void keyboardKey(void* data, lcn_view_keyboard_v1*, std::uint32_t state, std::uint32_t key, std::uint32_t modifiers,
+    const char* text)
 {
-    static_cast<WaylandViewSurface*>(data)->handleKeyboardEnter();
+    static_cast<WaylandViewSurface*>(data)->handleKeyboardKey(state, key, modifiers, text);
 }
 
-void keyboardLeave(void* data, wl_keyboard*, std::uint32_t, wl_surface*)
-{
-    static_cast<WaylandViewSurface*>(data)->handleKeyboardLeave();
-}
-
-void keyboardKey(void* data, wl_keyboard*, std::uint32_t, std::uint32_t, std::uint32_t key, std::uint32_t state)
-{
-    static_cast<WaylandViewSurface*>(data)->handleKeyboardKey(key, state);
-}
-
-void keyboardModifiers(
-    void* data, wl_keyboard*, std::uint32_t, std::uint32_t dep, std::uint32_t lat, std::uint32_t loc, std::uint32_t grp)
-{
-    static_cast<WaylandViewSurface*>(data)->handleKeyboardModifiers(dep, lat, loc, grp);
-}
-
-void keyboardRepeatInfo(void*, wl_keyboard*, std::int32_t, std::int32_t) {}
-
-const wl_keyboard_listener kKeyboardListener = {
-    &keyboardKeymap,
+const lcn_view_keyboard_v1_listener kKeyboardListener = {
     &keyboardEnter,
     &keyboardLeave,
-    &keyboardKey,
     &keyboardModifiers,
-    &keyboardRepeatInfo,
+    &keyboardKey,
 };
 
 void frameCallbackDone(void* data, wl_callback*, std::uint32_t)
@@ -309,8 +234,6 @@ bool WaylandViewSurface::attach(ScopedFd waylandFd, QQuickItem* rootItem, Discon
         return false;
     }
 
-    xkbCtx_ = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-
     registry_ = wl_display_get_registry(display_);
     if (registry_ == nullptr) {
         detach();
@@ -318,8 +241,9 @@ bool WaylandViewSurface::attach(ScopedFd waylandFd, QQuickItem* rootItem, Discon
     }
     wl_registry_add_listener(registry_, &kRegistryListener, this);
 
-    // Single synchronous roundtrip to discover the 6 globals offered by FormACompositor.
-    if (wl_display_roundtrip(display_) < 0 || compositor_ == nullptr || shm_ == nullptr || wmBase_ == nullptr) {
+    // Single synchronous roundtrip to discover the 7 globals offered by FormACompositor.
+    if (wl_display_roundtrip(display_) < 0 || compositor_ == nullptr || shm_ == nullptr || wmBase_ == nullptr
+        || keyboard_ == nullptr) {
         detach();
         return false;
     }
@@ -418,7 +342,7 @@ void WaylandViewSurface::detach()
         surface_ = nullptr;
     }
     if (keyboard_ != nullptr) {
-        wl_keyboard_destroy(keyboard_);
+        lcn_view_keyboard_v1_destroy(keyboard_);
         keyboard_ = nullptr;
     }
     if (pointer_ != nullptr) {
@@ -454,25 +378,12 @@ void WaylandViewSurface::detach()
         display_ = nullptr;
     }
 
-    if (xkbState_ != nullptr) {
-        xkb_state_unref(xkbState_);
-        xkbState_ = nullptr;
-    }
-    if (xkbKeymap_ != nullptr) {
-        xkb_keymap_unref(xkbKeymap_);
-        xkbKeymap_ = nullptr;
-    }
-    if (xkbCtx_ != nullptr) {
-        xkb_context_unref(xkbCtx_);
-        xkbCtx_ = nullptr;
-    }
-
     configured_ = false;
     renderPending_ = false;
     waitingFrameCallback_ = false;
     pointerInside_ = false;
     mouseButtons_ = Qt::NoButton;
-    keyMods_ = Qt::NoModifier;
+    heldAtPointer_ = Qt::NoModifier;
     onDisconnected_ = nullptr;
     detaching_ = false;
 }
@@ -506,6 +417,10 @@ void WaylandViewSurface::handleGlobal(std::uint32_t name, const char* interface,
     } else if (std::strcmp(interface, wl_output_interface.name) == 0 && output_ == nullptr) {
         output_
             = static_cast<wl_output*>(wl_registry_bind(registry_, name, &wl_output_interface, std::min(version, 2u)));
+    } else if (std::strcmp(interface, lcn_view_keyboard_v1_interface.name) == 0 && keyboard_ == nullptr) {
+        keyboard_ = static_cast<lcn_view_keyboard_v1*>(
+            wl_registry_bind(registry_, name, &lcn_view_keyboard_v1_interface, 1u));
+        if (keyboard_ != nullptr) lcn_view_keyboard_v1_add_listener(keyboard_, &kKeyboardListener, this);
     }
 }
 
@@ -556,7 +471,6 @@ void WaylandViewSurface::handleSeatCapabilities(std::uint32_t caps)
 {
     if (seat_ == nullptr) return;
     const bool hasPointer = (caps & WL_SEAT_CAPABILITY_POINTER) != 0u;
-    const bool hasKeyboard = (caps & WL_SEAT_CAPABILITY_KEYBOARD) != 0u;
 
     if (hasPointer && pointer_ == nullptr) {
         pointer_ = wl_seat_get_pointer(seat_);
@@ -564,14 +478,6 @@ void WaylandViewSurface::handleSeatCapabilities(std::uint32_t caps)
     } else if (!hasPointer && pointer_ != nullptr) {
         wl_pointer_destroy(pointer_);
         pointer_ = nullptr;
-    }
-
-    if (hasKeyboard && keyboard_ == nullptr) {
-        keyboard_ = wl_seat_get_keyboard(seat_);
-        if (keyboard_ != nullptr) wl_keyboard_add_listener(keyboard_, &kKeyboardListener, this);
-    } else if (!hasKeyboard && keyboard_ != nullptr) {
-        wl_keyboard_destroy(keyboard_);
-        keyboard_ = nullptr;
     }
 }
 
@@ -631,7 +537,7 @@ void WaylandViewSurface::reportMouse(QEvent::Type type, Qt::MouseButton button)
     const QPointF pt(pointerX_, pointerY_);
     QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(quickWindow_.get(),
         pointerTime_, QHighDpi::toNativeLocalPosition(pt, window), QHighDpi::toNativeGlobalPosition(pt, window),
-        mouseButtons_, button, type, keyMods_);
+        mouseButtons_, button, type, heldAtPointer_);
 }
 
 void WaylandViewSurface::handlePointerAxis(std::uint32_t time, std::uint32_t axis, double value)
@@ -647,41 +553,8 @@ void WaylandViewSurface::handlePointerAxis(std::uint32_t time, std::uint32_t axi
     const QWindow* window = quickWindow_.get();
     QWindowSystemInterface::handleWheelEvent(quickWindow_.get(), pointerTime_,
         QHighDpi::toNativeLocalPosition(pt, window), QHighDpi::toNativeGlobalPosition(pt, window), QPoint(), angleDelta,
-        keyMods_);
+        heldAtPointer_);
     QWindowSystemInterface::flushWindowSystemEvents();  // Before the button that may come next.
-}
-
-void WaylandViewSurface::handleKeyboardKeymap(std::uint32_t format, int fd, std::uint32_t size)
-{
-    ScopedFd owned(fd);
-    if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || xkbCtx_ == nullptr || size == 0u || size > kMaxKeymapBytes) {
-        return;
-    }
-    // [Q3-R3] Verify underlying fd byte length before mmap so a truncated keymap fd cannot SIGBUS.
-    struct stat keymapStat{};
-    if (::fstat(owned.get(), &keymapStat) != 0 || keymapStat.st_size < static_cast<off_t>(size)) {
-        return;
-    }
-    // [Q3-C6] MUST map with MAP_PRIVATE because compositor seals keymap fds (MAP_SHARED fails EACCES).
-    void* map = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, owned.get(), 0);
-    if (map == MAP_FAILED) return;
-
-    const auto* buf = static_cast<const char*>(map);
-    const std::size_t textLen = (size > 0u && buf[size - 1u] == '\0') ? (size - 1u) : size;
-    xkb_keymap* km
-        = xkb_keymap_new_from_buffer(xkbCtx_, buf, textLen, XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
-    ::munmap(map, size);
-
-    if (km == nullptr) return;
-    xkb_state* st = xkb_state_new(km);
-    if (st == nullptr) {
-        xkb_keymap_unref(km);
-        return;
-    }
-    if (xkbState_ != nullptr) xkb_state_unref(xkbState_);
-    if (xkbKeymap_ != nullptr) xkb_keymap_unref(xkbKeymap_);
-    xkbKeymap_ = km;
-    xkbState_ = st;
 }
 
 void WaylandViewSurface::handleKeyboardEnter()
@@ -704,45 +577,24 @@ void WaylandViewSurface::handleKeyboardLeave()
     QWindowSystemInterface::handleFocusWindowChanged(nullptr, Qt::ActiveWindowFocusReason);
 }
 
-void WaylandViewSurface::handleKeyboardKey(std::uint32_t key, std::uint32_t state)
+void WaylandViewSurface::handleKeyboardKey(
+    std::uint32_t state, std::uint32_t key, std::uint32_t modifiers, const char* text)
 {
-    if (!quickWindow_) return;
-    const xkb_keycode_t code = key + 8u;
-    xkb_keysym_t sym = XKB_KEY_NoSymbol;
-    QString text;
-    if (xkbState_ != nullptr) {
-        sym = xkb_state_key_get_one_sym(xkbState_, code);
-        char utf8[64];
-        const int n = xkb_state_key_get_utf8(xkbState_, code, utf8, sizeof(utf8));
-        if (n > 0) {
-            text = QString::fromUtf8(utf8, std::min(n, static_cast<int>(sizeof(utf8) - 1u)));
-        }
-    }
-    const int qtKey = xkbSymToQtKey(sym);
-    const QEvent::Type evType = (state == WL_KEYBOARD_KEY_STATE_PRESSED) ? QEvent::KeyPress : QEvent::KeyRelease;
-    QKeyEvent ev(evType, qtKey, keyMods_, text);
-    QCoreApplication::sendEvent(quickWindow_.get(), &ev);
+    // As a platform plugin reports it: Qt looks for a `Shortcut` first.
+    const auto report = [&](QEvent::Type type) {
+        if (!quickWindow_) return;  // A press may have ended it.
+        QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(quickWindow_.get(), type,
+            static_cast<int>(key), Qt::KeyboardModifiers::fromInt(modifiers), QString::fromUtf8(text),
+            state == LCN_VIEW_KEYBOARD_V1_KEY_STATE_REPEATED);
+    };
+    // A key that repeats comes up and goes down again, on every platform.
+    if (state != LCN_VIEW_KEYBOARD_V1_KEY_STATE_PRESSED) report(QEvent::KeyRelease);
+    if (state != LCN_VIEW_KEYBOARD_V1_KEY_STATE_RELEASED) report(QEvent::KeyPress);
 }
 
-void WaylandViewSurface::handleKeyboardModifiers(
-    std::uint32_t modsDepressed, std::uint32_t modsLatched, std::uint32_t modsLocked, std::uint32_t group)
+void WaylandViewSurface::handleKeyboardModifiers(std::uint32_t held)
 {
-    if (xkbState_ == nullptr) return;
-    xkb_state_update_mask(xkbState_, modsDepressed, modsLatched, modsLocked, 0, 0, group);
-    Qt::KeyboardModifiers m = Qt::NoModifier;
-    if (xkb_state_mod_name_is_active(xkbState_, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0) {
-        m |= Qt::ShiftModifier;
-    }
-    if (xkb_state_mod_name_is_active(xkbState_, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0) {
-        m |= Qt::ControlModifier;
-    }
-    if (xkb_state_mod_name_is_active(xkbState_, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0) {
-        m |= Qt::AltModifier;
-    }
-    if (xkb_state_mod_name_is_active(xkbState_, XKB_MOD_NAME_LOGO, XKB_STATE_MODS_EFFECTIVE) > 0) {
-        m |= Qt::MetaModifier;
-    }
-    keyMods_ = m;
+    heldAtPointer_ = Qt::KeyboardModifiers::fromInt(held);
 }
 
 void WaylandViewSurface::handleFrameDone()

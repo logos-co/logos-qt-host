@@ -147,7 +147,6 @@ set(LCN_FORMA_VIEW_INCLUDES "")
 if(UNIX AND NOT APPLE)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
-  pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
   find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
   if(DEFINED LCN_WAYLAND_PROTOCOLS_DIR AND NOT LCN_WAYLAND_PROTOCOLS_DIR STREQUAL "")
     set(XDG_SHELL_XML "${LCN_WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml")
@@ -173,14 +172,16 @@ if(UNIX AND NOT APPLE)
   add_library(lcn_xdg_shell_client STATIC "${XDG_SHELL_C}" "${XDG_SHELL_H}")
   target_link_libraries(lcn_xdg_shell_client PUBLIC PkgConfig::WAYLAND_CLIENT)
   set_target_properties(lcn_xdg_shell_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  include("${CMAKE_CURRENT_SOURCE_DIR}/../schema/ViewKeyboard.cmake")
+  lcn_view_keyboard(LCN_VIEW_KEYBOARD client)
   set(LCN_FORMA_VIEW_SOURCES
+    ${LCN_VIEW_KEYBOARD}
     src/WaylandViewSurface.cpp
     src/FormAViewHost.cpp
     src/view/FormAHostServices.cpp)
   set(LCN_FORMA_VIEW_LIBS
     lcn_xdg_shell_client
     PkgConfig::WAYLAND_CLIENT
-    PkgConfig::XKBCOMMON
     Qt6::GuiPrivate)
   set(LCN_FORMA_VIEW_INCLUDES "${CMAKE_CURRENT_BINARY_DIR}")
 endif()

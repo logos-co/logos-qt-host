@@ -1,5 +1,7 @@
 #include "lcn/qt/embed/FormACompositor.hpp"
 
+#include "lcn-view-keyboard-v1-server-protocol.h"
+
 #include <QEnterEvent>
 #include <QFocusEvent>
 #include <QGuiApplication>
@@ -11,6 +13,8 @@
 #include <QResizeEvent>
 #include <QWheelEvent>
 #include <QWidget>
+
+#include <qpa/qwindowsysteminterface_p.h>
 
 #include <QtWaylandCompositor/QWaylandBufferRef>
 #include <QtWaylandCompositor/QWaylandClient>
@@ -24,6 +28,8 @@
 
 #include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
+#include <xkbcommon/xkbcommon-compose.h>
+#include <xkbcommon/xkbcommon.h>
 
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -35,6 +41,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -57,15 +64,16 @@ struct ViewKey {
     }
 };
 
-// Strict 6-global allowlist [PRESENTATION-PROFILE.md §4 l.150-152, Q3-C1/NC2]:
+// Strict 7-global allowlist [PRESENTATION-PROFILE.md §4, Q3-C1/NC2, G1484]:
 // NO wl_data_device_manager (clipboard/DnD), NO primary selection, NO screencopy, NO dmabuf,
-// NO private Qt globals.
+// NO private Qt globals. The seventh, ours, has no request: a view gets its keys by it, and can send nothing.
 bool isAllowedWaylandGlobal(const char* ifaceName)
 {
     if (!ifaceName) return false;
     return std::strcmp(ifaceName, "wl_compositor") == 0 || std::strcmp(ifaceName, "wl_subcompositor") == 0
         || std::strcmp(ifaceName, "wl_shm") == 0 || std::strcmp(ifaceName, "wl_seat") == 0
-        || std::strcmp(ifaceName, "wl_output") == 0 || std::strcmp(ifaceName, "xdg_wm_base") == 0;
+        || std::strcmp(ifaceName, "wl_output") == 0 || std::strcmp(ifaceName, "xdg_wm_base") == 0
+        || std::strcmp(ifaceName, lcn_view_keyboard_v1_interface.name) == 0;
 }
 
 bool waylandGlobalFilter(const wl_client* /*client*/, const wl_global* global, void* /*data*/)
@@ -123,28 +131,111 @@ private:
     std::string socketPath_;
 };
 
+// Calls `send` with each of a client's resources of an interface.
+template <typename Send> void toEach(wl_client* client, const wl_interface& interface, Send send)
+{
+    struct Call {
+        const char* name;
+        Send& send;
+    } call{interface.name, send};
+    if (client == nullptr) return;
+    wl_client_for_each_resource(
+        client,
+        [](wl_resource* resource, void* data) {
+            const auto* c = static_cast<const Call*>(data);
+            if (std::strcmp(wl_resource_get_class(resource), c->name) == 0) c->send(resource);
+            return WL_ITERATOR_CONTINUE;
+        },
+        &call);
+}
+
 // Sends a turn of the wheel to a client in Wayland's unit, 10 for a notch of 120, and with its fraction.
 // `WaylandViewSurface::handlePointerAxis` makes eighths of a degree of it again. `QWaylandPointer` would cut it to a
 // whole number, and a Flickable goes further by fewer and larger turns.
 void sendWheel(wl_client* client, std::uint32_t time, std::uint32_t axis, int turn)
 {
-    struct Turn {
-        std::uint32_t time;
-        std::uint32_t axis;
-        wl_fixed_t value;
-    } wheel{time, axis, wl_fixed_from_double(-turn / 12.0)};
-    if (client == nullptr || turn == 0) return;
-    wl_client_for_each_resource(
-        client,
-        [](wl_resource* resource, void* data) {
-            const auto* w = static_cast<const Turn*>(data);
-            if (std::strcmp(wl_resource_get_class(resource), wl_pointer_interface.name) == 0) {
-                wl_pointer_send_axis(resource, w->time, w->axis, w->value);
-            }
-            return WL_ITERATOR_CONTINUE;
-        },
-        &wheel);
+    if (turn == 0) return;
+    toEach(client, wl_pointer_interface,
+        [&](wl_resource* pointer) { wl_pointer_send_axis(pointer, time, axis, wl_fixed_from_double(-turn / 12.0)); });
 }
+
+void bindViewKeyboard(wl_client* client, void* /*data*/, std::uint32_t version, std::uint32_t id)
+{
+    wl_resource* resource = wl_resource_create(client, &lcn_view_keyboard_v1_interface, static_cast<int>(version), id);
+    if (resource == nullptr) wl_client_post_no_memory(client);
+}
+
+// Qt's compositor takes every key of the whole program and works it out again by a layout of its own, which is `us`: a
+// person with any other keyboard typed wrong letters into the embedder too, and without keyboard files it ended the
+// program [G1484]. It does so in a handler that Qt takes only when there is none yet.
+void keepKeysAsTheDesktopSaysThem()
+{
+    static QWindowSystemEventHandler plain;
+    QWindowSystemInterfacePrivate::installWindowSystemEventHandler(&plain);
+}
+
+// What dead keys and the Compose key make of the keys after them, by the table of the person's language. Qt does the
+// same only in a field that takes input methods, and a password typed into an app would then pass through one.
+class Composer {
+public:
+    enum class Outcome { Nothing, Waits, Made };
+
+    Composer() = default;
+    ~Composer()
+    {
+        xkb_compose_state_unref(state_);
+        xkb_compose_table_unref(table_);
+        xkb_context_unref(context_);
+    }
+    Composer(const Composer&) = delete;
+    Composer& operator=(const Composer&) = delete;
+
+    Outcome press(xkb_keysym_t sign, QString* made)
+    {
+        if (sign == XKB_KEY_NoSymbol || !load()) return Outcome::Nothing;
+        // Shift, between an accent and its capital.
+        if (xkb_compose_state_feed(state_, sign) == XKB_COMPOSE_FEED_IGNORED) return Outcome::Nothing;
+        const xkb_compose_status status = xkb_compose_state_get_status(state_);
+        if (status == XKB_COMPOSE_COMPOSING) return Outcome::Waits;
+        if (status == XKB_COMPOSE_COMPOSED) {
+            QByteArray text(xkb_compose_state_get_utf8(state_, nullptr, 0) + 1, '\0');
+            xkb_compose_state_get_utf8(state_, text.data(), static_cast<std::size_t>(text.size()));
+            *made = QString::fromUtf8(text.constData());
+        }
+        reset();
+        return status == XKB_COMPOSE_COMPOSED ? Outcome::Made : Outcome::Nothing;
+    }
+
+    void reset()
+    {
+        if (state_ != nullptr) xkb_compose_state_reset(state_);
+    }
+
+private:
+    bool load()
+    {
+        if (std::exchange(tried_, true)) return state_ != nullptr;
+        context_ = xkb_context_new(XKB_CONTEXT_NO_DEFAULT_INCLUDES);
+        if (context_ == nullptr) return false;
+        // By the variables, as `setlocale` reads them: the language itself need not be installed where this runs.
+        QByteArray language;
+        for (const char* name : {"LC_ALL", "LC_CTYPE", "LANG"}) {
+            language = qgetenv(name);
+            if (!language.isEmpty()) break;
+        }
+        for (const QByteArray& l : {language, QByteArray("C")}) {  // "C" is the library's name for the US table.
+            if (table_ != nullptr || l.isEmpty()) continue;
+            table_ = xkb_compose_table_new_from_locale(context_, l.constData(), XKB_COMPOSE_COMPILE_NO_FLAGS);
+        }
+        if (table_ != nullptr) state_ = xkb_compose_state_new(table_, XKB_COMPOSE_STATE_NO_FLAGS);
+        return state_ != nullptr;
+    }
+
+    bool tried_ = false;
+    xkb_context* context_ = nullptr;
+    xkb_compose_table* table_ = nullptr;
+    xkb_compose_state* state_ = nullptr;
+};
 
 // Closes a client's connection as it goes itself, so that `deleteLater` can say when.
 class ClientEnd final : public QObject {
@@ -176,6 +267,8 @@ struct FormACompositor::Impl {
         QPointer<SurfaceView> view;
         QPointer<SurfaceWidget> widget;
         QImage lastFrame;
+        // What `modifiers` told it last.
+        Qt::KeyboardModifiers heldAtPointer;
         // Set while `viewSurfaceMounted` is on its way.
         bool* endedWhileMounting = nullptr;
     };
@@ -197,6 +290,15 @@ struct FormACompositor::Impl {
     std::vector<QPointer<QObject>> remains;
     bool flushing = false;
 
+    // The view that has the keyboard, and its keys that are down.
+    struct DownKey {
+        quint32 number = 0;  // 0 when nobody said it.
+        int key = 0;
+    };
+    ClientRecord* typedInto = nullptr;
+    std::vector<DownKey> downKeys;
+    Composer composer;
+
     int rejectedToplevelCount = 0;
     int rejectedUnknownClientToplevelCount = 0;
     int shmAccessCount = 0;
@@ -212,7 +314,11 @@ struct FormACompositor::Impl {
     void handleClientDestroyed(wl_client* rawClient);
     void handleSurfaceSnapshot(ClientRecord* rec, const QWaylandBufferRef& buffer);
     void cleanupRecordSurface(ClientRecord* rec, bool emitUnmounted);
-    void enforceTrustedDialogFocus();
+    // To no view with nullptr. The one that had it hears that its keys are released.
+    void giveKeyboard(ClientRecord* rec);
+    void sendKey(const QKeyEvent& event);
+    // Before a pointer event: with which keys held it comes.
+    void tellHeldKeys(ClientRecord* rec, Qt::KeyboardModifiers held);
     void removeLater(QObject* what);
     void removeRemains();
     // Later in this pass of the event loop, once for all that waits. A write that fails destroys the client, and the
@@ -306,34 +412,20 @@ protected:
     void focusInEvent(QFocusEvent* event) override
     {
         QWidget::focusInEvent(event);
-        if (!impl_ || !rec_ || !rec_->surface || !impl_->compositor) return;
-        QWaylandSeat* seat = impl_->compositor->defaultSeat();
-        if (!seat) return;
-        if (impl_->trustedDialogOpen) {
-            seat->setKeyboardFocus(nullptr);
-            impl_->flushLater();
-            return;
-        }
-        seat->setKeyboardFocus(rec_->surface);
-        impl_->flushLater();
+        if (impl_ && rec_ && rec_->surface) impl_->giveKeyboard(rec_);
     }
 
     void focusOutEvent(QFocusEvent* event) override
     {
         QWidget::focusOutEvent(event);
-        if (!impl_ || !rec_ || !impl_->compositor) return;
-        QWaylandSeat* seat = impl_->compositor->defaultSeat();
-        if (seat && seat->keyboardFocus() == rec_->surface) {
-            seat->setKeyboardFocus(nullptr);
-            impl_->flushLater();
-        }
+        if (impl_ && rec_ && impl_->typedInto == rec_) impl_->giveKeyboard(nullptr);
     }
 
     void enterEvent(QEnterEvent* event) override
     {
         QWidget::enterEvent(event);
         // Also when the pointer does not move after it: a wheel scrolls only the view that has the pointer.
-        movePointer(event->position());
+        movePointer(event->position(), QGuiApplication::keyboardModifiers());
     }
 
     void leaveEvent(QEvent* event) override
@@ -344,24 +436,18 @@ protected:
         if (QGuiApplication::mouseButtons() == Qt::NoButton) takePointer();
     }
 
-    void mouseMoveEvent(QMouseEvent* event) override { movePointer(event->position()); }
+    void mouseMoveEvent(QMouseEvent* event) override { movePointer(event->position(), event->modifiers()); }
 
     void mousePressEvent(QMouseEvent* event) override
     {
         if (!impl_ || !rec_ || !rec_->view || !impl_->compositor) return;
         QWaylandSeat* seat = impl_->compositor->defaultSeat();
         if (!seat) return;
-        const QPointF pos = event->position();
-        seat->sendMouseMoveEvent(rec_->view, pos, pos);
-        impl_->flushLater();
-        if (!impl_->trustedDialogOpen && rec_->surface) {
-            setFocus(Qt::MouseFocusReason);
-            // Whoever hears of the focus may have ended the view.
-            if (!rec_ || !rec_->surface) return;
-            seat->setKeyboardFocus(rec_->surface);
-        } else if (impl_->trustedDialogOpen) {
-            seat->setKeyboardFocus(nullptr);
-        }
+        movePointer(event->position(), event->modifiers());
+        if (!impl_->trustedDialogOpen) setFocus(Qt::MouseFocusReason);
+        // Whoever hears of the focus may have ended the view.
+        if (!rec_ || !rec_->surface) return;
+        impl_->giveKeyboard(rec_);
         seat->sendMousePressEvent(event->button());
         impl_->flushLater();
     }
@@ -371,9 +457,7 @@ protected:
         if (!impl_ || !rec_ || !rec_->view || !impl_->compositor) return;
         QWaylandSeat* seat = impl_->compositor->defaultSeat();
         if (!seat) return;
-        const QPointF pos = event->position();
-        seat->sendMouseMoveEvent(rec_->view, pos, pos);
-        impl_->flushLater();
+        movePointer(event->position(), event->modifiers());
         seat->sendMouseReleaseEvent(event->button());
         impl_->flushLater();
     }
@@ -384,7 +468,7 @@ protected:
         QWaylandSeat* seat = impl_->compositor->defaultSeat();
         if (!seat) return;
         // Wayland's wheel says no place: the view scrolls what is where the last move ended.
-        movePointer(event->position());
+        movePointer(event->position(), event->modifiers());
         if (seat->mouseFocus() != rec_->view) return;
         const std::uint32_t time = impl_->compositor->currentTimeMsecs();
         sendWheel(rec_->rawClient, time, WL_POINTER_AXIS_VERTICAL_SCROLL, event->angleDelta().y());
@@ -392,16 +476,20 @@ protected:
         impl_->flushLater();
     }
 
-    void keyPressEvent(QKeyEvent* event) override { forwardKey(event, true); }
+    // Tab goes to the view, as a QQuickWidget gives it to its own. Qt would look for the embedder's next field first.
+    bool focusNextPrevChild(bool /*next*/) override { return false; }
 
-    void keyReleaseEvent(QKeyEvent* event) override { forwardKey(event, false); }
+    void keyPressEvent(QKeyEvent* event) override { forwardKey(event); }
+
+    void keyReleaseEvent(QKeyEvent* event) override { forwardKey(event); }
 
 private:
-    void movePointer(const QPointF& pos)
+    void movePointer(const QPointF& pos, Qt::KeyboardModifiers held)
     {
         if (!impl_ || !rec_ || !rec_->view || !impl_->compositor) return;
         QWaylandSeat* seat = impl_->compositor->defaultSeat();
         if (!seat) return;
+        impl_->tellHeldKeys(rec_, held);
         seat->sendMouseMoveEvent(rec_->view, pos, pos);
         impl_->flushLater();
     }
@@ -416,35 +504,14 @@ private:
         impl_->flushLater();
     }
 
-    void forwardKey(QKeyEvent* event, bool pressed)
+    void forwardKey(QKeyEvent* event)
     {
-        if (!impl_ || !rec_ || !rec_->surface || !impl_->compositor) {
+        if (impl_ && rec_ && rec_->surface) impl_->giveKeyboard(rec_);
+        if (!impl_ || !rec_ || impl_->typedInto != rec_) {
             event->ignore();
             return;
         }
-        QWaylandSeat* seat = impl_->compositor->defaultSeat();
-        if (!seat) {
-            event->ignore();
-            return;
-        }
-        if (impl_->trustedDialogOpen) {
-            seat->setKeyboardFocus(nullptr);
-            impl_->flushLater();
-            event->ignore();
-            return;
-        }
-        if (seat->keyboardFocus() != rec_->surface) {
-            seat->setKeyboardFocus(rec_->surface);
-        }
-        if (event->nativeScanCode() != 0) {
-            seat->sendFullKeyEvent(event);
-        } else {
-            const bool needShift = (event->modifiers() & Qt::ShiftModifier) != 0 && event->key() != Qt::Key_Shift;
-            if (pressed && needShift) seat->sendKeyEvent(Qt::Key_Shift, true);
-            seat->sendKeyEvent(event->key(), pressed);
-            if (!pressed && needShift) seat->sendKeyEvent(Qt::Key_Shift, false);
-        }
-        impl_->flushLater();
+        impl_->sendKey(*event);
         event->accept();
     }
 
@@ -453,15 +520,70 @@ private:
     QImage snapshot_;
 };
 
-void FormACompositor::Impl::enforceTrustedDialogFocus()
+// No view gets it while a trusted dialog is open.
+void FormACompositor::Impl::giveKeyboard(ClientRecord* rec)
 {
-    if (!trustedDialogOpen || !compositor) return;
-    if (QWaylandSeat* seat = compositor->defaultSeat()) {
-        if (seat->keyboardFocus() != nullptr) {
-            seat->setKeyboardFocus(nullptr);
-            flushLater();
-        }
+    if (trustedDialogOpen) rec = nullptr;
+    if (typedInto == rec) return;
+    if (typedInto != nullptr) {
+        toEach(typedInto->rawClient, lcn_view_keyboard_v1_interface, [this](wl_resource* view) {
+            for (const DownKey& down : downKeys) {
+                lcn_view_keyboard_v1_send_key(
+                    view, LCN_VIEW_KEYBOARD_V1_KEY_STATE_RELEASED, static_cast<std::uint32_t>(down.key), 0, "");
+            }
+            lcn_view_keyboard_v1_send_leave(view);
+        });
     }
+    // An accent waits for its letter in the view it was typed into only.
+    downKeys.clear();
+    composer.reset();
+    typedInto = rec;
+    if (rec != nullptr) {
+        toEach(rec->rawClient, lcn_view_keyboard_v1_interface,
+            [](wl_resource* view) { lcn_view_keyboard_v1_send_enter(view); });
+    }
+    flushLater();
+}
+
+void FormACompositor::Impl::sendKey(const QKeyEvent& event)
+{
+    const quint32 number = event.nativeScanCode();
+    const auto down = std::find_if(downKeys.begin(), downKeys.end(),
+        [&](const DownKey& d) { return number != 0 ? d.number == number : d.key == event.key(); });
+    const bool wasDown = down != downKeys.end();
+    const bool press = event.type() == QEvent::KeyPress;
+    // A key that went down elsewhere is none of this view's business: it may be the last one of a password. The release
+    // in every repeat is the platform's own; `repeated` says both.
+    if (event.isAutoRepeat() ? !press || !wasDown : !press && !wasDown) return;
+
+    QString text = event.text();
+    if (press) {
+        const Composer::Outcome outcome = composer.press(event.nativeVirtualKey(), &text);
+        if (outcome == Composer::Outcome::Waits) return;
+    }
+    if (!press) {
+        downKeys.erase(down);
+    } else if (!wasDown) {
+        downKeys.push_back({number, event.key()});
+    }
+    const std::uint32_t state = !press ? LCN_VIEW_KEYBOARD_V1_KEY_STATE_RELEASED
+        : event.isAutoRepeat()         ? LCN_VIEW_KEYBOARD_V1_KEY_STATE_REPEATED
+                                       : LCN_VIEW_KEYBOARD_V1_KEY_STATE_PRESSED;
+    // As the platform said them. `QKeyEvent::modifiers` counts the key itself in, and does so again in the view.
+    const std::uint32_t held = event.QInputEvent::modifiers().toInt();
+    toEach(typedInto->rawClient, lcn_view_keyboard_v1_interface, [&](wl_resource* view) {
+        lcn_view_keyboard_v1_send_key(
+            view, state, static_cast<std::uint32_t>(event.key()), held, text.toUtf8().constData());
+    });
+    flushLater();
+}
+
+void FormACompositor::Impl::tellHeldKeys(ClientRecord* rec, Qt::KeyboardModifiers held)
+{
+    if (trustedDialogOpen) held = Qt::NoModifier;
+    if (std::exchange(rec->heldAtPointer, held) == held) return;
+    toEach(rec->rawClient, lcn_view_keyboard_v1_interface,
+        [held](wl_resource* view) { lcn_view_keyboard_v1_send_modifiers(view, held.toInt()); });
 }
 
 void FormACompositor::Impl::handleSurfaceSnapshot(ClientRecord* rec, const QWaylandBufferRef& buffer)
@@ -519,10 +641,7 @@ void FormACompositor::Impl::cleanupRecordSurface(ClientRecord* rec, bool emitUnm
 {
     if (!rec) return;
     const bool hadSurface = rec->hasToplevel || rec->widget != nullptr;
-    if (compositor && compositor->defaultSeat() && rec->surface
-        && compositor->defaultSeat()->keyboardFocus() == rec->surface) {
-        compositor->defaultSeat()->setKeyboardFocus(nullptr);
-    }
+    if (typedInto == rec) giveKeyboard(nullptr);
     if (rec->view) rec->view->clearRecord();
     if (rec->widget) rec->widget->clearRecord();
     removeLater(rec->widget.data());
@@ -631,6 +750,7 @@ void FormACompositor::Impl::handleClientDestroyed(wl_client* rawClient)
     ClientRecord* rec = it.value();
     clientsByRaw.erase(it);
     if (!rec) return;
+    rec->rawClient = nullptr;
 
     // Out of the list first: a slot may end the view, or attach its next one.
     const auto taken = clientsByKey.extract(rec->key);
@@ -679,6 +799,7 @@ bool FormACompositor::start(QString* errOut)
     EphemeralWaylandSocketGuard sockGuard;
     if (!sockGuard.enter(errOut)) return false;
 
+    keepKeysAsTheDesktopSaysThem();
     d_->compositor = std::make_unique<QWaylandCompositor>();
     d_->compositor->setUseHardwareIntegrationExtension(false);
     // [Q3-R3] Absolute socket path bypasses `getenv("XDG_RUNTIME_DIR")` in libwayland-server
@@ -693,8 +814,14 @@ bool FormACompositor::start(QString* errOut)
         return false;
     }
 
-    // Install strict 6-global allowlist before any client attaches [PRESENTATION-PROFILE.md §4].
+    // Install strict 7-global allowlist before any client attaches [PRESENTATION-PROFILE.md §4].
     wl_display_set_global_filter(d_->compositor->display(), &waylandGlobalFilter, d_.get());
+    if (wl_global_create(d_->compositor->display(), &lcn_view_keyboard_v1_interface, 1, nullptr, &bindViewKeyboard)
+        == nullptr) {
+        d_->compositor.reset();
+        if (errOut) *errOut = QStringLiteral("no memory for the views' keyboard");
+        return false;
+    }
 
     d_->output = std::make_unique<QWaylandOutput>(d_->compositor.get(), nullptr);
     const QWaylandOutputMode mode(QSize(1920, 1080), 60000);
@@ -718,15 +845,6 @@ bool FormACompositor::start(QString* errOut)
         d_->pendingPings.erase(it);
         emit xdgPongReceived(mod, inst, serial);
     });
-
-    if (QWaylandSeat* seat = d_->compositor->defaultSeat()) {
-        QObject::connect(seat, &QWaylandSeat::keyboardFocusChanged, this,
-            [this](QWaylandSurface* newSurface, QWaylandSurface* /*oldSurface*/) {
-                if (d_->trustedDialogOpen && newSurface != nullptr) {
-                    d_->enforceTrustedDialogFocus();
-                }
-            });
-    }
 
     d_->running = true;
     return true;
@@ -840,7 +958,7 @@ void FormACompositor::setTrustedDialogOpen(bool open)
 {
     if (d_->trustedDialogOpen == open) return;
     d_->trustedDialogOpen = open;
-    if (open) d_->enforceTrustedDialogFocus();
+    if (open) d_->giveKeyboard(nullptr);
 }
 
 bool FormACompositor::isTrustedDialogOpen() const noexcept { return d_->trustedDialogOpen; }
