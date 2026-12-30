@@ -1389,7 +1389,8 @@ void TestFormAE2E::formAViewEndedByAListener()
             page.comp.detachClient(page.mod, page.inst);
         }
         if (waits) {
-            // As a dialog's exec() does it. The widget is in use until this returns.
+            // As a dialog's exec() does it. The header asks for no loop here; the widget is in use all the same until
+            // this returns.
             QEventLoop loop;
             QTimer::singleShot(50, &loop, &QEventLoop::quit);
             loop.exec();

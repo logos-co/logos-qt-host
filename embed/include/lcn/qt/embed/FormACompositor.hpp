@@ -54,6 +54,9 @@ public:
 
   // Detaches a view client. Its surface widget and its connection go later, by `deleteLater`, so it may be
   // called from a slot of this class or in an event of the widget.
+  // Such a slot, or what the widget's events call, runs no event loop, not even a dialog's `exec()`, whether it
+  // ends the view or not. The view's request may still be at work, and in the loop Qt's Wayland server would
+  // destroy a view that has gone. Queue the call that opens the dialog.
     void detachClient(const QString& moduleName, const QString& instanceId);
 
   // Returns the QWidget displaying the mounted view surface (non-null once first toplevel arrives).
@@ -76,6 +79,7 @@ public:
     int rejectedUnknownClientToplevelCount() const noexcept;
     int shmAccessCount() const noexcept;
 
+  // Their slots run no event loop: see `detachClient`.
 signals:
     void viewSurfaceMounted(const QString& moduleName, const QString& instanceId, QWidget* widget);
     void viewSurfaceUnmounted(const QString& moduleName, const QString& instanceId);
