@@ -790,6 +790,17 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
   - **Profile 2,** since a host of profile 1 would wait for its keys at `wl_keyboard`: refused by version, with the reason.
 - **Status:** built; verified by `tst_form_a_compositor` and `tst_form_a_e2e`: keys do in a view what they do in an ordinary window of Qt.
 
+### G1487: On Linux every window of the Qt host is drawn by Qt Quick's software renderer
+- **Kind:** IMPL · **Specs:** none. **Asked again** after the first Linux release.
+- **Decision:** `QtHostApp` sets `QSGRendererInterface::Software` for both programs, so for the views and for the shell's own window. It was so from their first commit (`G1180`); this row gives the reasons.
+- **Why:**
+  - A confined view has no graphics device (`G1185`).
+  - The shell's window could have one. But the driver is the system's, and a program that Nix built runs with its own C library. Where the two do not go together there is no window. That is the one fault here that no version of ours could cure, and it would hit the window that asks for a person's consent.
+  - The shell and the views look the same, which is what the maker of a theme tries once.
+- **What it costs:** the processor draws everything, and the renderer leaves out every effect without a word. The design system's icons, artwork and cards were drawn by effects and showed nothing until its `8ddc2ba4` (`G1485`), locked here. Icons are brighter on Linux than elsewhere, because the effect darkens the colour by the gray of the icon's file. `docs/VIEW-KIT.md` says to app makers what is left out.
+- **Before a change:** a measured time for a full window at 4K with a pixel ratio of 2, by this renderer; a way back to it where no driver works; and how a view's picture, which the processor draws, gets into a window that a graphics card draws.
+- **Status:** built; the design system runs all its tests a second time with this renderer.
+
 ---
 
 | Row | Title | Kind | Section |
@@ -855,3 +866,4 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 | G1317 | `_WIN32` Form B host/embed/check hardening & verification evidence (`P6-C1`, `P6-C2`, `P6-C4`) | IMPL + evidence | check/guard/host/embed |
 | G1318 | Spec upgrade `6cac8335` -> `513c8faa` (C ABI v7, RC v5 `schema_root`, IC v2, byte-identical format-1 stubs) | SPEC + IMPL | host/tests/abi |
 | G1484 | Form A: the embedder works out each key, and a view gets it by `lcn_view_keyboard_v1`, which has events only (amends `G1068`) | IMPL | host/embed |
+| G1487 | On Linux every window of the Qt host is drawn by Qt Quick's software renderer | IMPL | host |

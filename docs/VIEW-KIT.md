@@ -53,6 +53,13 @@ Qt 6.12.1's `Basic/impl/TextEditingContextMenu.qml` sets `popupType: Qt.platform
 - Both `lcn-qt-view-host` and `lcn-qt-host` statically link `Logos::DesignSystem` (`Logos.Theme`, `Logos.Icons`, `Logos.Controls`, `Logos.Layouts` at `qrc:/qt/qml/Logos/...`, zero `Qt6::Widgets`), built against `hostPkgs`'s exact Qt 6.12.1. Because `lcn-qt-host` statically embeds `Logos::DesignSystem` with `WHOLE_ARCHIVE`, Form B trusted-native shell modules loaded into `lcn-qt-host` MUST NOT link a second static copy of `Logos::DesignSystem` (`B2-C2` single-image invariant).
 - **The backend's route is kept for as long as the view lives.** It is renewed before its end, and the view hears nothing of that. When the backend goes away (`Backend.ready` turns false), calls and file transfers under way fail once with the Runtime's code and nothing is sent again; the host opens the route again when the backend is back, reads the view state and the models anew, and `ready` turns true. `Backend.stopped(error)` comes when the outage lasts longer than 2 seconds, or at once when the route was refused for another reason than a backend that is down or starting. **It is not final:** load your data whenever `ready` turns true, not once at the start, and do not close the view on `stopped`.
 - A signal whose event is refused for good, because the app's rules do not grant it for example, is never raised; its name is in the log, and the view works without it.
-- **F6 and Shift+F6 are the embedder's.** They take a person who uses no mouse out of the view and back into it, and the
-  view never hears them (`docs/PRESENTATION-PROFILE.md` §4). So a view gives them no meaning of its own.
+- **On Linux every view is drawn by Qt Quick's software renderer (`G1487`).** It draws no effect and says nothing about
+  it: a `MultiEffect`, a `ShaderEffect`, a `RectangularShadow` or a particle leaves a hole, and an item with a
+  `layer.effect` is gone as a whole. `Canvas`, `Shape`, gradients, opacity and transforms are drawn. So a view shows
+  nothing by an effect alone. The design system's `LogosIcon`, `LogosArtwork` and cards draw without one there
+  (`GraphicsInfo.api === GraphicsInfo.Software`). An icon has its full colour then, also from a gray file, which the
+  effect would darken.
+- **F6 and Shift+F6 are the embedder's.** In Basecamp they take a person who uses no mouse out of the view and back into
+  it, and the view never hears them. Another embedder may use another key (`docs/PRESENTATION-PROFILE.md` §4). So a view
+  gives F6 no meaning of its own.
 - Qt's messages, the view's `console.log()` among them, go to the host's stderr, which `logosd` keeps in the module's log.

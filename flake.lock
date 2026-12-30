@@ -28,17 +28,17 @@
     "logos-design-system": {
       "flake": false,
       "locked": {
-        "lastModified": 1797610913,
-        "narHash": "sha256-sEc/x8XcBcNhE1ueHmqjcuj9pyQbueFU2FuAGX7v4AU=",
+        "lastModified": 1798670955,
+        "narHash": "sha256-et2YNSY/Ffa5LdJbXrI21ltm4ck/hUN/nmy67Hc+oBE=",
         "owner": "logos-co",
         "repo": "logos-design-system",
-        "rev": "3154821d5eba598004b3e89208688183474e9c37",
+        "rev": "8ddc2ba453724ac48c589e990063fc3bd79925b9",
         "type": "github"
       },
       "original": {
         "owner": "logos-co",
         "repo": "logos-design-system",
-        "rev": "3154821d5eba598004b3e89208688183474e9c37",
+        "rev": "8ddc2ba453724ac48c589e990063fc3bd79925b9",
         "type": "github"
       }
     },

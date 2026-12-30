@@ -64,3 +64,5 @@
   why.
 - macOS: the system's dialog to open or to save a file says for which module it is, on its button ("Save for
   “notes_ui”"). Its title said so, but the dialog is a sheet and shows none.
+- Linux, both programs: icons, an app's own picture and cards with a shadow show (`G1485`). The design system drew them by
+  an effect, which Qt Quick's software renderer leaves out. No view has to be built again: the host has the controls.

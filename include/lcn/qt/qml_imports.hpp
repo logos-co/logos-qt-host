@@ -36,7 +36,7 @@ inline constexpr Allowed kAllowedQtModules[] = {
     {"QtQuick.Window", Use::View, "Window, Screen"},
     {"QtQuick.Layouts", Use::View, "RowLayout, ColumnLayout, GridLayout"},
     {"QtQuick.Controls", Use::View, "the controls"},
-    {"QtQuick.Controls.impl", Use::Dependency, "QtQuick.Controls loads it"},
+    {"QtQuick.Controls.impl", Use::Dependency, "QtQuick.Controls loads it; the design system's LogosIcon imports it"},
     {"QtQuick.Controls.Basic", Use::Dependency, "the Basic style, the one the Qt host sets"},
     {"QtQuick.Controls.Basic.impl", Use::Dependency, "the Basic style loads it"},
     {"QtQuick.Templates", Use::View, "QtQuick.Controls loads it; the design system imports it as T"},

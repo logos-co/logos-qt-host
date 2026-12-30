@@ -19,7 +19,7 @@
     # `Logos::DesignSystem` (`WHOLE_ARCHIVE`, zero `Qt6::Widgets`) [B2-C2]. Source-only
     # (`flake = false`) so headless packages pull zero Qt and `flake.lock` gets zero extra nixpkgs.
     logos-design-system = {
-      url = "github:logos-co/logos-design-system/3154821d5eba598004b3e89208688183474e9c37";
+      url = "github:logos-co/logos-design-system/8ddc2ba453724ac48c589e990063fc3bd79925b9";
       flake = false;
     };
     # Windows UCRT cross-overlay for Qt 6.12.1 [G1158, G1315]. Source-only (`flake = false`) so
