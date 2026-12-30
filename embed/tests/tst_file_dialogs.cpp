@@ -757,7 +757,7 @@ int main(int argc, char** argv)
         const QFileDialog anyOther;
         Program program(std::nullopt);
         program.request(true);
-        const auto* dialog = shown<QFileDialog>();
+        const auto* dialog = program.window->findChild<QFileDialog*>();  // the system's would open later
         if (dialog == nullptr) return 1;
         std::printf("%s, %s", whoDraws(&anyOther), whoDraws(dialog));
         return 0;
