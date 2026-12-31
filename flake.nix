@@ -3,15 +3,15 @@
 
   inputs = {
     # v0.2.0-rc: vendored BLAKE3, logos_types.h, name rules, and Nim 2.2.14 overlay for nixpkgs 26.11.
-    logos-sdk-common.url = "github:logos-co/logos-sdk-common/84caacca556b7c3c7e0728796b6e78b8103cf553";
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common/c38d1503e55884950caa6f3179025ba713ceba78";
     # Logos Core host kit (`liblcn_member`, LCN_MEMBER_API_VERSION >= 3 from C3 `core-groups`).
     # Keeps its own logos-sdk-common input to match its nimble.lock; we supply Nim overlay via
     # `hostPkgs.extend logos-sdk-common.overlays.default` so mkLcnMember works on nixpkgs 26.11.
-    logos-core-nim.url = "github:logos-co/logos-core-nim/f1f4a70028a7437799f957b1b5720422062f7bb6";
+    logos-core-nim.url = "github:logos-co/logos-core-nim/2a7994a6f2f0731891ff75cbc48d6e01d647edf9";
     # Header-only C++20 SDK (S1 async RC / RouteSet / CBOR / schema / wipe) powering `Logos.View 1.0`
     # in `QmlAdapter` (`B2-C1`). Source-only (`flake = false`) so headless packages pull zero extra nodes.
     logos-sdk-cpp = {
-      url = "github:logos-co/logos-sdk-cpp/005e104b90bec30406f40e2687e7aef055a031af";
+      url = "github:logos-co/logos-sdk-cpp/57a920ff827bf640c9af0016dd66e86470f574bc";
       flake = false;
     };
     # Static QML modules (`Logos.Theme`, `Logos.Icons`, `Logos.Controls`, `Logos.Layouts`) built
