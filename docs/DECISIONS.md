@@ -776,12 +776,12 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 - **Status:** built & verified.
 
 ### G1496: Specs `513c8faa` -> `91b1e4cd` (C ABI v8, RC v6)
-- **Kind:** SPEC · **Amends:** the numbers and the root in `G1318` · **Specs:** `INTERFACE` §2, §5.2 (`91b1e4cd`), `STUB-FORMAT.md` §1.
+- **Kind:** SPEC · **Amends:** the numbers and the root in `G1318` · **Specs:** `INTERFACE` §2, §5.2 and `RUNTIME` §9.3.2 (`91b1e4cd`), `STUB-FORMAT.md` §1.
 - **Decision:**
   - Built against C mapping revision 8 and Runtime Control vtable 6. One operation of the vtable is different: `connect_remote` does not give the admission's deadline any more. Nothing here calls it; only the two stand-ins for the Runtime in the tests have it.
   - The root of `logos.runtime_control` is `75f863b6...` (was `7cef5097...`). `tests/names/config_roots_ref.nim` computes it from the locked `logos-sdk-common`, and `checks.<sys>.qt-host-config-roots` compares it.
-  - A library checks the version and the root of the Runtime that it is given (`G1318`). One that was built before therefore refuses a Runtime of `91b1e4cd`: an app has to be built again, and its sources stay as they are.
-  - Format 1 stubs are the same bytes: `tests/vectors/format1.txt` is untouched.
+  - Native code checks the version and the root of the Runtime that it is given (`G1318`), so what was built before refuses a Runtime of `91b1e4cd`. Everything native has to be built again: the host with its adapter, an embedder, a native module, and so an app's backend. Sources stay as they are.
+  - A view's package stays as it is. The host brings the adapter, and the package holds no root of Runtime Control. Format 1 stubs are the same bytes: `tests/vectors/format1.txt` is untouched.
 - **Status:** built.
 
 ### G1484: Form A: the embedder works out each key, and a view gets it by an interface of ours that has events only
