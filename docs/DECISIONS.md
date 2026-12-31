@@ -788,7 +788,8 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
   - **Not in it: the key's other readings.** Qt's plugins for X and Wayland offer them to an ordinary window, so that "Ctrl++" starts on a US keyboard too, where + needs Shift. In a view it does not (§9 of the profile). A new event can carry them, with the text of input methods.
   - **What is held at a click or a turn of the wheel** goes ahead of it in an event of its own: the key may have gone down before the view had the keyboard, or the view may not have it at all. A move of the pointer says it only to the view that has the keyboard: another one would learn when the person types a capital elsewhere.
   - **Profile 2,** since a host of profile 1 would wait for its keys at `wl_keyboard`: refused by version, with the reason.
-- **Status:** built; verified by `tst_form_a_compositor` and `tst_form_a_e2e`: keys do in a view what they do in an ordinary window of Qt.
+  - **A contract's names in QML are made without the C library's letters.** The embedder's host has the person's `LC_CTYPE` now, and in Turkish, Azerbaijani, Crimean Tatar, Kurdish and Tatar glibc's `toupper` leaves `i` as it is: `list_installed` would be `listinstalled` for a page there. No other letter function that this repository uses differs in any UTF-8 language of glibc 2.44.
+- **Status:** built; verified by `tst_form_a_compositor` and `tst_form_a_e2e`: keys do in a view what they do in an ordinary window of Qt. `tst_contract_names` makes the names in Turkish.
 
 ### G1487: On Linux every window of the Qt host is drawn by Qt Quick's software renderer
 - **Kind:** IMPL · **Specs:** none. **Asked again** after the first Linux release.

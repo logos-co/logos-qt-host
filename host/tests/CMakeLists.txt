@@ -27,6 +27,23 @@ target_link_libraries(tst_host_paths PRIVATE lcn_qt_host_cbor)
 target_compile_options(tst_host_paths PRIVATE ${LCN_CXX_WARNINGS})
 add_test(NAME host_paths COMMAND tst_host_paths)
 
+# 2d. A contract's names in QML, with the letters of Turkish [G1484] (zero Qt). The language's data is made here, of glibc's own source for it.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(tst_contract_names tst_contract_names.cpp)
+  target_include_directories(tst_contract_names PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../src"
+    "${LCN_SDK_CPP_DIR}"
+    "${LCN_TYPES_DIR}")
+  target_compile_options(tst_contract_names PRIVATE ${LCN_CXX_WARNINGS})
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/locales")
+  add_test(NAME turkish_letters COMMAND localedef -i tr_TR -f UTF-8 "${CMAKE_CURRENT_BINARY_DIR}/locales/tr_TR.UTF-8")
+  set_tests_properties(turkish_letters PROPERTIES FIXTURES_SETUP turkish_letters)
+  add_test(NAME contract_names COMMAND tst_contract_names)
+  set_tests_properties(contract_names PROPERTIES
+    FIXTURES_REQUIRED turkish_letters
+    ENVIRONMENT "LOCPATH=${CMAKE_CURRENT_BINARY_DIR}/locales")
+endif()
+
 # 3. Single-image QML adapter + pure-C shim + real emitted view stub + ViewLog NC4 + sandbox NC3.
 add_executable(tst_qml_adapter
   tst_qml_adapter.cpp
