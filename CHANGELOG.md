@@ -66,3 +66,6 @@
   “notes_ui”"). Its title said so, but the dialog is a sheet and shows none.
 - Linux, both programs: icons, an app's own picture and cards with a shadow show (`G1485`). The design system drew them by
   an effect, which Qt Quick's software renderer leaves out. No view has to be built again: the host has the controls.
+- Built for the specs at `91b1e4cd`: C mapping revision 8, Runtime Control 6 (`G1496`). What is native and was built for
+  an earlier revision has to be built again: the host, an embedder, a native module, an app's backend. It refuses the new
+  Runtime. The package of a view alone stays as it is.

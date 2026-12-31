@@ -393,7 +393,7 @@ logos_result_t qmlAdapterInitImpl(
             modName, LOGOS_ERR_VERSION_MISMATCH, "lcn_qml_adapter: init input abi_version or struct_size mismatch");
     }
     // [SPEC INTERFACE §5.2, IFC-0986] When a Runtime Control binding is supplied, verify its
-    // vtable ABI version (v5), struct_size, 32-byte `schema_root`, and required operations BEFORE
+    // vtable ABI version, struct_size, 32-byte `schema_root`, and required operations BEFORE
     // calling any operation through the binding (`VERSION_MISMATCH` + null context on mismatch).
     if (input->runtime_control != nullptr) {
         const auto rcChk
