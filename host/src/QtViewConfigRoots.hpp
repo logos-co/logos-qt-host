@@ -1,7 +1,7 @@
 #pragma once
 // QtViewConfigRoots.hpp: exact 32-byte schema commitment roots and pinned commitment identifiers for
 // `schema/qt_view_config.cddl` (`qt_view.config`) and `logos.runtime_control` (INTERFACE §5.2,
-// RC vtable v5 `schema_root`), recomputed by `tests/names/config_roots_ref.nim` against
+// RC vtable v6 `schema_root`), recomputed by `tests/names/config_roots_ref.nim` against
 // `logos-sdk-common` and verified on every build by the `qt-host-config-roots` flake check
 // [SPEC CONFIG §6 l.203-206, SPEC INTERFACE §5.2, G1182, Q2-R1, Q5-C1]. Do not hand-edit.
 

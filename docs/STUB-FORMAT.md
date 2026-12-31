@@ -12,7 +12,7 @@ loader suite (`run-w1.ps1`) and inside the Qt 6.12.1 UCRT Form B host (`lcn-qt-h
 `libexec/lcn-qt-host/lcn_qml_adapter.dll`, `G1315`–`G1317`). Where the two disagree, the vectors (§6) decide, and the
 disagreement is a bug in this document.
 
-Specs are cited at logos-lips `513c8faa` (originally `6cac8335`; format-1 stubs do not dereference Runtime Control or invocation structs and remain byte-identical under C ABI v7 / RC v5 / IC v2).
+Specs are cited at logos-lips `91b1e4cd` (originally `6cac8335`; format-1 stubs do not dereference Runtime Control or invocation structs and remain byte-identical under C ABI v8 / RC v6 / IC v2).
 
 ## 1. Common to every platform (G1144, G1146)
 

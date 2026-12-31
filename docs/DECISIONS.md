@@ -2,7 +2,7 @@
 
 This repository's rows of the decisions ledger. Planning copies them into core's `docs/DECISIONS.md`, as for
 every repository. Labels:
-- `[SPEC X l.n]`: the spec mandates the choice (logos-lips `513c8faa`, originally cited by line at `6cac8335`);
+- `[SPEC X l.n]`: the spec mandates the choice (logos-lips `91b1e4cd`, originally cited by line at `6cac8335`);
 - `[Gn]`: a recorded decision;
 - `IMPL`: this repository's default.
 
@@ -775,6 +775,15 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
   - Confirmed `lcn-viewstub` format-1 stubs do not dereference Runtime Control or invocation structs and remain 100% byte-identical across all 4 platforms (`tests/vectors/format1.txt` untouched and green).
 - **Status:** built & verified.
 
+### G1496: Specs `513c8faa` -> `91b1e4cd` (C ABI v8, RC v6)
+- **Kind:** SPEC · **Amends:** the numbers and the root in `G1318` · **Specs:** `INTERFACE` §2, §5.2 (`91b1e4cd`), `STUB-FORMAT.md` §1.
+- **Decision:**
+  - Built against C mapping revision 8 and Runtime Control vtable 6. One operation of the vtable is different: `connect_remote` does not give the admission's deadline any more. Nothing here calls it; only the two stand-ins for the Runtime in the tests have it.
+  - The root of `logos.runtime_control` is `75f863b6...` (was `7cef5097...`). `tests/names/config_roots_ref.nim` computes it from the locked `logos-sdk-common`, and `checks.<sys>.qt-host-config-roots` compares it.
+  - A library checks the version and the root of the Runtime that it is given (`G1318`). One that was built before therefore refuses a Runtime of `91b1e4cd`: an app has to be built again, and its sources stay as they are.
+  - Format 1 stubs are the same bytes: `tests/vectors/format1.txt` is untouched.
+- **Status:** built.
+
 ### G1484: Form A: the embedder works out each key, and a view gets it by an interface of ours that has events only
 - **Kind:** IMPL · **Amends:** `G1068` (which interfaces the compositor offers) · **Specs:** `PRESENTATION-PROFILE.md` §4, §9, §10; `schema/lcn-view-keyboard-v1.xml`.
 - **Why:** On Linux the shell and every app typed by the US layout, whatever keyboard the person has. Qt's compositor takes the key events of the whole program and works them out again by a layout of its own, which is `us` (`qwaylandcompositor.cpp` l.96-138, Qt 6.12.1); with no keyboard files where it runs it ends the program there. A view got the layout by `wl_keyboard` and worked out letters itself: no dead keys, no Compose key, a held key typed once, and the number pad, Page Up and Down and F1 to F12 were unknown keys.
@@ -866,5 +875,6 @@ The step is I219 (Q1, `qt-host-repo`); its rows are G1140-G1169 (G1168 and G1169
 | G1316 | single-UCRT Windows Form B bundle, PE `.exe` export retention, and closed-set PE gates (`P6-C3`) | IMPL | host/nix |
 | G1317 | `_WIN32` Form B host/embed/check hardening & verification evidence (`P6-C1`, `P6-C2`, `P6-C4`) | IMPL + evidence | check/guard/host/embed |
 | G1318 | Spec upgrade `6cac8335` -> `513c8faa` (C ABI v7, RC v5 `schema_root`, IC v2, byte-identical format-1 stubs) | SPEC + IMPL | host/tests/abi |
+| G1496 | Specs `513c8faa` -> `91b1e4cd` (C ABI v8, RC v6) | SPEC | host/tests |
 | G1484 | Form A: the embedder works out each key, and a view gets it by `lcn_view_keyboard_v1`, which has events only (amends `G1068`) | IMPL | host/embed |
 | G1487 | On Linux every window of the Qt host is drawn by Qt Quick's software renderer | IMPL | host |
