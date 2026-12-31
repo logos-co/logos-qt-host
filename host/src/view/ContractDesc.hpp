@@ -26,10 +26,11 @@ namespace lcn::qt_host::view {
 #pragma GCC diagnostic ignored "-Wattributes"
 #endif
 
-// A contract's names are ASCII. Never the C library's `toupper`: it goes by the person's language, and in Turkish it leaves `i` as it is, so
-// that `list_installed` would be `listinstalled` in QML.
+// A contract's names are ASCII. Never the C library's `toupper`: it goes by the person's language, and in Turkish it
+// leaves `i` as it is, so that `list_installed` would be `listinstalled` in QML.
 constexpr char asciiUpper(char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; }
-static_assert(asciiUpper('i') == 'I' && asciiUpper('z') == 'Z' && asciiUpper('I') == 'I' && asciiUpper('_') == '_' && asciiUpper('7') == '7');
+static_assert(asciiUpper('i') == 'I' && asciiUpper('z') == 'Z' && asciiUpper('I') == 'I' && asciiUpper('_') == '_'
+    && asciiUpper('7') == '7');
 
 inline std::string toCamelCase(std::string_view snake)
 {

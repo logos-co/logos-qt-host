@@ -137,6 +137,11 @@ target_link_libraries(lcn_logos_view PUBLIC
   Qt6::Core
   Qt6::CorePrivate
   Qt6::Qml)
+if(WIN32)
+  # The SDK's route lease draws its request key with BCryptGenRandom. The SDK's own CMake target would bring the
+  # library; we take the headers alone. PUBLIC, since the lease is all inline.
+  target_link_libraries(lcn_logos_view PUBLIC bcrypt)
+endif()
 target_compile_options(lcn_logos_view PRIVATE ${LCN_CXX_WARNINGS})
 set_target_properties(lcn_logos_view PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
