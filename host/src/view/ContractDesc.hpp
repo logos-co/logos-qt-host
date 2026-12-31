@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -27,6 +26,11 @@ namespace lcn::qt_host::view {
 #pragma GCC diagnostic ignored "-Wattributes"
 #endif
 
+// A contract's names are ASCII. Never the C library's `toupper`: it goes by the person's language, and in Turkish it leaves `i` as it is, so
+// that `list_installed` would be `listinstalled` in QML.
+constexpr char asciiUpper(char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; }
+static_assert(asciiUpper('i') == 'I' && asciiUpper('z') == 'Z' && asciiUpper('I') == 'I' && asciiUpper('_') == '_' && asciiUpper('7') == '7');
+
 inline std::string toCamelCase(std::string_view snake)
 {
     std::string out;
@@ -36,7 +40,7 @@ inline std::string toCamelCase(std::string_view snake)
         if (c == '_') {
             upperNext = !out.empty();
         } else if (upperNext) {
-            out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+            out.push_back(asciiUpper(c));
             upperNext = false;
         } else {
             out.push_back(c);
@@ -49,7 +53,7 @@ inline std::string toPascalCase(std::string_view snake)
 {
     std::string camel = toCamelCase(snake);
     if (!camel.empty()) {
-        camel[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(camel[0])));
+        camel[0] = asciiUpper(camel[0]);
     }
     return camel;
 }
